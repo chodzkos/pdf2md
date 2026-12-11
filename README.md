@@ -206,7 +206,7 @@ Domyslny lokalny model Ollama to `qwen3:14b`.
 
 ## 🤝 Współtworzenie
 
-Plan rozwoju jest w [docs/ROADMAP.md](docs/ROADMAP.md). Szczegóły użycia w [docs/USAGE.md](docs/USAGE.md), pełna dokumentacja konfiguracji w [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Etapy E00–E20 i ich stan opisuje [plan rozwoju v2](docs/ROADMAP_V2.md). Wcześniejszy plan jest w [docs/ROADMAP.md](docs/ROADMAP.md). Szczegóły użycia w [docs/USAGE.md](docs/USAGE.md), pełna dokumentacja konfiguracji w [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 Przed PR-em uruchom:
 

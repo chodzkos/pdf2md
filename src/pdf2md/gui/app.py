@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sys
+import unicodedata
 from pathlib import Path
+from typing import TextIO
 
 from chodzkos_gui_kit.qt.theme import ThemeManager
 from loguru import logger
@@ -50,21 +52,53 @@ def _install_qt_translations(app: QApplication) -> None:
         app.installTranslator(qt_all)
 
 
+_HELP_LINES: tuple[str, ...] = (
+    "Usage: pdf2md-gui [PDF/obraz ...]",
+    "",
+    "Uruchamia graficzny konwerter PDF/obrazów do Markdown.",
+    "Podane pliki PDF/JPG/PNG/TIFF zostaną dodane do listy konwersji.",
+)
+
+
+def _encodable(text: str, stream: TextIO) -> str:
+    """Zwraca ``text`` w postaci, którą ``stream`` zakoduje bez błędu.
+
+    Konsola bywa w wąskiej stronie kodowej, a ``print`` kończy się wtedy
+    ``UnicodeEncodeError``. Strumienia nie przestawiamy (żadnego wymuszania UTF-8): gdy
+    kodowanie obsługuje tekst, wychodzi on bez zmian; w przeciwnym razie litery tracą
+    znaki diakrytyczne (ó→o), a pozostałe nieobsługiwane znaki stają się „?”.
+    """
+    encoding = getattr(stream, "encoding", None) or "utf-8"
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        # Zmieniamy tylko znaki spoza kodowania (np. CP1252 zachowuje „ó”, ale nie „ą”).
+        parts = []
+        for ch in text:
+            try:
+                ch.encode(encoding)
+            except UnicodeEncodeError:
+                ch = unicodedata.normalize("NFKD", ch).encode("ascii", "ignore").decode() or "?"
+            parts.append(ch)
+        return "".join(parts)
+    return text
+
+
+def _print_help() -> None:
+    """Wypisuje pomoc na stdout w postaci, którą jego kodowanie obsługuje."""
+    # Jako gui-script stdout może nie istnieć — logger.info gwarantuje ślad w logu GUI.
+    logger.info(" ".join(line for line in _HELP_LINES if line))
+    stdout = sys.stdout
+    if stdout is None:
+        return
+    print(_encodable("\n".join(_HELP_LINES), stdout), file=stdout)
+
+
 def main() -> None:
     """Uruchamia aplikację graficzną pdf2md."""
     args = sys.argv[1:]
     if "--help" in args or "-h" in args:
-        # print zostawiony (nieszkodliwy), ale jako gui-script stdout może nie istnieć —
-        # równoległy logger.info gwarantuje ślad w logu GUI.
-        usage = (
-            "Usage: pdf2md-gui [PDF/obraz ...] — graficzny konwerter PDF/obrazów do Markdown; "
-            "podane pliki PDF/JPG/PNG/TIFF zostaną dodane do listy konwersji."
-        )
-        logger.info(usage)
-        print("Usage: pdf2md-gui [PDF/obraz ...]")
-        print()
-        print("Uruchamia graficzny konwerter PDF/obrazów do Markdown.")
-        print("Podane pliki PDF/JPG/PNG/TIFF zostaną dodane do listy konwersji.")
+        _print_help()
         return
 
     initial_files = [arg for arg in args if is_supported_input(arg)]

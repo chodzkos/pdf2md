@@ -9,7 +9,7 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 ## ✨ Funkcje
 
 - Konwersja pojedynczych PDF-ow i batchy do Markdown.
-- GUI w PySide6 oraz CLI oparte o Click.
+- GUI w PySide6 (dodatek `gui`) oraz CLI oparte o Click — instalacja bazowa jest bez Qt (serwer/headless).
 - Silniki: PyMuPDF4LLM, Marker, Docling (rdzeniowe) oraz MinerU, Surya, PaddleOCR-VL (opcjonalne, w tym VLM-OCR dla skanów).
 - OCR dla skanow, dokumentow wielokolumnowych, tabel i materialow naukowych.
 - Opcjonalne LLM: Ollama, Anthropic Claude, OpenAI i Google Gemini.
@@ -56,12 +56,22 @@ Jesli pracujesz w aktywnym virtualenv zamiast `uv tool`:
 uv pip install pdf2md
 ```
 
+### GUI (dodatek `gui`)
+
+Pakiet bazowy to samo CLI, bez Qt. Interfejs graficzny (PySide6 + `chodzkos-gui-kit`) instalujesz jako `pdf2md[gui]`:
+
+```bash
+uv tool install "pdf2md[gui] @ git+https://github.com/chodzkos/pdf2md"
+```
+
+`chodzkos-gui-kit` i `chodzkos-detection` pobierają się z GitHuba według przypiętych SHA w `[tool.uv.sources]` — uv honoruje je przy instalacji z adresu git i z klonu repozytorium. Bez dodatku `pdf2md-gui` kończy się komunikatem z poleceniem instalacji. Szczegóły: [docs/INSTALL.md](docs/INSTALL.md#2a-gui--dodatek-gui).
+
 Do pracy z repozytorium:
 
 ```bash
 git clone https://github.com/chodzkos/pdf2md
 cd pdf2md
-uv sync
+uv sync --extra gui   # bez --extra gui: środowisko headless (CLI, bez Qt)
 ```
 
 ### Instalacja silników (opcjonalnie)
@@ -99,7 +109,7 @@ mineru --help
 
 ![GUI pdf2md](docs/assets/gui-screenshot.svg)
 
-Uruchom:
+Uruchom (wymaga dodatku `gui`, zob. wyżej):
 
 ```bash
 pdf2md-gui

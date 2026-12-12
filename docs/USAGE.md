@@ -4,7 +4,7 @@ Ten dokument opisuje codzienna prace z GUI i CLI pdf2md. Konfiguracja jest wspol
 
 ## GUI krok po kroku
 
-Uruchom aplikacje:
+Uruchom aplikacje (wymaga dodatku `gui` — `pdf2md[gui]`, zob. [INSTALL.md](INSTALL.md#2a-gui--dodatek-gui)):
 
 ```bash
 pdf2md-gui
@@ -361,7 +361,7 @@ uv tool install pdf2md --with pymupdf4llm --with docling
 W repozytorium developerskim:
 
 ```bash
-uv sync
+uv sync --extra gui   # bez --extra gui: CLI bez Qt (headless)
 uv run pdf2md doctor
 ```
 

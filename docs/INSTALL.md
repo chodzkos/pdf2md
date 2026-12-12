@@ -9,6 +9,7 @@ izolowane silniki VLM-OCR Fazy 2 i przeniesienie projektu na nową maszynę.
 
 1. [Co pdf2md potrzebuje](#1-co-pdf2md-potrzebuje)
 2. [Szybka instalacja — pakiet użytkownika](#2-szybka-instalacja--pakiet-użytkownika)
+   (GUI: [2a. dodatek `gui`](#2a-gui--dodatek-gui))
 3. [Instalacja z repozytorium (deweloperska)](#3-instalacja-z-repozytorium-deweloperska)
 4. [Sprawdzenie, co masz](#4-sprawdzenie-co-masz)
 5. [Windows (natywnie)](#5-windows-natywnie)
@@ -75,6 +76,21 @@ Dokładanie silników rdzeniowych do izolowanego `uv tool`:
 uv tool install pdf2md --with pymupdf4llm --with docling
 ```
 
+### 2a. GUI — dodatek `gui`
+
+Pakiet bazowy to CLI bez Qt (serwer, headless). Interfejs graficzny (`pdf2md-gui`: PySide6 +
+`chodzkos-gui-kit[qt]`) jest w dodatku **`gui`** — instalujesz `pdf2md[gui]`:
+
+```bash
+uv tool install "pdf2md[gui] @ git+https://github.com/chodzkos/pdf2md"
+```
+
+`chodzkos-gui-kit` i `chodzkos-detection` nie są na PyPI — pobierają się z GitHuba według
+przypiętych SHA w `[tool.uv.sources]` (`pyproject.toml`). uv honoruje te źródła przy instalacji
+z adresu git (jak wyżej) i z klonu repozytorium (sekcja 3); inne narzędzia (np. `pip`) ich nie
+czytają. Bez dodatku `pdf2md-gui` nie startuje, tylko kończy się komunikatem z poleceniem
+instalacji (na Windows w oknie komunikatu); CLI działa normalnie.
+
 ---
 
 ## 3. Instalacja z repozytorium (deweloperska)
@@ -82,8 +98,11 @@ uv tool install pdf2md --with pymupdf4llm --with docling
 ```bash
 git clone https://github.com/chodzkos/pdf2md
 cd pdf2md
-uv sync --extra engines-core      # PyMuPDF4LLM + Marker + Docling + Surya (+ torch CUDA)
+uv sync --extra engines-core --extra gui   # silniki rdzeniowe (+ torch CUDA) + GUI
 ```
+
+Bez `--extra gui` dostajesz środowisko headless (CLI, bez Qt) — tak jak na serwerze. Testy GUI
+i `mypy` dla `pdf2md.gui` wymagają `--extra gui`.
 
 `engines-core` ciągnie też `torch`/`torchvision` z indeksu `cu130` (źródło w `pyproject.toml`),
 więc na maszynie z kartą NVIDIA dostajesz `torch …+cu130` (GPU), nie `+cpu`. Silniki-usługi
@@ -171,7 +190,7 @@ ollama list
 
 ```powershell
 cd G:\projekty\pdf2md
-uv sync --extra engines-core
+uv sync --extra engines-core --extra gui
 # weryfikacja GPU — ma być "...+cu130 True", NIE "...+cpu False":
 uv run python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 uv run pdf2md doctor       # sekcja GPU: CUDA ✅, urządzenie = Twoja karta
@@ -180,7 +199,7 @@ uv run pdf2md-gui          # GUI działa natywnie na Windows
 > **Torch CUDA na Windows:** `pyproject.toml` ma źródło `pytorch-cu130`, więc `uv sync` ściąga
 > `torch …+cu130` (z CUDA), a nie `+cpu`. Gdyby `doctor` mimo to pokazał `CUDA ❌` / `torch …+cpu`,
 > lock jest nieświeży — wymuś: `uv lock --upgrade-package torch --upgrade-package torchvision`,
-> potem `uv sync --extra engines-core`. Mechanika: PROJEKT.md, macierz zależności silników.
+> potem `uv sync --extra engines-core --extra gui`. Mechanika: PROJEKT.md, macierz zależności silników.
 > **NIE uruchamiaj GUI „jako administrator"** — Windows (UIPI) zablokuje wtedy przeciąganie plików.
 
 ### 5.6 — ciężkie silniki → w WSL
@@ -434,7 +453,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh && source ~/.bashrc
 mkdir -p ~/projekty && cd ~/projekty
 git clone git@github.com:chodzkos/pdf2md.git && cd pdf2md
 git log --oneline -5                          # te same commity co na starym
-uv sync --extra engines-core                  # odtwarza środowisko + torch cu130 (GPU od razu)
+uv sync --extra engines-core --extra gui      # odtwarza środowisko + torch cu130 + GUI
 
 # odtwórz klucze API:
 cat > .env << 'ENVEOF'
@@ -464,6 +483,9 @@ skopiuj cache `~/.cache/huggingface/`, ale to opcjonalne).
 - **GUI nie otwiera okna konsoli — gdzie są logi?** → to celowe (`pdf2md-gui` jest gui-scriptem, bez
   konsoli). Diagnostyka trafia do `~/.config/pdf2md/logs/gui.log` (rotacja 5 MB). Dołącz ten plik
   do zgłoszenia problemu z GUI.
+- **`pdf2md-gui` pokazuje „wymaga dodatku „gui”” i się zamyka** → środowisko jest bez Qt
+  (instalacja headless). Doinstaluj dodatek: w klonie `uv sync --extra gui`, jako narzędzie
+  `uv tool install "pdf2md[gui] @ git+https://github.com/chodzkos/pdf2md"` (sekcja 2a).
 - **Calibre zainstalowane, ale `doctor` go nie widzi?** → wykrywanie idzie PATH → rejestr Windows →
   znane katalogi (`C:\Calibre2`, `%ProgramFiles%\Calibre2`, `%LOCALAPPDATA%\Programs\Calibre2`).
   Jeśli Calibre siedzi gdzie indziej, dodaj jego katalog do PATH albo zainstaluj w standardowej
@@ -471,7 +493,7 @@ skopiuj cache `~/.cache/huggingface/`, ale to opcjonalne).
 - **`command not found` przy `pdf2md`/`marker_single`** → pod `uv` programy projektu nie trafiają
   do PATH. Wołaj przez `uv run pdf2md ...` albo aktywuj venv (`.venv\Scripts\activate`).
 - **GPU: `torch …+cpu` / `CUDA ❌` mimo karty** → lock nieświeży; `uv lock --upgrade-package torch
-  --upgrade-package torchvision`, potem `uv sync --extra engines-core` (zob. sekcja 5.5).
+  --upgrade-package torchvision`, potem `uv sync --extra engines-core --extra gui` (zob. sekcja 5.5).
 - **`tesseract`/`pdftoppm` niewidoczne mimo instalacji** → nie dodane do PATH **systemowego** albo
   stary terminal; dodaj ścieżki i otwórz nowe okno. Jeśli `uv run` ich nie widzi mimo PATH —
   uruchamiaj z aktywowanego venv.

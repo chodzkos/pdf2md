@@ -159,3 +159,53 @@ def test_scan_pipeline_file_done_falls_back_to_empty_path_without_book_file(
 
     assert len(done) == 1
     assert done[0][1] == ""
+
+
+def test_scan_pipeline_worker_passes_selected_profile_and_stays_local(
+    qapp: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E03: GUI → prawdziwy ScanPipelineEngine: wybrany profil dociera, chmura nietknięta."""
+    from pdf2md.core.converter import Converter
+    from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
+    from tests.unit.test_scan_profiles_local import (
+        PAGES,
+        FakeOCR,
+        _install_engines,
+        _install_providers,
+    )
+
+    monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
+    paddle = FakeOCR("PaddleOCR-VL")
+    _install_engines(monkeypatch, paddle, FakeOCR("Surya", available=False))
+    providers = _install_providers(monkeypatch, ollama_available=False)
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n%%EOF\n")
+
+    worker = ConversionWorker(
+        files=[str(pdf)],
+        engine_name="Scan Pipeline (premium)",
+        output_dir=str(tmp_path / "out"),
+        llm_name="none",
+        scan_profile="fast",
+    )
+    done: list[tuple[str, str, float]] = []
+    errors: list[tuple[str, str]] = []
+    worker.file_done.connect(lambda src, dst, elapsed: done.append((src, dst, elapsed)))
+    worker.file_error.connect(lambda src, message: errors.append((src, message)))
+
+    worker._convert_all(Converter(), ScanPipelineEngine(), None)
+
+    assert errors == []
+    assert len(done) == 1
+    assert paddle.calls[0]["dpi"] == 300  # profil fast, nie domyślny balanced (400)
+    providers.assert_no_cloud_contact()  # Ollama niedostępna → brak korekty, nie chmura
+    assert providers.ollama.corrections == 0
+
+    providers.ollama._available = True
+    worker._convert_all(Converter(), ScanPipelineEngine(), None)
+
+    assert errors == []
+    assert providers.ollama.corrections == len(PAGES)
+    providers.assert_no_cloud_contact()

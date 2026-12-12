@@ -5,12 +5,31 @@ Wbudowane: **fast** / **balanced** / **premium** (domyślny **balanced**).
 
 | Profil | Co robi / kiedy |
 | --- | --- |
-| fast | Niższy DPI, lekki tryb — szybki podgląd, gdy jakość mniej istotna |
-| balanced | Kompromis jakość/czas — domyślny, dobry do większości skanów |
-| premium | Najwyższy DPI + pełny tryb (VLM-OCR, korekta LLM, raport) — książki, materiał docelowy |
+| fast | Niższy DPI (300), PaddleOCR-VL — szybki podgląd, gdy jakość mniej istotna |
+| balanced | DPI 400, PaddleOCR-VL, raport jakości — domyślny, dobry do większości skanów |
+| premium | DPI 400, PaddleOCR-VL z Surya jako następnym kandydatem, raport — trudne skany |
 
 Własny profil zapiszesz przez **Edytuj profil** (DPI, wyjścia EPUB / raport jakości, backend
 EPUB); trafia do `~/.config/pdf2md/profiles/`. Użycie z CLI: `pdf2md scan skan.pdf --profile premium`.
+
+## Silnik OCR i korekta LLM — tylko to, co wskazuje profil
+
+- **Profile wbudowane są w całości lokalne**: lokalne silniki OCR i korekta przez Ollamę.
+- Silnik OCR w profilu podajesz **kluczem katalogu** (`paddleocr-vl`, `surya`, `marker`,
+  `docling`, `mineru`, `olmocr`). Nieznana nazwa to błąd z listą poprawnych kluczy; stara nazwa
+  `paddleocr` działa jako alias z ostrzeżeniem. Gdy silnik z profilu jest niedostępny, pipeline
+  używa zapasowego Surya i zgłasza to ostrzeżeniem.
+- Korektą LLM steruje sekcja `llm_cleanup` profilu: wyłączona → brak korekty; dostawca
+  niedostępny → brak korekty z ostrzeżeniem, **nigdy inny dostawca**.
+- **Chmura (Claude / OpenAI / Gemini) tylko na jawne polecenie**: gdy wpiszesz ją w
+  `llm_cleanup.provider` własnego profilu albo podasz flagę `pdf2md scan --llm …`. Sam klucz API
+  niczego nie włącza. Dla Scan Pipeline wybór LLM w oknie głównym nie ma zastosowania.
+- Sekcje `preprocess`, `layout`, `postprocess` i `validation` są na razie ignorowane — pipeline
+  wypisuje o tym ostrzeżenie przy starcie (pełna lista: `docs/SCAN_PROFILES.md`). Dotyczy to też
+  wartości `false`: np. `postprocess: {fix_hyphenation: false}` nie wyłącza łączenia dzielonych
+  wyrazów. Sekcje, których profil nie podaje, nie są zgłaszane.
+- Pipeline jest dostępny, gdy działa silnik OCR z wybranego profilu albo zapasowy Surya — inne
+  zainstalowane silniki OCR tego nie zmieniają.
 
 ## Profile skanu a presety konwersji — to dwie różne rzeczy
 

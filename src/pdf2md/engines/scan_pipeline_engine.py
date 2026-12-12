@@ -4,6 +4,14 @@ Orkiestruje: preprocessing → VLM-OCR → (unload VLM) → korekta LLM → wali
 eksport. WYMUSZA sekwencję VRAM: cały OCR z załadowanym modelem wizyjnym, potem
 ``unload_model()``, dopiero potem korekta LLM (oba modele nigdy naraz — patrz Etap 12/13).
 
+Wybór silnika OCR i dostawcy korekty (E03):
+
+- silnik OCR: wyłącznie po kluczu katalogu (``ocr.engine``/``ocr.primary``, potem
+  ``ocr.secondary``), na końcu silnik zapasowy Surya; nieznana nazwa → ``ProfileError``;
+- korekta LLM: sterowana sekcją ``llm_cleanup`` profilu albo jawnym ``llm_provider``; dostawca
+  niedostępny → brak korekty z ostrzeżeniem. Nigdy nie jest brany „pierwszy dostępny" dostawca,
+  więc dostawca chmurowy działa tylko wtedy, gdy profil albo flaga wskazuje go wprost.
+
 Ciężkie zależności pozostają leniwe (silniki VLM/scan importują je dopiero w metodach).
 """
 
@@ -19,9 +27,10 @@ from loguru import logger
 from pdf2md.engines.base import ConversionCancelled, ConversionEngine, ConversionResult
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from pdf2md.scan.assembly import Chapter
+    from pdf2md.scan.correction import CorrectionUsage
 
 
 class ScanPipelineEngine(ConversionEngine):
@@ -33,19 +42,76 @@ class ScanPipelineEngine(ConversionEngine):
     supports_llm = True
     requires_gpu = True
     accepts_allow_empty = True
+    #: Silnik przyjmuje ``profile``/``llm_provider``/``llm_model`` i sam steruje korektą LLM —
+    #: wołający (CLI/GUI) nie uruchamia dla niego generycznego post-processingu.
+    accepts_scan_profile = True
 
     def is_available(self) -> bool:
-        """Dostępny, gdy dostępny jest silnik VLM-OCR (domyślnie Surya: pakiet + GPU)."""
-        from pdf2md.engines.surya_engine import SuryaEngine
+        """Dostępny, gdy dostępny jest dowolny silnik OCR, którego pipeline może użyć.
 
-        return SuryaEngine().is_available()
+        Bez profilu nie wiadomo, który silnik zostanie wskazany, więc liczy się każdy silnik
+        OCR z katalogu (w tym zapasowy Surya). Dla konkretnego profilu: ``is_available_for``.
+        """
+        from pdf2md.scan.profiles import scan_ocr_engine_keys
+
+        return any(self._ocr_key_available(key) for key in scan_ocr_engine_keys())
+
+    def is_available_for(self, profile: Mapping[str, object] | None) -> bool:
+        """Dostępny dla profilu: dowolny silnik OCR z profilu albo zapasowy (Surya).
+
+        Nieznana nazwa silnika w profilu → ``ProfileError`` z listą poprawnych kluczy.
+        """
+        return any(self._ocr_key_available(key) for key in self._candidate_ocr_keys(profile or {}))
+
+    def planned_llm_provider(
+        self, profile: Mapping[str, object] | None, llm_provider: object = None
+    ) -> str | None:
+        """Nazwa dostawcy korekty WSKAZANEGO przez profil/flagę — bez kontaktu z dostawcą.
+
+        Do planu (``--dry-run``): nie sprawdza dostępności ani nie wiąże modelu, więc nie
+        otwiera żadnego połączenia. ``None`` = korekta wyłączona (``none``, ``enabled: false``,
+        brak profilu). Faktycznie użytego dostawcę podaje ``metadata["llm_provider"]`` wyniku
+        (``None``, gdy korekta została pominięta albo żadna strona nie trafiła do LLM).
+        """
+        if llm_provider is not None and not isinstance(llm_provider, str):
+            return str(getattr(llm_provider, "name", llm_provider))
+        key = self._requested_llm_key(llm_provider, profile or {})
+        if key is None:
+            return None
+        provider = self._provider_for_key(key)
+        return str(provider.name) if provider is not None else key
 
     def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
-        """Uruchamia pełny pipeline i zwraca ConversionResult (ścieżki w metadata)."""
+        """Uruchamia pełny pipeline i zwraca ConversionResult (ścieżki w metadata).
+
+        Opcjonalne ``llm_usage`` (``CorrectionUsage``) to stan korekty TEJ konwersji należący
+        do wołającego: po pierwszym faktycznym wywołaniu LLM zawiera nazwę dostawcy — także
+        wtedy, gdy ``convert()`` kończy się wyjątkiem i metadanych wyniku nie ma.
+        """
+        from pdf2md.scan.correction import CorrectionUsage
         from pdf2md.scan.preprocessing import DPI_OLD_BOOKS, cleanup_work_dir
 
         start = time.monotonic()
+        usage = cast("CorrectionUsage | None", kwargs.pop("llm_usage", None)) or CorrectionUsage()
+        from pdf2md.scan.profiles import unsupported_profile_settings, validate_scan_profile
+
         profile = cast("dict[str, object]", kwargs.pop("profile", None) or {})
+        # Nazwy z profilu sprawdzamy, zanim powstanie katalog wyjściowy i ruszy OCR.
+        validate_scan_profile(profile)
+        warnings: list[str] = []
+        unsupported = unsupported_profile_settings(profile)
+        if unsupported:
+            self._warn(
+                warnings,
+                "unsupported_profile_settings: profil ustawia sekcje/pola, których Scan "
+                f"Pipeline jeszcze nie obsługuje (zignorowane): {', '.join(unsupported)}. "
+                "Zob. docs/SCAN_PROFILES.md.",
+            )
+        ocr_engine = self._select_ocr_engine(kwargs.pop("ocr_engine", None), profile, warnings)
+        llm_provider = self._select_llm_provider(
+            kwargs.pop("llm_provider", None), profile, kwargs.pop("llm_model", None), warnings
+        )
+
         dpi = int(cast(Any, profile.get("dpi", DPI_OLD_BOOKS)))
         batch_size = int(cast(Any, profile.get("batch_size", 20)))
         keep_work = bool(kwargs.pop("keep_work", False))
@@ -56,9 +122,6 @@ class ScanPipelineEngine(ConversionEngine):
         out_base = Path(str(output_dir)) if output_dir else Path.cwd()
         out_base.mkdir(parents=True, exist_ok=True)
         work_dir = Path(tempfile.mkdtemp(prefix="pdf2md_scanpipe_", dir=str(out_base)))
-
-        ocr_engine = self._select_ocr_engine(kwargs.pop("ocr_engine", None), profile)
-        llm_provider = self._resolve_llm_provider(kwargs.pop("llm_provider", None))
 
         # --- 1. OCR (VLM załadowany) → md_pages; VLMEngine.convert robi unload w finally ---
         logger.info(f"ScanPipeline: OCR silnikiem {getattr(ocr_engine, 'name', ocr_engine)}")
@@ -81,8 +144,11 @@ class ScanPipelineEngine(ConversionEngine):
             raise ConversionCancelled("ScanPipeline: anulowano po fazie OCR (przed korektą LLM)")
         log_free_vram("ScanPipeline: po unload VLM, przed korektą")
 
-        # --- 3. Korekta LLM (opcjonalna — gdy dostawca dostępny) ---
-        pages = self._correct_pages(ocr_pages, md_pages_dir, work_dir, llm_provider)
+        # --- 3. Korekta LLM (tylko dostawcą wskazanym przez profil/flagę) ---
+        pages = self._correct_pages(ocr_pages, md_pages_dir, work_dir, llm_provider, usage)
+        # Faktycznie użyty dostawca korekty — do `--json`. ``None``, gdy korekta była wyłączona
+        # albo pominięta, także gdy żadna strona nie trafiła do LLM (same puste strony).
+        llm_used = usage.provider
 
         # --- 4. Walidacja jakości ---
         validation_results = self._validate_pages(pages)
@@ -111,7 +177,7 @@ class ScanPipelineEngine(ConversionEngine):
                 markdown="",
                 engine_used=self.name,
                 pages=len(pages),
-                warnings=[empty_output_warning(self.name, allow_empty=False)],
+                warnings=[empty_output_warning(self.name, allow_empty=False), *warnings],
                 metadata={
                     "source": str(pdf_path),
                     "book_md_path": "",
@@ -119,6 +185,7 @@ class ScanPipelineEngine(ConversionEngine):
                     "report_path": "",
                     "chapters": len(chapters),
                     "work_dir": str(work_dir) if keep_work else "",
+                    "llm_provider": llm_used,
                 },
             )
             empty_result.conversion_time = time.monotonic() - start
@@ -158,6 +225,7 @@ class ScanPipelineEngine(ConversionEngine):
             markdown=markdown,
             engine_used=self.name,
             pages=len(pages),
+            warnings=list(warnings),
             metadata={
                 "source": str(pdf_path),
                 "book_md_path": book_md,
@@ -165,6 +233,7 @@ class ScanPipelineEngine(ConversionEngine):
                 "report_path": report,
                 "chapters": len(chapters),
                 "work_dir": str(work_dir) if keep_work else "",
+                "llm_provider": llm_used,
             },
         )
         if book_is_empty:
@@ -176,51 +245,189 @@ class ScanPipelineEngine(ConversionEngine):
     # Pomocnicze
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _warn(warnings: list[str], message: str) -> None:
+        """Ostrzeżenie do dziennika i do ``ConversionResult.warnings`` (widoczne w ``--json``)."""
+        logger.warning(f"ScanPipeline: {message}")
+        warnings.append(message)
+
     def _default_ocr_engine(self) -> ConversionEngine:
+        """Silnik zapasowy (Surya) — z rejestru, a poza nim świeża instancja."""
+        from pdf2md.scan.profiles import FALLBACK_OCR_ENGINE
+
+        registered = self._engine_for_key(FALLBACK_OCR_ENGINE)
+        if registered is not None:
+            return registered
         from pdf2md.engines.surya_engine import SuryaEngine
 
         return SuryaEngine()
 
-    def _select_ocr_engine(self, explicit: object, profile: dict[str, object]) -> ConversionEngine:
-        """Silnik OCR: jawny override → silnik z profilu (jeśli dostępny) → fallback Surya."""
-        if explicit is not None:
-            return cast(ConversionEngine, explicit)
-        ocr_cfg = cast("dict[str, object]", profile.get("ocr") or {})
-        name = ocr_cfg.get("engine") or ocr_cfg.get("primary")
-        if name:
-            engine = self._find_engine_by_name(str(name))
-            if engine is not None and engine.is_available():
-                return engine
-            logger.warning(
-                f"ScanPipeline: silnik OCR '{name}' z profilu niedostępny — używam Surya (fallback)"
-            )
-        return self._default_ocr_engine()
-
-    def _find_engine_by_name(self, name: str) -> ConversionEngine | None:
+    def _engine_for_key(self, key: str) -> ConversionEngine | None:
+        """Zarejestrowany silnik dla klucza katalogu (dokładna nazwa z katalogu, bez prefiksów)."""
         import pdf2md.engines  # noqa: F401  — populuje engine_registry
+        from pdf2md.core.engine_catalog import ENGINE_CATALOG
         from pdf2md.core.registry import engine_registry
 
-        def _norm(s: str) -> str:
-            return s.lower().replace(" ", "").replace("-", "").replace("_", "")
-
-        wanted = _norm(name)
-        for engine in engine_registry.get_all():
-            if _norm(engine.name) == wanted or _norm(engine.name).startswith(wanted):
-                return engine
+        for item in ENGINE_CATALOG:
+            if item["key"] == key:
+                engine = engine_registry.get_by_name(str(item["name"]))
+                return None if isinstance(engine, ScanPipelineEngine) else engine
         return None
 
-    def _resolve_llm_provider(self, provider: object) -> Any:
-        """Zwraca przekazanego dostawcę LLM albo pierwszego dostępnego z rejestru (lub None)."""
-        if provider is not None:
-            return provider
+    def _ocr_engine_for_key(self, key: str) -> ConversionEngine | None:
+        from pdf2md.scan.profiles import FALLBACK_OCR_ENGINE
+
+        if key == FALLBACK_OCR_ENGINE:
+            return self._default_ocr_engine()
+        return self._engine_for_key(key)
+
+    def _ocr_key_available(self, key: str) -> bool:
+        engine = self._ocr_engine_for_key(key)
+        return engine is not None and bool(engine.is_available())
+
+    def _candidate_ocr_keys(self, profile: Mapping[str, object]) -> list[str]:
+        """Klucze katalogu w kolejności prób: silniki z profilu, na końcu zapasowy."""
+        from pdf2md.scan.profiles import (
+            FALLBACK_OCR_ENGINE,
+            profile_ocr_engine_names,
+            resolve_ocr_engine_key,
+        )
+
+        keys: list[str] = []
+        for name in profile_ocr_engine_names(profile):
+            key = resolve_ocr_engine_key(name)
+            if key not in keys:
+                keys.append(key)
+        if FALLBACK_OCR_ENGINE not in keys:
+            keys.append(FALLBACK_OCR_ENGINE)
+        return keys
+
+    def _select_ocr_engine(
+        self, explicit: object, profile: dict[str, object], warnings: list[str]
+    ) -> ConversionEngine:
+        """Silnik OCR: jawny obiekt → silniki z profilu (po kluczu katalogu) → zapasowy Surya.
+
+        Nieznana nazwa → ``ProfileError``; żaden kandydat niedostępny → ``RuntimeError``.
+        """
+        if explicit is not None:
+            return cast(ConversionEngine, explicit)
+        from pdf2md.scan.profiles import ocr_engine_alias_target, profile_ocr_engine_names
+
+        for name in profile_ocr_engine_names(profile):
+            target = ocr_engine_alias_target(name)
+            if target is not None:
+                self._warn(
+                    warnings,
+                    f"nazwa silnika OCR '{name}' w profilu to przestarzały alias — użyj "
+                    f"'{target}' (alias działa do wydania 2.0 włącznie).",
+                )
+        keys = self._candidate_ocr_keys(profile)
+        for index, key in enumerate(keys):
+            engine = self._ocr_engine_for_key(key)
+            if engine is None or not engine.is_available():
+                continue
+            if index > 0:
+                self._warn(
+                    warnings,
+                    f"silnik OCR z profilu niedostępny ({', '.join(keys[:index])}) — "
+                    f"używam '{key}'.",
+                )
+            return engine
+        raise RuntimeError(
+            "Scan Pipeline: żaden silnik OCR nie jest dostępny "
+            f"(sprawdzono: {', '.join(keys)}). Zob. `pdf2md doctor` i docs/SCAN_PROFILES.md."
+        )
+
+    def _provider_for_key(self, key: str) -> Any:
+        """Zarejestrowany dostawca LLM dla klucza (``ollama``/``anthropic``/``openai``/``gemini``)."""
         # Import rejestru dostawców (populuje llm_registry) — gdy silnik użyty standalone,
         # poza CLI/GUI, które robią to w _startup.
         import pdf2md.llm  # noqa: F401
         from pdf2md.core.registry import llm_registry
+        from pdf2md.llm._metadata import normalize_provider_key
 
-        for candidate in llm_registry.get_available():
-            return candidate
+        for candidate in llm_registry.get_all():
+            if normalize_provider_key(candidate.name) == key:
+                return candidate
         return None
+
+    @staticmethod
+    def _requested_llm_key(explicit: object, profile: Mapping[str, object]) -> str | None:
+        """Klucz dostawcy wskazanego nazwą: flaga wygrywa z ``llm_cleanup``; ``None`` = brak.
+
+        Czysta decyzja z danych wejściowych — nie dotyka rejestru ani dostawcy. Nieznana
+        nazwa → ``ProfileError``; ``"none"`` wyłącza korektę niezależnie od profilu.
+        """
+        from pdf2md.scan.profiles import resolve_llm_provider_key
+
+        requested = explicit.strip().lower() if isinstance(explicit, str) else ""
+        if requested == "none":
+            return None
+        if requested:
+            return resolve_llm_provider_key(requested)
+        cleanup = profile.get("llm_cleanup")
+        if not isinstance(cleanup, dict) or not cleanup.get("enabled"):
+            return None
+        return resolve_llm_provider_key(str(cleanup.get("provider") or "ollama"))
+
+    def _select_llm_provider(
+        self,
+        explicit: object,
+        profile: dict[str, object],
+        model: object,
+        warnings: list[str],
+    ) -> Any:
+        """Dostawca korekty: jawny (obiekt albo nazwa z flagi) → ``llm_cleanup`` profilu → brak.
+
+        Nigdy nie wybiera innego dostawcy niż wskazany: nieznana nazwa → ``ProfileError``,
+        dostawca niedostępny → ``None`` (brak korekty) z ostrzeżeniem. ``"none"`` wyłącza
+        korektę niezależnie od profilu.
+        """
+        from pdf2md.scan.profiles import resolve_llm_provider_key
+
+        cleanup = cast("dict[str, object]", profile.get("llm_cleanup") or {})
+        profile_enabled = bool(cleanup.get("enabled"))
+        profile_name = str(cleanup.get("provider") or "ollama")
+        bound_model = str(model) if model else ""
+
+        if explicit is not None and not isinstance(explicit, str):
+            provider: Any = explicit
+            label = str(getattr(provider, "name", provider))
+        else:
+            requested_key = self._requested_llm_key(explicit, profile)
+            if requested_key is None:
+                logger.info("ScanPipeline: korekta LLM wyłączona (flaga/llm_cleanup) — surowy OCR")
+                return None
+            key = requested_key
+            label = key
+            provider = self._provider_for_key(key)
+            if provider is None:
+                self._warn(
+                    warnings,
+                    f"dostawca LLM '{label}' nie jest zarejestrowany — pomijam korektę "
+                    "(surowy OCR); inny dostawca nie jest używany.",
+                )
+                return None
+            # Model z profilu dotyczy dostawcy z profilu — nie przenosimy go na innego.
+            if (
+                not bound_model
+                and profile_enabled
+                and resolve_llm_provider_key(profile_name) == key
+            ):
+                bound_model = str(cleanup.get("model") or "")
+
+        is_available = getattr(provider, "is_available", None)
+        if callable(is_available) and not is_available():
+            self._warn(
+                warnings,
+                f"dostawca LLM '{label}' jest niedostępny — pomijam korektę (surowy OCR); "
+                "inny dostawca nie jest używany.",
+            )
+            return None
+        bind_model = getattr(provider, "bind_model", None)
+        if bound_model and callable(bind_model):
+            provider = bind_model(bound_model)
+        return provider
 
     def _read_pages(self, md_pages_dir: Path) -> list[str]:
         if not md_pages_dir.is_dir():
@@ -233,22 +440,29 @@ class ScanPipelineEngine(ConversionEngine):
         md_pages_dir: Path,
         work_dir: Path,
         llm_provider: Any,
+        usage: CorrectionUsage,
     ) -> list[str]:
         if llm_provider is None:
-            logger.warning("ScanPipeline: brak dostawcy LLM — pomijam korektę (surowy OCR)")
             return ocr_pages
+        logger.info(f"ScanPipeline: korekta LLM dostawcą {getattr(llm_provider, 'name', '?')}")
         from pdf2md.scan.correction import correct_pages_batch
 
         corrected_dir = work_dir / "corrected"
         if md_pages_dir.is_dir():
-            correct_pages_batch(str(md_pages_dir), llm_provider, str(corrected_dir))
+            correct_pages_batch(str(md_pages_dir), llm_provider, str(corrected_dir), usage)
             corrected = self._read_pages(corrected_dir)
             if corrected:
                 return corrected
-        # awaryjnie: korekta strona po stronie w pamięci
-        from pdf2md.scan.correction import correct_page
+        # awaryjnie: korekta strona po stronie w pamięci (silnik OCR nie zapisał md_pages).
+        # Model korekty zwalniamy tak samo jak w ścieżce wsadowej — także po błędzie, ale
+        # tylko gdy jakaś strona faktycznie trafiła do LLM (puste strony niczego nie ładują).
+        from pdf2md.scan.correction import correct_page, release_ollama_model
 
-        return [correct_page(p, llm_provider) for p in ocr_pages]
+        try:
+            return [correct_page(p, llm_provider, usage) for p in ocr_pages]
+        finally:
+            if usage.started:
+                release_ollama_model(llm_provider)
 
     def _validate_pages(self, pages: list[str]) -> list[dict[str, object]]:
         from pdf2md.scan.validation import page_quality_score, should_rerun_page

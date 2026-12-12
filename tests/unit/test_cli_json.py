@@ -1152,10 +1152,17 @@ def _real_scan_pipeline(pages: list[str]) -> ConversionEngine:
         def is_available(self) -> bool:
             return True
 
-        def _select_ocr_engine(self, explicit: object, profile: dict[str, object]) -> Any:
+        def is_available_for(self, profile: object) -> bool:
+            return True
+
+        def _select_ocr_engine(
+            self, explicit: object, profile: dict[str, object], warnings: list[str]
+        ) -> Any:
             return _FakeOCR()
 
-        def _resolve_llm_provider(self, provider: object) -> Any:
+        def _select_llm_provider(
+            self, explicit: object, profile: dict[str, object], model: object, warnings: list[str]
+        ) -> Any:
             return None
 
     return _Pipeline()

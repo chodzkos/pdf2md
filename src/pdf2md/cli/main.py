@@ -13,7 +13,7 @@ import sys
 import time
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, cast
 
 import click
 from pydantic import ValidationError
@@ -67,6 +67,7 @@ from pdf2md.engines.base import ConversionEngine
 from pdf2md.exporters import EPUB_BACKENDS, MarkdownExporter, build_epub_exporter
 from pdf2md.llm import PROVIDER_ALIASES, normalize_provider_key
 from pdf2md.llm.base import LLMProvider
+from pdf2md.scan.correction import CorrectionUsage
 from pdf2md.utils.logging import setup_logging
 
 if TYPE_CHECKING:
@@ -225,6 +226,31 @@ def _load_conversion_profile(profile_name: str) -> Profile:
         return load_profile(profile_name)
     except ProfileError as exc:
         raise CliUsageError(str(exc), "invalid_profile") from exc
+
+
+def _validated_scan_profile(profile: Profile) -> dict[str, object]:
+    """Profil jako dane dla Scan Pipeline; nieznany silnik OCR/dostawca → błąd użycia z listą."""
+    from pdf2md.scan.profiles import ProfileError, validate_scan_profile
+
+    data: dict[str, object] = profile.model_dump()
+    try:
+        validate_scan_profile(data)
+    except ProfileError as exc:
+        raise CliUsageError(str(exc), "invalid_profile") from exc
+    return data
+
+
+def _engine_runnable(engine: ConversionEngine, profile: dict[str, object] | None = None) -> bool:
+    """Czy TO wywołanie silnika da się wykonać (a nie: czy silnik bywa dostępny).
+
+    Scan Pipeline liczy dostępność dla profilu, z którym zostanie faktycznie uruchomiony:
+    silnik OCR z profilu albo zapasowy Surya; bez profilu (`convert` bez `--profile`,
+    `compare`) jedynym kandydatem jest silnik zapasowy. Pozostałe silniki: `is_available()`.
+    """
+    available_for = getattr(engine, "is_available_for", None)
+    if getattr(engine, "accepts_scan_profile", False) is True and callable(available_for):
+        return bool(available_for(profile))
+    return bool(engine.is_available())
 
 
 def _profile_value(profile: Profile | None, field_name: str) -> str | None:
@@ -625,6 +651,7 @@ def _print_dry_run(
     output_paths: dict[Path, Path],
     engine: ConversionEngine,
     llm_name: str,
+    engine_available: bool,
 ) -> None:
     deps = check_all()
     for path in files:
@@ -639,7 +666,7 @@ def _print_dry_run(
             table.add_row("Typ PDF", str(pdf_info["type"]))
             table.add_row("Strony", str(pdf_info["pages"]))
         table.add_row("Silnik", engine.name)
-        table.add_row("Silnik dostępny", "tak" if engine.is_available() else "nie")
+        table.add_row("Silnik dostępny", "tak" if engine_available else "nie")
         table.add_row("LLM", llm_name)
         table.add_row("Wyjście", str(output_paths[path]))
         table.add_row(
@@ -898,12 +925,25 @@ def convert(
     settings: Settings = ctx.obj["settings"]
     conversion_profile = _load_conversion_profile(profile_name) if profile_name else None
     engine_name = engine or _profile_value(conversion_profile, "engine") or settings.default_engine
+    selected_engine = _select_engine(engine_name)
+    scan_kwargs: dict[str, object] = {}
+    is_scan_engine = getattr(selected_engine, "accepts_scan_profile", False) is True
+    if is_scan_engine:
+        # Scan Pipeline sam steruje korektą LLM (sekcja `llm_cleanup` profilu). Przekazujemy mu
+        # profil i WYŁĄCZNIE jawnie podane flagi — wartości domyślne (`none`) ani preset
+        # `conversion.llm` nie mogą nadpisać profilu; generyczny post-processing jest wyłączony.
+        if conversion_profile is not None:
+            scan_kwargs["profile"] = _validated_scan_profile(conversion_profile)
+        if llm_name is not None:
+            scan_kwargs["llm_provider"] = llm_name
+        if llm_model:
+            scan_kwargs["llm_model"] = llm_model
+        llm_name, llm_model, llm_mode = "none", None, "none"
     lang = lang or _profile_value(conversion_profile, "lang") or "pol+eng"
     llm_name = llm_name or _profile_value(conversion_profile, "llm") or "none"
     llm_model = llm_model or _profile_value(conversion_profile, "llm_model")
     llm_mode = llm_mode or _profile_value(conversion_profile, "llm_mode") or "none"
     selected_epub_backend = epub_backend or settings.epub_backend
-    selected_engine = _select_engine(engine_name)
     input_files = _expand_files(files)
     if not input_files:
         raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
@@ -915,10 +955,14 @@ def convert(
 
     output_paths = _resolve_output_paths(input_files, output, output_dir)
 
+    # Dostępność i dostawca korekty liczone dla TEGO wywołania (profil + jawne flagi).
+    scan_profile = cast("dict[str, object] | None", scan_kwargs.get("profile"))
+    engine_available = _engine_runnable(selected_engine, scan_profile)
+
     def _json_data(
         entries: list[dict[str, Any]],
         *,
-        llm: LLMProvider | None,
+        llm: str | None,
         plan: dict[str, Any] | None,
         elapsed: float,
     ) -> dict[str, Any]:
@@ -926,7 +970,7 @@ def convert(
         failed_count = sum(1 for entry in entries if entry["status"] == "error")
         return {
             "engine": selected_engine.name,
-            "llm": llm.name if llm is not None else None,
+            "llm": llm,
             "llm_mode": llm_mode,
             "dry_run": dry_run,
             "allow_empty": allow_empty,
@@ -941,8 +985,21 @@ def convert(
         }
 
     if dry_run:
+        # Scan Pipeline: plan pokazuje dostawcę korekty WSKAZANEGO przez profil/flagę — sama
+        # nazwa z rejestru, bez sprawdzania dostępności (żadnego kontaktu z dostawcą).
+        planned_llm: str | None = None
+        if is_scan_engine:
+            planned_llm = cast(Any, selected_engine).planned_llm_provider(
+                scan_profile, scan_kwargs.get("llm_provider")
+            )
         if not json_mode:
-            _print_dry_run(input_files, output_paths, selected_engine, llm_name)
+            _print_dry_run(
+                input_files,
+                output_paths,
+                selected_engine,
+                (planned_llm or "none") if is_scan_engine else llm_name,
+                engine_available,
+            )
             return
         deps = check_all()
         planned: list[dict[str, Any]] = []
@@ -962,7 +1019,7 @@ def convert(
                 )
             )
         plan = {
-            "engine_available": bool(selected_engine.is_available()),
+            "engine_available": engine_available,
             "tools": {
                 "tesseract": bool(deps["tesseract"]["available"]),
                 "pandoc": bool(deps["pandoc"]),
@@ -970,7 +1027,7 @@ def convert(
                 "ollama": bool(deps["ollama"]["available"]),
             },
         }
-        emit_result(_json_data(planned, llm=None, plan=plan, elapsed=0.0))
+        emit_result(_json_data(planned, llm=planned_llm, plan=plan, elapsed=0.0))
         return
 
     if password is None:
@@ -993,10 +1050,22 @@ def convert(
             "ocr_required",
         )
 
-    if not selected_engine.is_available():
-        raise CliError(f"Silnik nie jest dostępny: {selected_engine.name}", "engine_unavailable")
+    if not engine_available:
+        detail = (
+            " — żaden silnik OCR z profilu ani zapasowy (Surya) nie jest dostępny "
+            "(zob. `pdf2md doctor`, docs/SCAN_PROFILES.md)"
+            if is_scan_engine
+            else ""
+        )
+        raise CliError(
+            f"Silnik nie jest dostępny: {selected_engine.name}{detail}", "engine_unavailable"
+        )
 
     llm_provider = _select_llm(llm_name, llm_model)
+    #: Scan Pipeline: dostawca korekty FAKTYCZNIE użyty przez silnik — z `CorrectionUsage`
+    #: konwersji pliku (ustawiany przy pierwszym wywołaniu LLM, więc znany także po błędzie
+    #: pliku); zostaje ``None``, gdy korekta była wyłączona, pominięta albo nie ruszyła.
+    scan_llm_used: str | None = None
     converter = Converter()
     total_start = time.monotonic()
     converted = 0
@@ -1011,7 +1080,10 @@ def convert(
     ) as progress:
         for path in input_files:
             task_id = progress.add_task(f"Konwertuję {path.name}", total=None)
-            engine_kwargs: dict[str, object] = {}
+            engine_kwargs: dict[str, object] = dict(scan_kwargs)
+            scan_usage = CorrectionUsage()
+            if is_scan_engine:
+                engine_kwargs["llm_usage"] = scan_usage
             if selected_engine.supports_ocr:
                 engine_kwargs["lang"] = lang
             output_path = output_paths[path]
@@ -1143,14 +1215,18 @@ def convert(
                 failures.append(f"{path}: {error_message}")
                 _report_file_error(json_mode, str(path), error_message)
             finally:
+                scan_llm_used = scan_llm_used or scan_usage.provider
                 if staged is not None:
                     staged.discard()  # po zatwierdzeniu nic nie robi; inaczej sprząta
                 progress.remove_task(task_id)
 
     elapsed = time.monotonic() - total_start
     if json_mode:
+        llm_used = llm_provider.name if llm_provider is not None else None
+        if is_scan_engine:
+            llm_used = scan_llm_used
         emit_result(
-            _json_data(entries, llm=llm_provider, plan=None, elapsed=elapsed),
+            _json_data(entries, llm=llm_used, plan=None, elapsed=elapsed),
             exit_code=EXIT_FAILED if failures else 0,
             error=_conversion_failed(len(failures), len(input_files)) if failures else None,
         )
@@ -1216,7 +1292,9 @@ def compare(
         raise CliUsageError(f"Plik nie istnieje: {file}", "file_not_found")
     _validate_input_formats([path])
 
-    available = engine_registry.get_available()
+    # `compare` uruchamia każdy silnik bez profilu — niewykonalne w TYM wywołaniu (np. Scan
+    # Pipeline bez sprawnego silnika zapasowego) są pomijane, a nie raportowane jako błąd.
+    available = [engine for engine in engine_registry.get_all() if _engine_runnable(engine)]
     unavailable = [engine.name for engine in engine_registry.get_all() if engine not in available]
     if is_image_input(path):
         usable = [engine for engine in available if engine.supports_ocr]
@@ -1539,6 +1617,15 @@ def history_cmd(
 @click.option(
     "--output", "-o", "output_dir", default="output", show_default=True, help="Katalog wyjściowy."
 )
+@click.option(
+    "--llm",
+    "llm_name",
+    type=click.Choice(LLM_CHOICES),
+    default=None,
+    help="Dostawca korekty LLM (nadpisuje llm_cleanup profilu; none wyłącza korektę). "
+    "Dostawca chmurowy działa tylko wskazany wprost — tu albo w profilu.",
+)
+@click.option("--llm-model", help="Model korekty LLM (nadpisuje llm_cleanup.model profilu).")
 @click.option("--keep-work", is_flag=True, help="Zachowaj katalog roboczy work/ (debug).")
 @click.option("--allow-empty", is_flag=True, help=ALLOW_EMPTY_HELP)
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
@@ -1548,6 +1635,8 @@ def scan(
     pdf: str,
     profile: str,
     output_dir: str,
+    llm_name: str | None,
+    llm_model: str | None,
     keep_work: bool,
     allow_empty: bool,
     json_mode: bool,
@@ -1567,6 +1656,7 @@ def scan(
         prof = load_profile(profile)
     except ProfileError as exc:
         raise CliUsageError(str(exc), "invalid_profile") from exc
+    profile_data = _validated_scan_profile(prof)
 
     pdf_path = Path(pdf)
     if not pdf_path.exists():
@@ -1576,12 +1666,21 @@ def scan(
     if found_engine is None:
         raise CliError("Silnik Scan Pipeline nie jest zarejestrowany.", "engine_unavailable")
     engine: ConversionEngine = found_engine
-    if not engine.is_available():
+    # Dostępność liczona dla WYBRANEGO profilu: silnik OCR z profilu albo zapasowy (Surya).
+    available_for = getattr(engine, "is_available_for", None)
+    available = available_for(profile_data) if callable(available_for) else engine.is_available()
+    if not available:
         raise CliError(
-            "Silnik Scan Pipeline nie jest dostępny — wymaga GPU i silnika VLM-OCR "
-            "(zob. INSTALL.md).",
+            f"Silnik Scan Pipeline nie jest dostępny — żaden silnik OCR z profilu '{prof.name}' "
+            "ani zapasowy (Surya) nie jest dostępny (zob. `pdf2md doctor`, INSTALL.md).",
             "engine_unavailable",
         )
+    # Tylko jawnie podane flagi trafiają do silnika — brak flagi nie nadpisuje profilu.
+    llm_overrides: dict[str, object] = {}
+    if llm_name is not None:
+        llm_overrides["llm_provider"] = llm_name
+    if llm_model:
+        llm_overrides["llm_model"] = llm_model
 
     def _scan_data(entry: dict[str, Any], metadata: dict[str, object]) -> dict[str, Any]:
         chapters = metadata.get("chapters")
@@ -1623,8 +1722,9 @@ def scan(
         result = engine.convert(
             str(pdf_path),
             output_dir=output_dir,
-            profile=prof.model_dump(),
+            profile=profile_data,
             keep_work=keep_work,
+            **llm_overrides,
             # Bez allow_empty silnik nie eksportuje pustej książki, więc istniejące
             # book.md/EPUB/raport z poprzedniego przebiegu nie są nadpisywane.
             allow_empty=allow_empty,

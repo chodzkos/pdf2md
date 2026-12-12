@@ -7,6 +7,7 @@ Profile wbudowane (fast/balanced/premium) są dostarczane jako dane pakietu w
 from __future__ import annotations
 
 import importlib.resources
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -132,6 +133,139 @@ class Profile(_Strict):
 
 class ProfileError(Exception):
     """Profil nie istnieje albo jego YAML jest niepoprawny."""
+
+
+#: Klucz katalogu silnika zapasowego pipeline'u skanu.
+FALLBACK_OCR_ENGINE = "surya"
+
+#: Stare nazwy silników OCR w profilach → klucz katalogu. Działają z ostrzeżeniem do wydania
+#: 2.0 włącznie.
+OCR_ENGINE_ALIASES: dict[str, str] = {"paddleocr": "paddleocr-vl"}
+
+#: Klucz katalogu samego pipeline'u — nie może być własnym silnikiem OCR.
+_SCAN_PIPELINE_KEY = "scan-pipeline"
+
+#: Jedyny zaimplementowany sposób korekty: strona po stronie, konserwatywnie.
+_SUPPORTED_CLEANUP_CHUNKS = (None, "page")
+_SUPPORTED_CLEANUP_MODES = (None, "conservative")
+
+
+def scan_ocr_engine_keys() -> list[str]:
+    """Klucze katalogu silników, które profil skanu może wskazać jako silnik OCR."""
+    from pdf2md.core.engine_catalog import ENGINE_CATALOG
+
+    return [
+        str(item["key"])
+        for item in ENGINE_CATALOG
+        if item.get("ocr") and item["key"] != _SCAN_PIPELINE_KEY
+    ]
+
+
+def ocr_engine_alias_target(name: str) -> str | None:
+    """Klucz katalogu, na który wskazuje przestarzały alias, albo None (to nie alias)."""
+    return OCR_ENGINE_ALIASES.get(name.strip().lower())
+
+
+def resolve_ocr_engine_key(name: str) -> str:
+    """Zamienia nazwę silnika OCR z profilu na klucz katalogu.
+
+    Dopasowanie jest ścisłe: dokładny klucz katalogu albo zadeklarowany alias — nigdy prefiks
+    ani nazwa wyświetlana. Nieznana nazwa → ``ProfileError`` z listą poprawnych kluczy.
+    """
+    wanted = name.strip().lower()
+    valid = scan_ocr_engine_keys()
+    if wanted in valid:
+        return wanted
+    if wanted in OCR_ENGINE_ALIASES:
+        return OCR_ENGINE_ALIASES[wanted]
+    raise ProfileError(
+        f"Nieznany silnik OCR w profilu skanu: '{name}'. Poprawne klucze: {', '.join(valid)}."
+    )
+
+
+def resolve_llm_provider_key(name: str) -> str:
+    """Zamienia nazwę dostawcy LLM (profil/flaga) na klucz dostawcy.
+
+    Dopasowanie jest ścisłe: dokładna nazwa z ``PROVIDER_ALIASES`` — nigdy podciąg ani
+    prefiks. Nieznana nazwa → ``ProfileError`` z listą poprawnych nazw.
+    """
+    from pdf2md.llm._metadata import PROVIDER_ALIASES
+
+    wanted = name.strip().lower()
+    if wanted in PROVIDER_ALIASES:
+        return PROVIDER_ALIASES[wanted]
+    raise ProfileError(
+        f"Nieznany dostawca LLM korekty skanu: '{name}'. "
+        f"Poprawne nazwy: none, {', '.join(sorted(PROVIDER_ALIASES))}."
+    )
+
+
+def _section(profile: Mapping[str, object], key: str) -> Mapping[str, object]:
+    value = profile.get(key)
+    return value if isinstance(value, Mapping) else {}
+
+
+def profile_ocr_engine_names(profile: Mapping[str, object]) -> list[str]:
+    """Nazwy silników OCR wskazane w profilu, w kolejności prób (główny, potem zapasowy)."""
+    ocr = _section(profile, "ocr")
+    names: list[str] = []
+    for value in (ocr.get("engine") or ocr.get("primary"), ocr.get("secondary")):
+        if value and str(value) not in names:
+            names.append(str(value))
+    return names
+
+
+def validate_scan_profile(profile: Mapping[str, object]) -> None:
+    """Sprawdza nazwy silników OCR i dostawcy korekty w profilu skanu.
+
+    Rzuca ``ProfileError`` (z listą poprawnych nazw), zanim pipeline cokolwiek uruchomi.
+    Dostawca jest sprawdzany tylko przy włączonej korekcie (``llm_cleanup.enabled``).
+    """
+    for name in profile_ocr_engine_names(profile):
+        resolve_ocr_engine_key(name)
+    cleanup = _section(profile, "llm_cleanup")
+    if cleanup.get("enabled"):
+        resolve_llm_provider_key(str(cleanup.get("provider") or "ollama"))
+
+
+def unsupported_profile_settings(profile: Mapping[str, object]) -> list[str]:
+    """Ustawione w profilu sekcje/pola, których Scan Pipeline jeszcze nie obsługuje.
+
+    Zwraca tylko to, co profil faktycznie ustawia, a czego pipeline nie respektuje:
+
+    - ``postprocess`` / ``validation`` / ``layout`` — sekcja PODANA w profilu, niezależnie od
+      wartości. Pipeline zawsze wykonuje własne składanie i ocenę jakości, więc także jawne
+      ``false`` (np. ``postprocess: {fix_hyphenation: false}``) jest ignorowane. Sekcja
+      niepodana ma w modelu wartość ``None`` (``model_dump()`` jej nie wypełnia), więc
+      wartości domyślne nie udają ustawień;
+    - ``preprocess`` — tylko włączone kroki: pipeline nie robi preprocessingu, więc ``false``
+      (jawne albo domyślne) zgadza się z jego działaniem.
+
+    Lista jest opisana w ``docs/SCAN_PROFILES.md``.
+    """
+    found: list[str] = []
+    if any(_section(profile, "preprocess").values()):
+        found.append("preprocess")
+    if profile.get("layout"):
+        found.append("layout")
+    for section in ("postprocess", "validation"):
+        if isinstance(profile.get(section), Mapping):
+            found.append(section)
+    ocr = _section(profile, "ocr")
+    if ocr.get("compare_outputs"):
+        found.append("ocr.compare_outputs")
+    if ocr.get("gpu") is False:
+        found.append("ocr.gpu")
+    cleanup = _section(profile, "llm_cleanup")
+    if cleanup.get("enabled"):
+        if cleanup.get("chunk") not in _SUPPORTED_CLEANUP_CHUNKS:
+            found.append("llm_cleanup.chunk")
+        if cleanup.get("mode") not in _SUPPORTED_CLEANUP_MODES:
+            found.append("llm_cleanup.mode")
+    output = _section(profile, "output")
+    if output.get("markdown") is False:
+        found.append("output.markdown")
+    return found
 
 
 def _builtin_dir() -> Path:

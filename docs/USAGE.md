@@ -194,7 +194,9 @@ a blad jednego silnika nie przerywa calego porownania. Silnik, ktory zwrocil pus
 liczony jako blad (`empty_output`). Kody wyjscia: `0` — kazdy uruchomiony silnik dal wynik,
 `1` — co najmniej jeden uruchomiony silnik zakonczyl sie bledem (wyniki udanych silnikow zostaja
 zapisane) albo brak dostepnych silnikow, `2` — blad uzycia. Silnik pominiety jako niedostepny
-(`skipped`) sam w sobie nie jest bledem.
+(`skipped`) sam w sobie nie jest bledem. Scan Pipeline jest w `compare` uruchamiany bez profilu,
+wiec jego jedynym silnikiem OCR jest zapasowy Surya — gdy Surya nie dziala, pipeline trafia do
+`skipped` (a nie do bledow), takze wtedy, gdy inne silniki OCR sa dostepne.
 
 ```bash
 pdf2md compare dokument.pdf --output-dir ./porownanie
@@ -238,6 +240,8 @@ pdf2md scan FILE [OPTIONS]
 |---|---|
 | `--profile`, `-p` | Profil skanowania, domyslnie `balanced`. |
 | `--output`, `-o` | Katalog wyjsciowy, domyslnie `output`. |
+| `--llm` | Dostawca korekty LLM (`none`, `ollama`, `claude`, `openai`, `gemini`); nadpisuje `llm_cleanup` profilu, `none` wylacza korekte. Bez flagi decyduje profil. |
+| `--llm-model` | Model korekty LLM; nadpisuje `llm_cleanup.model` profilu. |
 | `--keep-work` | Zachowuje katalog roboczy `work/` (debug). |
 | `--allow-empty` | Dopuszcza pusty wynik (domyslnie: blad `empty_output`, kod wyjscia 1). |
 | `--json` | Tryb maszynowy — zob. [Tryb maszynowy](#tryb-maszynowy---json). |
@@ -246,6 +250,42 @@ pdf2md scan FILE [OPTIONS]
 Kody wyjscia: `0` — sukces, `1` — konwersja nieudana (takze pusty wynik) albo silnik niedostepny,
 `2` — blad uzycia. Przy `empty_output` Scan Pipeline niczego nie eksportuje: `book.md`, EPUB
 i raport nie powstaja, a pliki istniejace z wczesniejszego uruchomienia nie sa nadpisywane.
+
+Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
+
+- silnik OCR z profilu jest dopasowywany wylacznie po kluczu katalogu; nieznana nazwa to blad
+  uzycia (`invalid_profile`, kod 2) z lista poprawnych kluczy. Gdy silnik z profilu jest
+  niedostepny, uzywany jest zapasowy Surya; gdy zaden — `engine_unavailable` (kod 1);
+- korekta LLM dziala tylko dostawca wskazanym w `llm_cleanup` profilu albo flaga `--llm`.
+  Dostawca niedostepny → brak korekty z ostrzezeniem, nigdy inny dostawca. Dostawca chmurowy
+  jest uzywany wylacznie wtedy, gdy profil albo flaga wskazuje go wprost — sam klucz API nic
+  nie wlacza. Profile wbudowane sa w calosci lokalne;
+- ostrzezenia pipeline'u (alias `paddleocr`, silnik zapasowy, pominieta korekta, nieobslugiwane
+  sekcje profilu) trafiaja na stderr oraz do `data.file.warnings` w `--json`.
+
+To samo dotyczy `pdf2md convert --engine scan-pipeline --profile <profil>`: profil trafia do
+silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-processing
+(`--llm-mode`, preset `conversion.llm`) nie jest dla tego silnika uruchamiany. Dodatkowo:
+
+- `convert -e scan-pipeline --dry-run` (tekst i `--json`) pokazuje dostawce korekty **wskazanego**
+  przez profil albo flage (wiersz `LLM` / pole `llm`; `none` / `null`, gdy korekta jest
+  wylaczona). Zaden z formatow planu nie wysyla stron ani innej tresci dokumentu do zadnego
+  dostawcy, a z dostawcami chmurowymi w ogole sie nie laczy. Oba formaty wykonuja natomiast —
+  niezaleznie od silnika i wskazanego dostawcy — ogolne lokalne zapytanie diagnostyczne
+  `GET http://localhost:11434/api/tags`; stad wiersz `Ollama` / pole `plan.tools.ollama`
+  (czy lokalna Ollama odpowiada). Gdy wskazanym dostawca jest Ollama, zapytanie trafia wiec do
+  tego samego lokalnego serwera, ale pozostaje diagnostyka narzedzi: nie przesyla stron i nie
+  decyduje o tym, czy korekta sie odbedzie;
+- wynik `--json` zwyklej konwersji podaje w `llm` dostawce **faktycznie uzytego**, czyli tego,
+  u ktorego korekta choc jednej strony zostala rzeczywiscie wywolana, a `null`, gdy zadna
+  strona nie zostala wyslana (korekta wylaczona, dostawca niedostepny, same puste strony albo
+  blad przed pierwszym wywolaniem modelu). Gdy przebieg konczy sie bledem juz po rozpoczeciu
+  korekty (np. `io_error` przy zapisie `book.md`), `llm` nadal wskazuje dostawce, do ktorego
+  strony trafily. `llm_mode` pozostaje `none`;
+- dostepnosc (`plan.engine_available` i wiersz „Silnik dostepny”) jest liczona dla profilu tego
+  wywolania: silnik OCR z profilu albo zapasowy Surya; bez `--profile` — tylko Surya. Gdy zaden
+  z nich nie dziala, konwersja nie startuje (`engine_unavailable`, kod 1), nawet jesli inne
+  silniki OCR sa zainstalowane.
 
 ### `pdf2md list-engines`
 
@@ -451,7 +491,15 @@ Wpis pliku (`files[]`, ten sam ksztalt ma `scan.file`):
 | `error` | object \| null | `{"code", "message"}` dla `status: "error"`, inaczej `null`. |
 
 `plan` (tylko `--dry-run`): `engine_available` (bool), `tools` (`tesseract`, `pandoc`, `calibre`,
-`ollama` — bool). W `--dry-run` `summary.ok` i `summary.failed` wynosza `0`.
+`ollama` — bool). W `--dry-run` `summary.ok` i `summary.failed` wynosza `0`. `tools.ollama`
+pochodzi z lokalnego zapytania diagnostycznego `GET http://localhost:11434/api/tags`,
+wykonywanego w obu formatach planu (tekst i `--json`); plan nie wysyla zadnej tresci dokumentu.
+
+Dla silnika Scan Pipeline `llm` oznacza dostawce korekty: w `--dry-run` wskazanego przez
+profil/flage (bez wysylania stron; jedyne zapytanie planu to powyzsza lokalna diagnostyka
+Ollamy), w wyniku konwersji — faktycznie uzytego, takze gdy plik zakonczyl sie bledem po
+rozpoczeciu korekty (`null`, gdy zadna strona nie zostala wyslana), a `plan.engine_available` jest liczone dla profilu tego wywolania. Dla
+pozostalych silnikow `llm` w `--dry-run` jest `null`.
 
 **`scan`** — `engine` (string), `profile` (string), `allow_empty` (bool), `file` (wpis pliku jak
 wyzej; `output` = sciezka `book.md`), `chapters` (int \| null), `epub` (string \| null),

@@ -145,7 +145,7 @@
 
 **Przykłady presetów:**
 - `artykuł-naukowy` → MinerU, lang: eng, bez LLM
-- `skan-pl` → Marker + OCR, lang: pol, Claude post-processing
+- `skan-pl` → Marker + OCR, lang: pol, post-processing lokalną Ollamą (profile wbudowane nie wskazują chmury)
 - `szybki-podgląd` → PyMuPDF4LLM, bez LLM
 
 **Trudność:** ⭐☆☆☆☆ Bardzo łatwa  

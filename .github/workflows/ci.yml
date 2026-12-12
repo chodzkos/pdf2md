@@ -16,6 +16,11 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.11", "3.12", "3.13"]
 
+    # UV_PYTHON dla całego zadania: każde `uv sync` / `uv run` używa wersji z macierzy,
+    # a nie domyślnego interpretera uv (inaczej cała macierz testowałaby tę samą wersję).
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
 
@@ -55,6 +60,12 @@ jobs:
 
       - name: Typy — mypy
         run: uv run mypy src/
+
+      - name: Sprawdź wersję Pythona (oczekiwana ${{ matrix.python-version }})
+        run: >-
+          uv run python -c "import os, sys; got = sys.version_info[:2];
+          want = tuple(map(int, os.environ['UV_PYTHON'].split('.')));
+          print('Python:', got, 'oczekiwano:', want); sys.exit(got != want)"
 
       - name: Testy — pytest
         run: uv run pytest --cov=pdf2md --cov-report=xml -m "not integration and not gui"

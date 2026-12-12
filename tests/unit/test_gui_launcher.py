@@ -8,6 +8,7 @@ niezainstalowanego pakietu.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tomllib
@@ -120,6 +121,71 @@ def test_launcher_module_is_qt_free() -> None:
         [sys.executable, "-c", code], capture_output=True, text=True, check=True
     )
     assert result.stdout.strip() == "[]"
+
+
+def _skip_without_working_gui() -> None:
+    """Pomija test tylko tam, gdzie GUI nie da się uruchomić (headless / Linux bez bibliotek Qt)."""
+    missing = launcher.missing_gui_modules()
+    if missing:
+        pytest.skip(f"brak dodatku gui: {', '.join(missing)}")
+    if sys.platform.startswith("linux"):
+        probe = subprocess.run(
+            [sys.executable, "-c", "import PySide6.QtWidgets"], capture_output=True, text=True
+        )
+        if probe.returncode != 0 and "ImportError" in probe.stderr:
+            pytest.skip(f"Qt nie ładuje się (brak bibliotek systemowych): {probe.stderr[-200:]}")
+
+
+@pytest.mark.parametrize(
+    ("io_encoding", "expected_lines"),
+    [
+        # Konsola Windows z CP1252: „ó” się koduje, „ą” nie — pomoc ma wyjść w całości i po polsku.
+        (
+            "cp1252:strict",
+            [
+                "Usage: pdf2md-gui [PDF/obraz ...]",
+                "Uruchamia graficzny konwerter PDF/obrazów do Markdown.",
+                "Podane pliki PDF/JPG/PNG/TIFF zostana dodane do listy konwersji.",
+            ],
+        ),
+        # Strumień bez polskich znaków: zapis zastępczy bez znaków diakrytycznych, nie traceback.
+        (
+            "ascii:strict",
+            [
+                "Usage: pdf2md-gui [PDF/obraz ...]",
+                "Uruchamia graficzny konwerter PDF/obrazow do Markdown.",
+                "Podane pliki PDF/JPG/PNG/TIFF zostana dodane do listy konwersji.",
+            ],
+        ),
+    ],
+)
+def test_gui_help_survives_narrow_stdout_encoding(
+    io_encoding: str, expected_lines: list[str]
+) -> None:
+    """``pdf2md-gui --help`` przez realny launcher: kod 0 i pełna pomoc mimo wąskiego stdout.
+
+    Regresja: pomoc zawierała „ą”, którego nie ma w CP1252 — ``print`` na konsoli Windows
+    kończył się ``UnicodeEncodeError``.
+    """
+    _skip_without_working_gui()
+    code = (
+        "import sys\n"
+        "sys.argv = ['pdf2md-gui', '--help']\n"
+        "from pdf2md.gui.launcher import main\n"
+        "main()\n"
+    )
+    env = {**os.environ, "PYTHONIOENCODING": io_encoding, "QT_QPA_PLATFORM": "offscreen"}
+    env.pop("PYTHONUTF8", None)
+
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, env=env)
+
+    encoding = io_encoding.split(":")[0]
+    stdout = result.stdout.decode(encoding)
+    stderr = result.stderr.decode(encoding, errors="replace")
+    assert result.returncode == 0, stderr
+    assert "Traceback" not in stderr
+    assert "UnicodeEncodeError" not in stderr
+    assert [line for line in stdout.splitlines() if line] == expected_lines
 
 
 def test_gui_script_points_to_launcher_and_qt_is_in_gui_extra() -> None:

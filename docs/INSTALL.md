@@ -493,7 +493,7 @@ skopiuj cache `~/.cache/huggingface/`, ale to opcjonalne).
 - **`command not found` przy `pdf2md`/`marker_single`** → pod `uv` programy projektu nie trafiają
   do PATH. Wołaj przez `uv run pdf2md ...` albo aktywuj venv (`.venv\Scripts\activate`).
 - **GPU: `torch …+cpu` / `CUDA ❌` mimo karty** → lock nieświeży; `uv lock --upgrade-package torch
-  --upgrade-package torchvision`, potem `uv sync --extra engines-core` (zob. sekcja 5.5).
+  --upgrade-package torchvision`, potem `uv sync --extra engines-core --extra gui` (zob. sekcja 5.5).
 - **`tesseract`/`pdftoppm` niewidoczne mimo instalacji** → nie dodane do PATH **systemowego** albo
   stary terminal; dodaj ścieżki i otwórz nowe okno. Jeśli `uv run` ich nie widzi mimo PATH —
   uruchamiaj z aktywowanego venv.

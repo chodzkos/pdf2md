@@ -63,9 +63,13 @@ albo flagą; gdy wskazany dostawca jest niedostępny, korekta jest pomijana z os
 przełączania na innego). Nieznany silnik OCR w profilu to błąd z listą poprawnych kluczy.
 
 To samo dotyczy `pdf2md convert -e scan-pipeline -p <profil>`. Jego `--dry-run` pokazuje dostawcę
-korekty wskazanego przez profil albo flagę (bez łączenia się z nim) oraz dostępność liczoną dla
-tego profilu; wynik `--json` podaje w `llm` dostawcę faktycznie użytego (`null`, gdy korekta
-została pominięta). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Surya, konwersja nie
+korekty wskazanego przez profil albo flagę oraz dostępność liczoną dla tego profilu. Plan (tekst
+i `--json`) nie wysyła stron do żadnego dostawcy i nie łączy się z dostawcami chmurowymi;
+niezależnie od wskazanego dostawcy wykonuje ogólne lokalne zapytanie diagnostyczne
+`GET /api/tags` do Ollamy (wiersz `Ollama` / `plan.tools.ollama`). Wynik `--json` podaje w `llm`
+dostawcę faktycznie użytego, czyli takiego, u którego korekta strony została rzeczywiście
+wywołana — także gdy plik skończył się potem błędem (`null`, gdy żadna strona nie została
+wysłana, np. korekta pominięta albo błąd przed pierwszym wywołaniem). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Surya, konwersja nie
 startuje (`engine_unavailable`).
 
 `--keep-work` zachowuje katalog roboczy `work/` (debug). Profile: patrz „Profile skanowania”.

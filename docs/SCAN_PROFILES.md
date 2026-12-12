@@ -72,10 +72,20 @@ Korektą steruje wyłącznie sekcja `llm_cleanup` profilu albo jawna flaga:
   (`conversion.llm`, `--llm-mode`, wybór LLM w GUI) — o LLM decyduje wyłącznie
   `llm_cleanup`/`--llm`.
 - **Co widać w planie i w wyniku.** `pdf2md convert -e scan-pipeline … --dry-run` pokazuje
-  dostawcę korekty *wskazanego* przez profil albo flagę (wiersz `LLM`, w `--json` pole `llm`),
-  nie łącząc się z nim — plan nie sprawdza nawet jego dostępności. Wynik `--json` konwersji
-  podaje w `llm` dostawcę *faktycznie użytego*; `null` oznacza, że korekty nie było: wyłączona,
-  dostawca niedostępny albo żadna strona nie trafiła do modelu (puste strony nie są wysyłane).
+  dostawcę korekty *wskazanego* przez profil albo flagę (wiersz `LLM`, w `--json` pole `llm`).
+  Żaden z formatów planu (tekst ani `--json`) nie wysyła stron ani innej treści dokumentu do
+  żadnego dostawcy, a z dostawcami chmurowymi w ogóle się nie łączy. Oba formaty wykonują
+  natomiast — niezależnie od silnika i wskazanego dostawcy — ogólne lokalne zapytanie
+  diagnostyczne `GET http://localhost:11434/api/tags`; z niego pochodzi wiersz `Ollama` /
+  `plan.tools.ollama` (czy lokalna Ollama odpowiada). Gdy wskazanym dostawcą jest Ollama,
+  zapytanie to trafia więc do tego samego lokalnego serwera, ale pozostaje diagnostyką
+  narzędzi: nie przesyła stron i nie decyduje o tym, czy korekta się odbędzie.
+- **Wynik konwersji.** `--json` podaje w `llm` dostawcę *faktycznie użytego*, czyli tego,
+  u którego korekta choć jednej strony została rzeczywiście wywołana. `null` oznacza, że
+  żadna strona nie została wysłana: korekta wyłączona, dostawca niedostępny, same puste strony
+  (nie są wysyłane) albo błąd przed pierwszym wywołaniem modelu. Gdy plik kończy się błędem
+  już po rozpoczęciu korekty (np. `io_error` przy zapisie `book.md`), `llm` nadal wskazuje
+  dostawcę, do którego strony trafiły.
 
 ## Czego silnik jeszcze nie obsługuje
 

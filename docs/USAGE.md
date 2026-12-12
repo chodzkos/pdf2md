@@ -269,11 +269,19 @@ silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-proces
 
 - `convert -e scan-pipeline --dry-run` (tekst i `--json`) pokazuje dostawce korekty **wskazanego**
   przez profil albo flage (wiersz `LLM` / pole `llm`; `none` / `null`, gdy korekta jest
-  wylaczona). Plan niczego nie sprawdza u dostawcy — nie laczy sie z nim nawet po to, by
-  ustalic dostepnosc;
-- wynik `--json` zwyklej konwersji podaje w `llm` dostawce **faktycznie uzytego** do korekty,
-  a `null`, gdy korekta zostala pominieta (wylaczona, dostawca niedostepny albo zadna strona nie
-  trafila do modelu, np. same puste strony). `llm_mode` pozostaje `none`;
+  wylaczona). Zaden z formatow planu nie wysyla stron ani innej tresci dokumentu do zadnego
+  dostawcy, a z dostawcami chmurowymi w ogole sie nie laczy. Oba formaty wykonuja natomiast —
+  niezaleznie od silnika i wskazanego dostawcy — ogolne lokalne zapytanie diagnostyczne
+  `GET http://localhost:11434/api/tags`; stad wiersz `Ollama` / pole `plan.tools.ollama`
+  (czy lokalna Ollama odpowiada). Gdy wskazanym dostawca jest Ollama, zapytanie trafia wiec do
+  tego samego lokalnego serwera, ale pozostaje diagnostyka narzedzi: nie przesyla stron i nie
+  decyduje o tym, czy korekta sie odbedzie;
+- wynik `--json` zwyklej konwersji podaje w `llm` dostawce **faktycznie uzytego**, czyli tego,
+  u ktorego korekta choc jednej strony zostala rzeczywiscie wywolana, a `null`, gdy zadna
+  strona nie zostala wyslana (korekta wylaczona, dostawca niedostepny, same puste strony albo
+  blad przed pierwszym wywolaniem modelu). Gdy przebieg konczy sie bledem juz po rozpoczeciu
+  korekty (np. `io_error` przy zapisie `book.md`), `llm` nadal wskazuje dostawce, do ktorego
+  strony trafily. `llm_mode` pozostaje `none`;
 - dostepnosc (`plan.engine_available` i wiersz „Silnik dostepny”) jest liczona dla profilu tego
   wywolania: silnik OCR z profilu albo zapasowy Surya; bez `--profile` — tylko Surya. Gdy zaden
   z nich nie dziala, konwersja nie startuje (`engine_unavailable`, kod 1), nawet jesli inne
@@ -483,11 +491,14 @@ Wpis pliku (`files[]`, ten sam ksztalt ma `scan.file`):
 | `error` | object \| null | `{"code", "message"}` dla `status: "error"`, inaczej `null`. |
 
 `plan` (tylko `--dry-run`): `engine_available` (bool), `tools` (`tesseract`, `pandoc`, `calibre`,
-`ollama` — bool). W `--dry-run` `summary.ok` i `summary.failed` wynosza `0`.
+`ollama` — bool). W `--dry-run` `summary.ok` i `summary.failed` wynosza `0`. `tools.ollama`
+pochodzi z lokalnego zapytania diagnostycznego `GET http://localhost:11434/api/tags`,
+wykonywanego w obu formatach planu (tekst i `--json`); plan nie wysyla zadnej tresci dokumentu.
 
 Dla silnika Scan Pipeline `llm` oznacza dostawce korekty: w `--dry-run` wskazanego przez
-profil/flage (bez kontaktu z nim), w wyniku konwersji — faktycznie uzytego (`null`, gdy korekta
-zostala pominieta), a `plan.engine_available` jest liczone dla profilu tego wywolania. Dla
+profil/flage (bez wysylania stron; jedyne zapytanie planu to powyzsza lokalna diagnostyka
+Ollamy), w wyniku konwersji — faktycznie uzytego, takze gdy plik zakonczyl sie bledem po
+rozpoczeciu korekty (`null`, gdy zadna strona nie zostala wyslana), a `plan.engine_available` jest liczone dla profilu tego wywolania. Dla
 pozostalych silnikow `llm` w `--dry-run` jest `null`.
 
 **`scan`** — `engine` (string), `profile` (string), `allow_empty` (bool), `file` (wpis pliku jak

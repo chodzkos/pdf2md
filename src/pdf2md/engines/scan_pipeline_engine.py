@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
     from pdf2md.scan.assembly import Chapter
+    from pdf2md.scan.correction import CorrectionUsage
 
 
 class ScanPipelineEngine(ConversionEngine):
@@ -81,10 +82,17 @@ class ScanPipelineEngine(ConversionEngine):
         return str(provider.name) if provider is not None else key
 
     def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
-        """Uruchamia pełny pipeline i zwraca ConversionResult (ścieżki w metadata)."""
+        """Uruchamia pełny pipeline i zwraca ConversionResult (ścieżki w metadata).
+
+        Opcjonalne ``llm_usage`` (``CorrectionUsage``) to stan korekty TEJ konwersji należący
+        do wołającego: po pierwszym faktycznym wywołaniu LLM zawiera nazwę dostawcy — także
+        wtedy, gdy ``convert()`` kończy się wyjątkiem i metadanych wyniku nie ma.
+        """
+        from pdf2md.scan.correction import CorrectionUsage
         from pdf2md.scan.preprocessing import DPI_OLD_BOOKS, cleanup_work_dir
 
         start = time.monotonic()
+        usage = cast("CorrectionUsage | None", kwargs.pop("llm_usage", None)) or CorrectionUsage()
         from pdf2md.scan.profiles import unsupported_profile_settings, validate_scan_profile
 
         profile = cast("dict[str, object]", kwargs.pop("profile", None) or {})
@@ -137,14 +145,10 @@ class ScanPipelineEngine(ConversionEngine):
         log_free_vram("ScanPipeline: po unload VLM, przed korektą")
 
         # --- 3. Korekta LLM (tylko dostawcą wskazanym przez profil/flagę) ---
-        pages = self._correct_pages(ocr_pages, md_pages_dir, work_dir, llm_provider)
+        pages = self._correct_pages(ocr_pages, md_pages_dir, work_dir, llm_provider, usage)
         # Faktycznie użyty dostawca korekty — do `--json`. ``None``, gdy korekta była wyłączona
         # albo pominięta, także gdy żadna strona nie trafiła do LLM (same puste strony).
-        from pdf2md.scan.correction import needs_correction
-
-        llm_used: str | None = None
-        if llm_provider is not None and any(needs_correction(page) for page in ocr_pages):
-            llm_used = str(getattr(llm_provider, "name", llm_provider))
+        llm_used = usage.provider
 
         # --- 4. Walidacja jakości ---
         validation_results = self._validate_pages(pages)
@@ -436,6 +440,7 @@ class ScanPipelineEngine(ConversionEngine):
         md_pages_dir: Path,
         work_dir: Path,
         llm_provider: Any,
+        usage: CorrectionUsage,
     ) -> list[str]:
         if llm_provider is None:
             return ocr_pages
@@ -444,18 +449,20 @@ class ScanPipelineEngine(ConversionEngine):
 
         corrected_dir = work_dir / "corrected"
         if md_pages_dir.is_dir():
-            correct_pages_batch(str(md_pages_dir), llm_provider, str(corrected_dir))
+            correct_pages_batch(str(md_pages_dir), llm_provider, str(corrected_dir), usage)
             corrected = self._read_pages(corrected_dir)
             if corrected:
                 return corrected
         # awaryjnie: korekta strona po stronie w pamięci (silnik OCR nie zapisał md_pages).
-        # Model korekty zwalniamy tak samo jak w ścieżce wsadowej — także po błędzie.
+        # Model korekty zwalniamy tak samo jak w ścieżce wsadowej — także po błędzie, ale
+        # tylko gdy jakaś strona faktycznie trafiła do LLM (puste strony niczego nie ładują).
         from pdf2md.scan.correction import correct_page, release_ollama_model
 
         try:
-            return [correct_page(p, llm_provider) for p in ocr_pages]
+            return [correct_page(p, llm_provider, usage) for p in ocr_pages]
         finally:
-            release_ollama_model(llm_provider)
+            if usage.started:
+                release_ollama_model(llm_provider)
 
     def _validate_pages(self, pages: list[str]) -> list[dict[str, object]]:
         from pdf2md.scan.validation import page_quality_score, should_rerun_page

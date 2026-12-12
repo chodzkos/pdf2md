@@ -10,6 +10,7 @@ wymusza ScanPipelineEngine (Etap 14). Tu dajemy:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from loguru import logger
@@ -26,14 +27,33 @@ def needs_correction(md: str) -> bool:
     return bool(md.strip())
 
 
-def correct_page(md: str, provider: LLMProvider) -> str:
+@dataclass
+class CorrectionUsage:
+    """Stan korekty JEDNEJ konwersji: dostawca, do którego faktycznie poszła strona.
+
+    Ustawia go wyłącznie ``correct_page`` — tuż przed pierwszym ``provider.correct``. Plan
+    (strony z tekstem, wskazany dostawca) niczego tu nie zmienia: błąd przed pierwszym
+    wywołaniem zostawia ``provider is None``. Ten sam sygnał decyduje o zwolnieniu modelu.
+    """
+
+    provider: str | None = None
+
+    @property
+    def started(self) -> bool:
+        return self.provider is not None
+
+
+def correct_page(md: str, provider: LLMProvider, usage: CorrectionUsage | None = None) -> str:
     """Koryguje OCR jednej strony konserwatywnie (SCAN_CORRECTION_PROMPT).
 
     Puste strony zwraca bez zmian (nie marnuje wywołania LLM). Korekta NIE parafrazuje
     ani nie streszcza — prompt wymusza poprawę wyłącznie oczywistych błędów OCR.
+    ``usage`` (opcjonalne) dostaje nazwę dostawcy tuż przed pierwszym wywołaniem LLM.
     """
     if not needs_correction(md):
         return md
+    if usage is not None and not usage.started:
+        usage.provider = str(provider.name)
     return provider.correct(md, system_prompt=SCAN_CORRECTION_PROMPT, temperature=0.0)
 
 
@@ -41,12 +61,17 @@ def correct_pages_batch(
     md_dir: str,
     provider: LLMProvider,
     output_dir: str,
+    usage: CorrectionUsage | None = None,
 ) -> list[str]:
     """Koryguje wszystkie strony ``*.md`` z ``md_dir`` i zapisuje do ``output_dir``.
 
-    Przed startem loguje wolne VRAM (guard), po zakończeniu wyładowuje model korekty.
+    Przed startem loguje wolne VRAM (guard). Model korekty jest wyładowywany dokładnie raz,
+    gdy choć jedna strona trafiła do LLM — także po błędzie korekty albo zapisu strony (błąd
+    idzie dalej nietknięty); same puste strony niczego nie ładują, więc nie ma czego zwalniać.
+    ``usage`` (opcjonalne) to stan konwersji wołającego — zob. ``CorrectionUsage``.
     Zwraca listę ścieżek zapisanych plików w kolejności stron.
     """
+    usage = usage if usage is not None else CorrectionUsage()
     src = Path(md_dir)
     dst = Path(output_dir)
     dst.mkdir(parents=True, exist_ok=True)
@@ -54,14 +79,16 @@ def correct_pages_batch(
     log_free_vram("przed korektą LLM")
 
     written: list[str] = []
-    for md_file in sorted(src.glob("*.md")):
-        corrected = correct_page(md_file.read_text(encoding="utf-8"), provider)
-        out_path = dst / md_file.name
-        out_path.write_text(corrected, encoding="utf-8")
-        written.append(str(out_path))
-    logger.info(f"Korekta zakończona: {len(written)} stron → {dst}")
-
-    release_ollama_model(provider)
+    try:
+        for md_file in sorted(src.glob("*.md")):
+            corrected = correct_page(md_file.read_text(encoding="utf-8"), provider, usage)
+            out_path = dst / md_file.name
+            out_path.write_text(corrected, encoding="utf-8")
+            written.append(str(out_path))
+        logger.info(f"Korekta zakończona: {len(written)} stron → {dst}")
+    finally:
+        if usage.started:
+            release_ollama_model(provider)
     return written
 
 

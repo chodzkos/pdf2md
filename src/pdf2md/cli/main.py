@@ -67,6 +67,7 @@ from pdf2md.engines.base import ConversionEngine
 from pdf2md.exporters import EPUB_BACKENDS, MarkdownExporter, build_epub_exporter
 from pdf2md.llm import PROVIDER_ALIASES, normalize_provider_key
 from pdf2md.llm.base import LLMProvider
+from pdf2md.scan.correction import CorrectionUsage
 from pdf2md.utils.logging import setup_logging
 
 if TYPE_CHECKING:
@@ -1061,8 +1062,9 @@ def convert(
         )
 
     llm_provider = _select_llm(llm_name, llm_model)
-    #: Scan Pipeline: dostawca korekty FAKTYCZNIE użyty przez silnik (z metadanych wyniku);
-    #: zostaje ``None``, gdy korekta była wyłączona albo pominięta (dostawca niedostępny).
+    #: Scan Pipeline: dostawca korekty FAKTYCZNIE użyty przez silnik — z `CorrectionUsage`
+    #: konwersji pliku (ustawiany przy pierwszym wywołaniu LLM, więc znany także po błędzie
+    #: pliku); zostaje ``None``, gdy korekta była wyłączona, pominięta albo nie ruszyła.
     scan_llm_used: str | None = None
     converter = Converter()
     total_start = time.monotonic()
@@ -1079,6 +1081,9 @@ def convert(
         for path in input_files:
             task_id = progress.add_task(f"Konwertuję {path.name}", total=None)
             engine_kwargs: dict[str, object] = dict(scan_kwargs)
+            scan_usage = CorrectionUsage()
+            if is_scan_engine:
+                engine_kwargs["llm_usage"] = scan_usage
             if selected_engine.supports_ocr:
                 engine_kwargs["lang"] = lang
             output_path = output_paths[path]
@@ -1103,9 +1108,6 @@ def convert(
                     defer_commit=True,
                 )
                 staged, result.staged_output = result.staged_output, None
-                if is_scan_engine and scan_llm_used is None:
-                    used = result.metadata.get("llm_provider")
-                    scan_llm_used = str(used) if used else None
                 warnings = list(result.warnings)
                 if not result.markdown.strip():
                     # Sprawdzane PRZED ekstrakcją obrazów — same referencje ![]() nie mogą
@@ -1213,6 +1215,7 @@ def convert(
                 failures.append(f"{path}: {error_message}")
                 _report_file_error(json_mode, str(path), error_message)
             finally:
+                scan_llm_used = scan_llm_used or scan_usage.provider
                 if staged is not None:
                     staged.discard()  # po zatwierdzeniu nic nie robi; inaczej sprząta
                 progress.remove_task(task_id)

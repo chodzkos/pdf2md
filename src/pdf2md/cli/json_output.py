@@ -153,14 +153,13 @@ def _parse(
 
 
 def json_requested(args: Sequence[str], group: click.Group | None = None) -> bool:
-    """Czy wywołanie żąda trybu maszynowego: flaga ``--json`` bez pomocy lub globalnego ``--version``.
+    """Czy w argumentach podano opcję ``--json`` (nie wartość innej opcji).
 
     Liczą się tylko argumenty w roli flag (zob. ``_split_flags``); z ``group`` wartości
     opcji komendy są rozpoznawane po metadanych Click.
     """
     _, group_flags, command_flags, _ = _parse(group, args)
-    flags = group_flags + command_flags
-    return _JSON_FLAG in flags and "--help" not in flags and "--version" not in group_flags
+    return _JSON_FLAG in group_flags or _JSON_FLAG in command_flags
 
 
 def register_secrets(ctx: click.Context, values: Sequence[str]) -> None:
@@ -467,6 +466,20 @@ def _exception_error(exc: click.ClickException) -> dict[str, str]:
     if not isinstance(code, str):
         code = "usage_error" if isinstance(exc, click.UsageError) else "error"
     return error_dict(code, exc.format_message())
+
+
+def show_command_help(ctx: click.Context, param: click.Parameter, value: bool) -> None:
+    """Dopiero wykonanie callbacku pomocy przez Click przełącza stdout z JSON na tekst."""
+    if not value or ctx.resilient_parsing:
+        return
+    text = ctx.get_help()
+    capture: StdoutCapture | None = ctx.find_root().meta.get(_CAPTURE_KEY)
+    if capture is not None:
+        capture.restore()
+    click.echo(text, color=ctx.color)
+    if capture is not None:
+        capture.emitted = True  # pomoc jest całym wynikiem; nie dopisuj koperty JSON
+    ctx.exit()
 
 
 class JsonAwareGroup(click.Group):

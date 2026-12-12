@@ -1475,17 +1475,17 @@ def test_help_tab_documents_json_codes_and_allow_empty() -> None:
         (["compare", "f.pdf", "--llm-model", "--help", "--json"], True),
         # Długa opcja z `=`.
         (["convert", "f.pdf", "--llm-model=--help", "--json"], True),
-        (["convert", "f.pdf", "--llm-model=x", "--help", "--json"], False),
+        (["convert", "f.pdf", "--llm-model=x", "--help", "--json"], True),
         # Krótkie aliasy: osobna wartość, wartość doklejona, zbitka flag.
         (["convert", "f.pdf", "-o", "--json"], False),
         (["convert", "f.pdf", "-o", "--help", "--json"], True),
         (["convert", "f.pdf", "-o--help", "--json"], True),
         (["convert", "f.pdf", "-vo", "--help", "--json"], True),
-        (["convert", "f.pdf", "-v", "--help", "--json"], False),
-        # Prawdziwe --help/--version wygrywają.
-        (["convert", "f.pdf", "--json", "--help"], False),
-        (["convert", "--help", "--json"], False),
-        (["--version", "convert", "--json"], False),
+        (["convert", "f.pdf", "-v", "--help", "--json"], True),
+        # Wykrycie żądania JSON nie przewiduje, czy Click wykona callback pomocy/wersji.
+        (["convert", "f.pdf", "--json", "--help"], True),
+        (["convert", "--help", "--json"], True),
+        (["--version", "convert", "--json"], True),
         (["--help"], False),
         # Granica `--`: dalej są tylko argumenty pozycyjne.
         (["convert", "f.pdf", "--", "--json"], False),

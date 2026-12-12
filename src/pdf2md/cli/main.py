@@ -34,6 +34,7 @@ from pdf2md.cli.json_output import (
     log_unexpected,
     redact_message,
     register_secrets,
+    show_command_help,
 )
 from pdf2md.core import config as config_module
 from pdf2md.core import history as conversion_history
@@ -879,6 +880,7 @@ def cli(ctx: click.Context) -> None:
 @click.option("--dry-run", is_flag=True, help="Pokaż plan bez konwersji.")
 @click.option("--allow-empty", is_flag=True, help=ALLOW_EMPTY_HELP)
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
 @click.option("--verbose", "-v", is_flag=True, help="Szczegółowy output.")
 @click.pass_context
 def convert(
@@ -1200,6 +1202,7 @@ def convert(
 @click.option("--llm-model", help="Model LLM do --llm-score.")
 @click.option("--allow-empty", is_flag=True, help=ALLOW_EMPTY_HELP)
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
 @click.option("--verbose", "-v", is_flag=True, help="Szczegółowy output.")
 @click.pass_context
 def compare(
@@ -1376,6 +1379,7 @@ def forms(file: str, output_format: str, output: str | None) -> None:
 
 @cli.command("list-engines")
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
 def list_engines(json_mode: bool) -> None:
     """Wyświetla dostępne i znane silniki konwersji."""
     if json_mode:
@@ -1386,6 +1390,7 @@ def list_engines(json_mode: bool) -> None:
 
 @cli.command("list-llm")
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
 @click.pass_context
 def list_llm(ctx: click.Context, json_mode: bool) -> None:
     """Wyświetla status dostawców LLM."""
@@ -1439,6 +1444,7 @@ def _profile_rows() -> list[dict[str, Any]]:
 
 @cli.command("list-profiles")
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
 def list_profiles_cmd(json_mode: bool) -> None:
     """Wyświetla dostępne profile/presety (wbudowane + użytkownika)."""
     from pdf2md.scan.profiles import list_profiles, load_profile
@@ -1552,6 +1558,7 @@ def history_cmd(
 @click.option("--keep-work", is_flag=True, help="Zachowaj katalog roboczy work/ (debug).")
 @click.option("--allow-empty", is_flag=True, help=ALLOW_EMPTY_HELP)
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
 @click.option("--verbose", "-v", is_flag=True, help="Szczegółowy output.")
 def scan(
     pdf: str,
@@ -1715,6 +1722,7 @@ def scan(
     "(można też ustawić zmienną środowiskową DOCTOR_PLAIN=1).",
 )
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
 @click.pass_context
 def doctor(ctx: click.Context, plain: bool, json_mode: bool) -> None:
     """Diagnozuje środowisko uruchomieniowe."""

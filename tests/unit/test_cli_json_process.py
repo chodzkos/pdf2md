@@ -127,19 +127,39 @@ def _run_cli(
     )
 
 
-def test_version_is_global_not_a_list_profiles_option(tmp_path: Path) -> None:
-    from pdf2md import __version__
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("list-profiles", "--json", "--version"),
+        ("list-profiles", "--json", "--help=true"),
+        ("--version=true", "list-profiles", "--json"),
+        ("list-profiles", "--json", "--unknown", "--help"),
+    ],
+)
+def test_json_for_click_usage_error(tmp_path: Path, args: tuple[str, ...]) -> None:
 
     exe = shutil.which("pdf2md", path=str(Path(sys.executable).parent))
     assert exe is not None
-    invalid = subprocess.run(
-        [exe, "list-profiles", "--json", "--version"], cwd=tmp_path, capture_output=True, timeout=30
-    )
+    invalid = subprocess.run([exe, *args], cwd=tmp_path, capture_output=True, timeout=30)
     assert invalid.returncode == 2
     doc = _document(invalid.stdout)
     assert doc["command"] == "list-profiles"
     assert doc["exit_code"] == 2
     assert doc["error"]["code"] == "usage_error"
+
+
+def test_click_prints_version_and_help_as_text(tmp_path: Path) -> None:
+    from pdf2md import __version__
+
+    exe = shutil.which("pdf2md", path=str(Path(sys.executable).parent))
+    assert exe is not None
+    help_result = subprocess.run(
+        [exe, "list-profiles", "--json", "--help"], cwd=tmp_path, capture_output=True, timeout=30
+    )
+    assert help_result.returncode == 0
+    assert help_result.stdout.startswith(b"Usage: pdf2md list-profiles")
+    assert b"--json" in help_result.stdout
+    assert b"schema_version" not in help_result.stdout
 
     valid = subprocess.run([exe, "--version"], cwd=tmp_path, capture_output=True, timeout=30)
     assert valid.returncode == 0

@@ -61,6 +61,7 @@
 
 ### Naprawione
 
+- Przy `--json` błędy składni w obecności `--help` lub `--version` zwracają `usage_error` w JSON. Poprawne żądanie pomocy lub wersji nadal wypisuje tekst.
 - Zastąpienie obrazu Doclinga zachowuje jego uprawnienia dostępu. `--version` po nazwie podkomendy jest błędem użycia zwracanym w JSON przy `--json`; globalne `pdf2md --version` nadal wypisuje wersję.
 - **Poprawki po ponownym audycie E02.**
   - **Rozpoznanie `--json` według metadanych opcji Click.** Wartość opcji nie jest flagą: `convert … --llm-model --help --json` (także `--version`, `--`) działa w trybie maszynowym, a `--llm-model --json` go nie włącza. Bez zmian: prawdziwe `--help`, błędy parsera jako JSON, granica `--`, długie opcje z `=` i krótkie aliasy (`-o x`, `-ox`, `-vo x`). Callbacki opcji nie są uruchamiane.

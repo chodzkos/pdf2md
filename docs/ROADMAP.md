@@ -1,5 +1,7 @@
 # pdf2md Squeezer — Roadmap
 
+Etapy E00–E20 i ich stan: [plan rozwoju v2](ROADMAP_V2.md).
+
 > Każdy etap = jedna gałąź git (branch) = jeden Pull Request
 
 ---

@@ -3,10 +3,12 @@
 ## Silniki rdzeniowe
 
 ```
-uv sync --extra engines-core
+uv sync --extra engines-core --extra gui
 ```
 
 Instaluje PyMuPDF4LLM, Marker, Docling i Surya. torch z CUDA (`cu130`) wchodzi automatycznie.
+`--extra gui` zostawia GUI (PySide6) — `uv sync` bez niego usuwa Qt ze środowiska (instalacja
+headless, samo CLI).
 
 ## Narzędzia systemowe
 
@@ -40,7 +42,7 @@ Jeśli CUDA jest niedostępna albo torch wszedł jako `+cpu`:
 
 ```
 uv lock --upgrade-package torch --upgrade-package torchvision
-uv sync --extra engines-core
+uv sync --extra engines-core --extra gui
 ```
 
 ## Silniki-usługi (zaawansowane)

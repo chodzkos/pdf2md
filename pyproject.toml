@@ -29,18 +29,23 @@ dependencies = [
     "loguru>=0.7",
     "rich>=13.7",
     "click>=8.4.2",
-    "PySide6>=6.7",
     # security floor: CVE fix (pip-audit). Do 12.2.0: CVE-2026-25990/40192/42310/42311 +
     # PYSEC-2026-165. 12.3.0 domyka kolejne 8 advisory pillow (PYSEC-2026-2253..2257/3451..3453).
     # Cap pillow<11 z marker-pdf/surya-ocr nadpisany w [tool.uv] niżej.
     "Pillow>=12.3",
     "pypdf>=6.21.4",
     "pyyaml>=6.0",
-    "chodzkos-gui-kit[qt]",
+    # Sondy narzędzi CLI i usług HTTP używane przez doctor; bez Qt.
     "chodzkos-detection",
 ]
 
 [project.optional-dependencies]
+# Interfejs graficzny (pdf2md-gui). Bez tego dodatku instalacja (serwer/CLI) nie ciągnie Qt,
+# a pdf2md-gui kończy się komunikatem z poleceniem instalacji (pdf2md.gui.launcher).
+gui = [
+    "PySide6>=6.7",
+    "chodzkos-gui-kit[qt]",
+]
 pymupdf = [
     "pymupdf4llm>=1.28.0",
 ]
@@ -84,7 +89,8 @@ pdf2md = "pdf2md.cli.main:cli"
 # gui-scripts: na Windows generuje exe podpięte pod podsystem GUI (PE subsystem = 2),
 # więc uruchomienie pdf2md-gui NIE otwiera okna konsoli (odpowiednik pythonw).
 [project.gui-scripts]
-pdf2md-gui = "pdf2md.gui.app:main"
+# Wejście przez Qt-free launcher: bez dodatku [gui] czytelny komunikat zamiast tracebacku.
+pdf2md-gui = "pdf2md.gui.launcher:main"
 
 [project.urls]
 Homepage = "https://github.com/chodzkos/pdf2md"

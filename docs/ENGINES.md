@@ -35,7 +35,7 @@ uv pip install pymupdf4llm
 Dla instalacji developerskiej z repozytorium:
 
 ```bash
-uv sync --extra engines-core
+uv sync --extra engines-core --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
 ```
 
 **Znane ograniczenia:** nie rozpoznaje skanow bez warstwy tekstowej. Przy bardzo zlozonym
@@ -60,7 +60,7 @@ uv pip install marker-pdf
 Dla instalacji developerskiej z repozytorium:
 
 ```bash
-uv sync --extra engines-core
+uv sync --extra engines-core --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
 ```
 
 **Strojenie GPU:** Rozmiary batchy surya (`marker_recognition_batch_size`,
@@ -89,7 +89,7 @@ uv pip install docling
 Dla instalacji developerskiej z repozytorium:
 
 ```bash
-uv sync --extra engines-core
+uv sync --extra engines-core --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
 ```
 
 **Znane ograniczenia:** import Docling moze ladowac ciezsze zaleznosci, dlatego adapter sprawdza
@@ -140,7 +140,7 @@ kontrola jakosci / fallback obok Markera.
 ```bash
 uv pip install surya-ocr
 # albo w ramach repo:
-uv sync --extra engines-core
+uv sync --extra engines-core --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
 ```
 
 Wymaga GPU (CUDA). Na Windows torch musi byc wariantem `+cu130` (zob. INSTALL.md, sekcja Windows).

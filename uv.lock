@@ -1833,13 +1833,11 @@ version = "1.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "chodzkos-detection" },
-    { name = "chodzkos-gui-kit", extra = ["qt"] },
     { name = "click" },
     { name = "loguru" },
     { name = "pillow" },
     { name = "pydantic-settings" },
     { name = "pypdf" },
-    { name = "pyside6" },
     { name = "pyyaml" },
     { name = "rich" },
 ]
@@ -1857,6 +1855,10 @@ engines-core = [
     { name = "pymupdf4llm" },
     { name = "torch" },
     { name = "torchvision" },
+]
+gui = [
+    { name = "chodzkos-gui-kit", extra = ["qt"] },
+    { name = "pyside6" },
 ]
 images = [
     { name = "pymupdf" },
@@ -1892,7 +1894,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", marker = "extra == 'llm'", specifier = ">=0.29" },
     { name = "chodzkos-detection", git = "https://github.com/chodzkos/chodzkos-detection?rev=6633745e17b170f991b8305448c3e5f96490b28f" },
-    { name = "chodzkos-gui-kit", extras = ["qt"], git = "https://github.com/chodzkos/gui-kit?rev=bb40fa67294c5fd6632d11543902a2d9b69665db" },
+    { name = "chodzkos-gui-kit", extras = ["qt"], marker = "extra == 'gui'", git = "https://github.com/chodzkos/gui-kit?rev=bb40fa67294c5fd6632d11543902a2d9b69665db" },
     { name = "click", specifier = ">=8.4.2" },
     { name = "docling", marker = "extra == 'docling'", specifier = ">=2.0" },
     { name = "docling", marker = "extra == 'engines-core'", specifier = ">=2.0" },
@@ -1914,13 +1916,13 @@ requires-dist = [
     { name = "pymupdf4llm", marker = "extra == 'engines-core'", specifier = ">=1.28.0" },
     { name = "pymupdf4llm", marker = "extra == 'pymupdf'", specifier = ">=1.28.0" },
     { name = "pypdf", specifier = ">=6.21.4" },
-    { name = "pyside6", specifier = ">=6.7" },
+    { name = "pyside6", marker = "extra == 'gui'", specifier = ">=6.7" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "rich", specifier = ">=13.7" },
     { name = "torch", marker = "extra == 'engines-core'", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu130" },
     { name = "torchvision", marker = "extra == 'engines-core'", specifier = ">=0.27", index = "https://download.pytorch.org/whl/cu130" },
 ]
-provides-extras = ["pymupdf", "images", "marker", "docling", "engines-core", "llm", "scan"]
+provides-extras = ["gui", "pymupdf", "images", "marker", "docling", "engines-core", "llm", "scan"]
 
 [package.metadata.requires-dev]
 dev = [

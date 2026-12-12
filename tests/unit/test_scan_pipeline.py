@@ -42,8 +42,7 @@ class _FakeOCREngine(ConversionEngine):
 def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, keep_work: bool) -> ConversionResult:
     pytest.importorskip("ebooklib")
     engine = ScanPipelineEngine()
-    # bez dostawcy LLM → korekta pominięta, surowy OCR
-    monkeypatch.setattr(engine, "_resolve_llm_provider", lambda _p: None)
+    # bez profilu i bez jawnego dostawcy → korekta pominięta, surowy OCR (E03)
     out_base = tmp_path / "out"
     return engine.convert(
         str(tmp_path / "ksiazka.pdf"),

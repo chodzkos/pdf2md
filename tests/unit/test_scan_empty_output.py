@@ -63,7 +63,6 @@ def _convert(
     **kwargs: object,
 ) -> ConversionResult:
     engine = ScanPipelineEngine()
-    monkeypatch.setattr(engine, "_resolve_llm_provider", lambda provider: provider)
     return engine.convert(
         str(tmp_path / "ksiazka.pdf"),
         output_dir=str(tmp_path / "out"),
@@ -183,7 +182,6 @@ def _convert_via_converter(
     pdf.write_bytes(b"%PDF-1.7\n%%EOF\n")
     engine = ScanPipelineEngine()
     monkeypatch.setattr(engine, "is_available", lambda: True)
-    monkeypatch.setattr(engine, "_resolve_llm_provider", lambda provider: provider)
     return Converter().convert(
         str(pdf),
         engine,

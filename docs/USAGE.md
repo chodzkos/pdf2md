@@ -238,6 +238,8 @@ pdf2md scan FILE [OPTIONS]
 |---|---|
 | `--profile`, `-p` | Profil skanowania, domyslnie `balanced`. |
 | `--output`, `-o` | Katalog wyjsciowy, domyslnie `output`. |
+| `--llm` | Dostawca korekty LLM (`none`, `ollama`, `claude`, `openai`, `gemini`); nadpisuje `llm_cleanup` profilu, `none` wylacza korekte. Bez flagi decyduje profil. |
+| `--llm-model` | Model korekty LLM; nadpisuje `llm_cleanup.model` profilu. |
 | `--keep-work` | Zachowuje katalog roboczy `work/` (debug). |
 | `--allow-empty` | Dopuszcza pusty wynik (domyslnie: blad `empty_output`, kod wyjscia 1). |
 | `--json` | Tryb maszynowy — zob. [Tryb maszynowy](#tryb-maszynowy---json). |
@@ -246,6 +248,22 @@ pdf2md scan FILE [OPTIONS]
 Kody wyjscia: `0` — sukces, `1` — konwersja nieudana (takze pusty wynik) albo silnik niedostepny,
 `2` — blad uzycia. Przy `empty_output` Scan Pipeline niczego nie eksportuje: `book.md`, EPUB
 i raport nie powstaja, a pliki istniejace z wczesniejszego uruchomienia nie sa nadpisywane.
+
+Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
+
+- silnik OCR z profilu jest dopasowywany wylacznie po kluczu katalogu; nieznana nazwa to blad
+  uzycia (`invalid_profile`, kod 2) z lista poprawnych kluczy. Gdy silnik z profilu jest
+  niedostepny, uzywany jest zapasowy Surya; gdy zaden — `engine_unavailable` (kod 1);
+- korekta LLM dziala tylko dostawca wskazanym w `llm_cleanup` profilu albo flaga `--llm`.
+  Dostawca niedostepny → brak korekty z ostrzezeniem, nigdy inny dostawca. Dostawca chmurowy
+  jest uzywany wylacznie wtedy, gdy profil albo flaga wskazuje go wprost — sam klucz API nic
+  nie wlacza. Profile wbudowane sa w calosci lokalne;
+- ostrzezenia pipeline'u (alias `paddleocr`, silnik zapasowy, pominieta korekta, nieobslugiwane
+  sekcje profilu) trafiaja na stderr oraz do `data.file.warnings` w `--json`.
+
+To samo dotyczy `pdf2md convert --engine scan-pipeline --profile <profil>`: profil trafia do
+silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-processing
+(`--llm-mode`, preset `conversion.llm`) nie jest dla tego silnika uruchamiany.
 
 ### `pdf2md list-engines`
 

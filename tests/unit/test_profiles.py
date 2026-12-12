@@ -20,9 +20,9 @@ from pdf2md.scan.profiles import (
 @pytest.mark.parametrize(
     ("name", "dpi", "ocr"),
     [
-        ("fast", 300, "paddleocr"),
+        ("fast", 300, "paddleocr-vl"),
         ("balanced", 400, "paddleocr-vl"),
-        ("premium", 400, "olmocr"),
+        ("premium", 400, "paddleocr-vl"),
     ],
 )
 def test_load_builtin_profile(name: str, dpi: int, ocr: str) -> None:
@@ -51,7 +51,7 @@ def test_load_builtin_conversion_presets() -> None:
     scan_pl = load_profile("skan-pl")
     assert scan_pl.conversion.engine == "marker"
     assert scan_pl.conversion.lang == "pol"
-    assert scan_pl.conversion.llm == "claude"
+    assert scan_pl.conversion.llm == "ollama"
     assert scan_pl.conversion.llm_mode == "whole_document"
 
 
@@ -60,7 +60,7 @@ def test_balanced_dewarp_auto_and_premium_compare() -> None:
     balanced = load_profile("balanced")
     assert balanced.preprocess.dewarp == "auto"
     premium = load_profile("premium")
-    assert premium.ocr.primary == "olmocr"
+    assert premium.ocr.primary == "paddleocr-vl"
     assert premium.ocr.secondary == "surya"
     assert premium.ocr.compare_outputs is True
     assert premium.validation is not None and premium.validation.rerun_bad_pages is True

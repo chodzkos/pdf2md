@@ -54,7 +54,13 @@ automatycznie; dla pozostałych użyj `--extract-images`.
 
 ```
 pdf2md scan skan.pdf --profile premium       # pipeline skanu książki → Markdown/EPUB
+pdf2md scan skan.pdf --llm none              # bez korekty LLM, niezależnie od profilu
 ```
+
+Korektą LLM steruje sekcja `llm_cleanup` profilu; `--llm` / `--llm-model` ją nadpisują
+(`--llm none` wyłącza korektę). Dostawca chmurowy jest używany tylko wskazany wprost — w profilu
+albo flagą; gdy wskazany dostawca jest niedostępny, korekta jest pomijana z ostrzeżeniem (bez
+przełączania na innego). Nieznany silnik OCR w profilu to błąd z listą poprawnych kluczy.
 
 `--keep-work` zachowuje katalog roboczy `work/` (debug). Profile: patrz „Profile skanowania”.
 Pusty wynik to błąd `empty_output` (kod 1), chyba że podasz `--allow-empty`; `--json` daje wynik

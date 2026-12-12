@@ -14,9 +14,13 @@ class _FakeLogger:
     def __init__(self) -> None:
         self.removed = False
         self.add_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+        self.configure_calls: list[dict[str, Any]] = []
 
     def remove(self) -> None:
         self.removed = True
+
+    def configure(self, **kwargs: Any) -> None:
+        self.configure_calls.append(kwargs)
 
     def add(self, *args: Any, **kwargs: Any) -> int:
         self.add_calls.append((args, kwargs))
@@ -38,6 +42,12 @@ def test_setup_logging_configures_console_and_file(
     assert fake_logger.add_calls[1][0][0] == tmp_path / "pdf2md.log"
     assert fake_logger.add_calls[1][1]["level"] == "DEBUG"
     assert tmp_path.exists()
+    # E02: każdy rekord przechodzi przez maskowanie sekretów, a ślady wyjątków nie
+    # zawierają wartości zmiennych lokalnych (hasło PDF, klucze API).
+    from pdf2md.core.redaction import patch_log_record
+
+    assert fake_logger.configure_calls == [{"patcher": patch_log_record}]
+    assert all(kwargs["diagnose"] is False for _args, kwargs in fake_logger.add_calls)
 
 
 def test_setup_logging_to_file_adds_gui_log(

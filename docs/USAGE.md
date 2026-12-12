@@ -107,7 +107,12 @@ typowo skan bez warstwy tekstowej przetwarzany silnikiem bez OCR — plik jest l
 z `--extract-images` nie sa wyciagane, historia dostaje wpis bledu, a komenda konczy sie kodem `1`.
 `--allow-empty` przywraca zapis pustego pliku i kod `0` (w JSON plik ma wtedy ostrzezenie
 `empty_output: ...` w `warnings`). Pusty wynik silnika nie jest wysylany do LLM
-(post-processing jest pomijany). To samo dotyczy `compare`, `scan`, biblioteki (`Converter`
+(post-processing jest pomijany). Plik Markdown jest podmieniany atomowo (plik tymczasowy obok
+celu + `os.replace`). Silnik Docling przygotowuje obrazy (`<nazwa>_artifacts/`) w ukrytym
+katalogu tymczasowym `.pdf2md_stage_*` obok celu i przenosi je do katalogu wyniku dopiero po
+akceptacji ostatecznego wyniku (takze po LLM); przy pustym wyniku albo bledzie poprzedni plik
+zostaje nietkniety, a katalog tymczasowy znika. Przenoszenie obrazow niczego nie usuwa, ale
+odbywa sie plik po pliku — nie jest jedna transakcja. To samo dotyczy `compare`, `scan`, biblioteki (`Converter`
 dopisuje ostrzezenie `empty_output: ...` do `result.warnings` i nie zapisuje pliku) oraz GUI
 (plik trafia do bledow z komunikatem „Pusty wynik konwersji (empty_output)…”).
 
@@ -308,7 +313,16 @@ Opcje `--json` maja komendy: `convert`, `scan`, `compare`, `list-engines`, `list
 - komendy spoza listy (`forms`, `history`, `config`) nie maja opcji `--json` i dzialaja jak dotad:
   jej uzycie to zwykly blad Clicka na stderr (kod 2), bez dokumentu JSON. `forms --format json`
   pozostaje bez zmian;
-- wartosc `--password` i klucze API sa maskowane (`***`) w polach `message` i `warnings`.
+- bufor stdio biblioteki C (`printf`/`fputs` natywnych bibliotek silnikow) jest oprozniany
+  (`fflush(NULL)`) przed przywroceniem deskryptora 1, wiec takze takie wyjscie trafia na
+  stderr, a nie na stdout za dokumentem JSON;
+- wartosc `--password` i klucze API sa maskowane (`***`) w polach `message` i `warnings`, a takze
+  — niezaleznie od `--json` — w komunikatach na stderr, w dzienniku (konsola i `logs/pdf2md.log`)
+  oraz w historii konwersji. Maskowanie nie ma progu dlugosci: krotkie haslo (np. `1`) zostanie
+  zastapione wszedzie, gdzie wystapi w komunikacie, rowniez w sciezce cytowanej w tekscie bledu.
+  Pola strukturalne (`input`, `output`) i tresc dokumentu pozostaja doslowne. To samo robi
+  biblioteka: `Converter.convert(..., password=...)` czysci komunikat wyjatku (z przyczynami),
+  ostrzezenia wyniku i wpis historii, zanim opuszcza metode.
 
 ```bash
 pdf2md convert skan.pdf --engine pymupdf4llm --json > wynik.json 2> dziennik.log

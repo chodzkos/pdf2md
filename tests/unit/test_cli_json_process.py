@@ -32,6 +32,25 @@ from pdf2md.engines.base import ConversionEngine, ConversionResult
 cli_main.setup_logging = lambda verbose=False: None  # bez pliku logs/ w katalogu roboczym
 
 
+def c_stdio_write(first, second):
+    # Prawdziwe buforowane stdio biblioteki C (tak piszą natywne silniki): printf/fputs
+    # na `stdout` z libc/CRT. Dane zostają w buforze C — nikt tu nie woła fflush.
+    import ctypes
+
+    if sys.platform == "win32":
+        crt = ctypes.CDLL("ucrtbase")
+        crt.__acrt_iob_func.restype = ctypes.c_void_p
+        crt.fputs.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+        crt.fputs(first, crt.__acrt_iob_func(1))
+        crt.fputs(second, crt.__acrt_iob_func(1))
+        return
+    libc = ctypes.CDLL(None)
+    libc.printf(first)
+    symbol = "__stdoutp" if sys.platform == "darwin" else "stdout"
+    libc.fputs.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+    libc.fputs(second, ctypes.c_void_p.in_dll(libc, symbol))
+
+
 class NoisyEngine(ConversionEngine):
     name = "Noisy"
     description = "atrapa hałasująca na stdout"
@@ -45,6 +64,8 @@ class NoisyEngine(ConversionEngine):
         print("SZUM-PRINT zażółć gęślą jaźń ✓")
         sys.stdout.flush()
         os.write(1, b"SZUM-FD1\n")
+        if os.environ.get("E02_CSTDIO") == "1":
+            c_stdio_write(b"SZUM-C-PRINTF\n", b"SZUM-C-FPUTS\n")  # celowo BEZ fflush
         if os.environ.get("E02_CHILD") == "1":
             subprocess.run(
                 [sys.executable, "-c", "print('SZUM-POTOMNY', flush=True)"], check=True
@@ -58,6 +79,9 @@ class NoisyEngine(ConversionEngine):
 
 
 engine_registry.register(NoisyEngine())
+if os.environ.get("E02_PRE") == "1":
+    # Zbuforowane PRZED komendą; bez LF, żeby nie zadziałało buforowanie wierszowe.
+    c_stdio_write(b"PRZED-C-PRINTF;", b"PRZED-C-FPUTS;")
 code = cli_main.cli.main(sys.argv[1:], prog_name="pdf2md", standalone_mode=False)
 if os.environ.get("E02_AFTER") == "1":
     # Po komendzie deskryptor 1 i sys.stdout muszą znów wskazywać prawdziwy stdout.
@@ -227,3 +251,46 @@ def test_text_mode_in_real_process_keeps_stdout_untouched(tmp_path: Path) -> Non
     assert b"SZUM-FD1" in proc.stdout
     assert b"SZUM-PRINT" in proc.stdout
     assert b"schema_version" not in proc.stdout
+
+
+@pytest.mark.parametrize("mode", ["ok", "boom", "interrupt"])
+def test_buffered_c_stdio_noise_goes_to_stderr_not_after_json(tmp_path: Path, mode: str) -> None:
+    """Bufor stdio C (printf/fputs bez fflush) musi zostać opróżniony, póki deskryptor 1
+    prowadzi na stderr — inaczej biblioteka C wypluje go na stdout ZA dokumentem JSON."""
+    pdf = _pdf(tmp_path)
+
+    proc = _run_cli(
+        tmp_path,
+        "convert",
+        str(pdf),
+        "--engine",
+        "noisy",
+        "--json",
+        E02_CSTDIO="1",
+        E02_MODE=mode,
+    )
+
+    assert proc.returncode == (0 if mode == "ok" else 1)
+    payload = _document(proc.stdout)  # json.loads CAŁEGO stdout
+    assert payload["command"] == "convert"
+    assert b"SZUM" not in proc.stdout
+    assert b"SZUM-C-PRINTF" in proc.stderr
+    assert b"SZUM-C-FPUTS" in proc.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="CRT Windows nie musi buforować stdout sprzed komendy — brak gwarancji",
+)
+def test_c_stdio_buffered_before_command_does_not_pollute_json_stdout(tmp_path: Path) -> None:
+    """Dane, które biblioteka C zbuforowała PRZED komendą, nie mogą wyjść na stdout obok
+    dokumentu JSON: zostają w buforze do przywrócenia deskryptora i trafiają na stderr."""
+    pdf = _pdf(tmp_path)
+
+    proc = _run_cli(tmp_path, "convert", str(pdf), "--engine", "noisy", "--json", E02_PRE="1")
+
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    payload = _document(proc.stdout)  # json.loads CAŁEGO stdout
+    assert payload["ok"] is True
+    assert b"PRZED-C" not in proc.stdout
+    assert b"PRZED-C-PRINTF;PRZED-C-FPUTS;" in proc.stderr

@@ -86,7 +86,8 @@ Opcję `--json` mają: `convert`, `scan`, `compare`, `list-engines`, `list-llm`,
 użycia i przerwaniu), w czystym ASCII (`\uXXXX`), a dzienniki, komunikaty błędów oraz wszystko,
 co silnik wypisze na stdout (także `os.write(1, …)` i procesy potomne) idzie na **stderr**.
 Komendy `forms`, `history` i `config` nie mają `--json` i działają jak dotąd. Wartość
-`--password` i klucze API są maskowane w komunikatach JSON. Każdy dokument ma klucze
+`--password` i klucze API są maskowane (`***`, bez progu długości) w komunikatach JSON, na
+stderr, w dzienniku i w historii. Każdy dokument ma klucze
 `schema_version`, `pdf2md_version`, `command`, `ok`, `exit_code`, `error` (`code` + `message`)
 i `data`. Pełny schemat i lista kodów: `docs/USAGE.md`, sekcja „Tryb maszynowy”.
 

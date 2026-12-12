@@ -32,6 +32,7 @@ class ScanPipelineEngine(ConversionEngine):
     supports_ocr = True
     supports_llm = True
     requires_gpu = True
+    accepts_allow_empty = True
 
     def is_available(self) -> bool:
         """Dostępny, gdy dostępny jest silnik VLM-OCR (domyślnie Surya: pakiet + GPU)."""

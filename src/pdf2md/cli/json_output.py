@@ -19,6 +19,7 @@ działają dokładnie jak dotąd.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -30,6 +31,7 @@ from typing import IO, Any
 import click
 
 from pdf2md import __version__
+from pdf2md.core.redaction import active_secrets, redact_text, secret_scope
 
 #: Wersja schematu koperty i danych komend. Zmiana niekompatybilna = podbicie.
 SCHEMA_VERSION = 1
@@ -50,9 +52,6 @@ _CAPTURE_KEY = "pdf2md.json_capture"
 _COMMAND_KEY = "pdf2md.json_command"
 _SECRETS_KEY = "pdf2md.json_secrets"
 _PASSWORD_FLAG = "--password"
-#: Krótszych wartości nie maskujemy — zamiana np. „1" zniszczyłaby komunikaty.
-_MIN_SECRET_LEN = 4
-_REDACTED = "***"
 
 
 class CliError(click.ClickException):
@@ -109,16 +108,23 @@ def secrets_from_args(args: Sequence[str]) -> list[str]:
 
 
 def register_secrets(ctx: click.Context, values: Sequence[str]) -> None:
-    """Dopisuje sekrety (np. klucze API) do maskowania w komunikatach dokumentu JSON."""
-    known: list[str] = ctx.find_root().meta.setdefault(_SECRETS_KEY, [])
-    known.extend(value for value in values if value)
+    """Rejestruje sekrety (hasło PDF, klucze API) na czas bieżącego wywołania CLI.
+
+    Sekrety trafiają do metadanych kontekstu (maskowanie dokumentu JSON) oraz do zakresu
+    ``pdf2md.core.redaction`` — tego samego, z którego korzystają ``Converter``, historia
+    i dziennik loguru. Zakres zamyka się razem z kontekstem głównym Clicka.
+    """
+    root = ctx.find_root()
+    fresh = [value for value in values if value]
+    known: list[str] = root.meta.setdefault(_SECRETS_KEY, [])
+    known.extend(fresh)
+    if fresh:
+        root.with_resource(secret_scope(fresh))
 
 
 def _redact_text(text: str, secrets: Sequence[str]) -> str:
-    for secret in secrets:
-        if len(secret) >= _MIN_SECRET_LEN:
-            text = text.replace(secret, _REDACTED)
-    return text
+    """Maskuje sekrety wywołania i sekrety aktywnego zakresu — bez progu długości."""
+    return redact_text(text, (*secrets, *active_secrets()))
 
 
 def redact(value: Any, secrets: Sequence[str]) -> Any:
@@ -204,6 +210,55 @@ def _sync_windows_std_handle() -> None:
             pass
 
 
+_C_STDIO_LIBRARIES: list[Any] | None = None
+
+
+def _c_stdio_libraries() -> list[Any]:
+    """Biblioteki C, których bufory stdio trzeba opróżnić (ładowane raz, leniwie).
+
+    * POSIX (glibc, musl, macOS libSystem): ``CDLL(None)`` — symbole już załadowane do
+      procesu, czyli dokładnie ta libc, której używają Python i natywne rozszerzenia.
+    * Windows: UCRT (``ucrtbase`` — CRT Pythona i współczesnych rozszerzeń) oraz, jeśli
+      jest załadowany, stary ``msvcrt`` (rozszerzenia budowane MinGW); każdy CRT ma
+      własne bufory.
+
+    Brak biblioteki albo ``ctypes`` nie jest błędem — wtedy po prostu nie ma czego opróżniać.
+    """
+    global _C_STDIO_LIBRARIES
+    if _C_STDIO_LIBRARIES is None:
+        libraries: list[Any] = []
+        try:
+            import ctypes
+
+            names: tuple[str | None, ...] = (
+                ("ucrtbase", "msvcrt") if sys.platform == "win32" else (None,)
+            )
+            for name in names:
+                try:
+                    library = ctypes.CDLL(name)
+                    library.fflush.argtypes = [ctypes.c_void_p]
+                    library.fflush.restype = ctypes.c_int
+                except (OSError, AttributeError):
+                    continue
+                libraries.append(library)
+        except ImportError:  # interpreter bez ctypes
+            pass
+        _C_STDIO_LIBRARIES = libraries
+    return _C_STDIO_LIBRARIES
+
+
+def _flush_c_stdio() -> None:
+    """``fflush(NULL)``: opróżnia wszystkie bufory wyjściowe stdio biblioteki C.
+
+    ``printf``/``fputs`` z natywnych bibliotek silników buforują dane poza Pythonem
+    (``sys.stdout.flush()`` ich nie widzi). Bufor trafia tam, dokąd W CHWILI opróżnienia
+    prowadzi deskryptor 1 — dlatego opróżniamy go tuż przed przywróceniem deskryptora.
+    """
+    for library in _c_stdio_libraries():
+        with contextlib.suppress(OSError, ValueError):
+            library.fflush(None)
+
+
 def log_unexpected(exc: BaseException, context: str, secrets: Sequence[str] = ()) -> None:
     """Ślad nieoczekiwanego wyjątku na stderr — bez wartości zmiennych lokalnych.
 
@@ -217,10 +272,13 @@ def log_unexpected(exc: BaseException, context: str, secrets: Sequence[str] = ()
 def current_secrets() -> list[str]:
     """Sekrety zarejestrowane dla bieżącego wywołania (hasło z ``--password``, klucze API)."""
     ctx = click.get_current_context(silent=True)
-    if ctx is None:
-        return []
-    known: list[str] = ctx.find_root().meta.get(_SECRETS_KEY, [])
-    return list(known)
+    known: list[str] = [] if ctx is None else list(ctx.find_root().meta.get(_SECRETS_KEY, []))
+    return [*known, *(secret for secret in active_secrets() if secret not in known)]
+
+
+def redact_message(text: str) -> str:
+    """Komunikat bez sekretów bieżącego wywołania — do stderr, historii i wyjątków CLI."""
+    return _redact_text(text, current_secrets())
 
 
 class StdoutCapture:
@@ -250,6 +308,9 @@ class StdoutCapture:
             try:
                 sys.stdout.flush()
                 target.flush()
+                # Bufora stdio C celowo NIE opróżniamy tutaj: cokolwiek biblioteka C
+                # zbuforowała przed komendą, wyszłoby na stdout przed dokumentem JSON.
+                # Zostaje w buforze i trafia na stderr przy przywracaniu deskryptora.
                 err_fd = target.fileno()
                 duplicate = os.dup(1)
             except (AttributeError, OSError, ValueError):
@@ -294,6 +355,9 @@ class StdoutCapture:
             saved_fd, self._saved_fd = self._saved_fd, None
             if saved_fd is not None:
                 try:
+                    # Bufor stdio C (printf/fputs silnika) opróżniamy, PÓKI deskryptor 1
+                    # prowadzi na stderr — po przywróceniu wylałby się na stdout za JSON.
+                    _flush_c_stdio()
                     os.dup2(saved_fd, 1)
                     _sync_windows_std_handle()
                 finally:
@@ -402,8 +466,8 @@ class JsonAwareGroup(click.Group):
         capture = StdoutCapture()
         ctx.meta[_CAPTURE_KEY] = capture
         ctx.meta[_COMMAND_KEY] = command
+        register_secrets(ctx, secrets_from_args(raw))
         secrets: list[str] = ctx.meta.setdefault(_SECRETS_KEY, [])
-        secrets.extend(secrets_from_args(raw))
 
         def fail(exit_code: int, error: dict[str, str]) -> click.exceptions.Exit:
             payload = envelope(command, data=None, exit_code=exit_code, error=error)
@@ -436,11 +500,16 @@ class JsonAwareGroup(click.Group):
                 click.echo("Aborted!", err=True)
                 raise fail(EXIT_FAILED, error_dict("interrupted", "Przerwano.")) from exc
             except click.ClickException as exc:
-                exc.show(file=sys.stderr)
+                shown = exc.format_message()
+                redacted = _redact_text(shown, secrets)
+                if redacted == shown:
+                    exc.show(file=sys.stderr)
+                else:  # sekret w komunikacie — na stderr idzie wersja zamaskowana
+                    click.echo(f"Error: {redacted}", err=True)
                 raise fail(exc.exit_code, _exception_error(exc)) from exc
             except Exception as exc:
                 # Nieoczekiwany wyjątek: ślad na stderr (nie przemilczamy), JSON na stdout.
                 log_unexpected(exc, f"Nieobsłużony błąd komendy {command or '?'}", secrets)
-                message = f"{type(exc).__name__}: {exc}"
-                click.echo(f"Error: {_redact_text(message, secrets)}", err=True)
+                message = _redact_text(f"{type(exc).__name__}: {exc}", secrets)
+                click.echo(f"Error: {message}", err=True)
                 raise fail(EXIT_FAILED, error_dict("internal_error", message)) from exc

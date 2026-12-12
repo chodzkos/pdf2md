@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 from loguru import logger
 
+from pdf2md.core.staging import StagedOutput, atomic_write_text
 from pdf2md.detection.hardware import cuda_usable
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 
@@ -21,6 +22,7 @@ class DoclingEngine(ConversionEngine):
     description = "Enterprise-grade, precyzyjne tabele, integracje RAG (IBM Research)"
     supports_ocr = True
     supports_llm = False
+    supports_deferred_output = True
 
     _CONVERT_KWARGS: ClassVar[set[str]] = {
         "headers",
@@ -55,7 +57,21 @@ class DoclingEngine(ConversionEngine):
         return True
 
     def convert(self, pdf_path: str, device: object = "auto", **kwargs: object) -> ConversionResult:
-        """Konwertuje PDF do Markdown przez Docling."""
+        """Konwertuje PDF do Markdown przez Docling.
+
+        Z ``output_path`` Docling pisze Markdown i obrazy (``<stem>_artifacts/``) do
+        prywatnego katalogu tymczasowego obok celu, nigdy wprost pod ``output_path``:
+
+        * domyślnie (silnik wołany bezpośrednio): niepusty wynik jest zatwierdzany od
+          razu — obrazy trafiają do katalogu wyniku, a Markdown jest atomowo zapisywany
+          pod ``output_path``; pusty wynik nie zostawia żadnego śladu;
+        * ``defer_commit=True`` (tak zawsze woła ``Converter``): silnik niczego nie
+          zapisuje w katalogu wyniku; obrazy czekają w ``ConversionResult.staged_output``
+          na ``commit()`` po akceptacji ostatecznego wyniku (inaczej ``discard()``),
+          a Markdown zapisuje wołający — raz, w ostatecznej postaci.
+
+        Przy błędzie katalog tymczasowy jest usuwany, a poprzedni wynik zostaje nietknięty.
+        """
         if not self.is_available():
             raise RuntimeError(
                 "Silnik Docling nie jest zainstalowany. "
@@ -64,15 +80,27 @@ class DoclingEngine(ConversionEngine):
 
         path = Path(pdf_path)
         output_path = kwargs.pop("output_path", None)
+        defer_commit = bool(kwargs.pop("defer_commit", False))
+        staged: StagedOutput | None = None
         try:
             converter = self._build_converter(device=str(device), kwargs=kwargs)
             convert_kwargs = self._extract_convert_kwargs(kwargs)
             logger.info(f"Konwertuję {path} przez Docling")
             result = converter.convert(str(path), **convert_kwargs)
-            markdown = self._export_markdown(result.document, output_path)
+            markdown, staged = self._export_markdown(result.document, output_path)
             pages = self._page_count(result, path)
-        except Exception:
-            logger.exception(f"Docling nie zdołał przekonwertować pliku: {path}")
+            if staged is not None and not defer_commit:
+                if markdown.strip():
+                    staged.commit()
+                    atomic_write_text(Path(str(output_path)), markdown)
+                else:
+                    staged.discard()
+                staged = None
+        except BaseException as exc:
+            if staged is not None:
+                staged.discard()
+            if isinstance(exc, Exception):
+                logger.exception(f"Docling nie zdołał przekonwertować pliku: {path}")
             raise
 
         return ConversionResult(
@@ -80,6 +108,7 @@ class DoclingEngine(ConversionEngine):
             engine_used=self.name,
             pages=pages,
             metadata={"source": str(path)},
+            staged_output=staged,
         )
 
     def _build_converter(self, device: str, kwargs: dict[str, object]) -> Any:
@@ -137,21 +166,38 @@ class DoclingEngine(ConversionEngine):
                 convert_kwargs[key] = kwargs.pop(key)
         return convert_kwargs
 
-    def _export_markdown(self, document: Any, output_path: object) -> str:
+    def _export_markdown(
+        self, document: Any, output_path: object
+    ) -> tuple[str, StagedOutput | None]:
+        """Eksportuje Markdown; ze ścieżką wyniku — do katalogu tymczasowego (bez zapisu celu).
+
+        Returns:
+            Markdown z odwołaniami do obrazów względem katalogu wyniku oraz otwarty
+            ``StagedOutput`` z obrazami (``None``, gdy nie podano ``output_path``).
+        """
         if output_path in (None, ""):
-            return str(document.export_to_markdown())
+            return str(document.export_to_markdown()), None
 
         output = Path(str(output_path))
-        output.parent.mkdir(parents=True, exist_ok=True)
         image_ref_mode_module: Any = importlib.import_module("docling_core.types.doc.base")
         artifacts_dir = Path(f"{output.stem}_artifacts")
-        document.save_as_markdown(
-            output,
-            artifacts_dir=artifacts_dir,
-            image_mode=image_ref_mode_module.ImageRefMode.REFERENCED,
-        )
-        markdown = output.read_text(encoding="utf-8")
-        return self._make_artifact_refs_relative(markdown, output.parent)
+        # Markdown z katalogu tymczasowego nigdy nie jest przenoszony: ostateczną treść
+        # (po LLM) zapisuje wołający. Przenoszone są tylko obrazy — pod te same nazwy.
+        staged = StagedOutput(output.parent, exclude=(output.name,))
+        try:
+            staged_markdown = staged.path_for(output.name)
+            document.save_as_markdown(
+                staged_markdown,
+                artifacts_dir=artifacts_dir,
+                image_mode=image_ref_mode_module.ImageRefMode.REFERENCED,
+            )
+            markdown = staged_markdown.read_text(encoding="utf-8")
+            markdown = self._make_artifact_refs_relative(markdown, staged.stage_dir)
+            markdown = self._make_artifact_refs_relative(markdown, output.parent)
+        except BaseException:
+            staged.discard()
+            raise
+        return markdown, staged
 
     def _make_artifact_refs_relative(self, markdown: str, output_dir: Path) -> str:
         resolved = output_dir.resolve()
@@ -159,8 +205,10 @@ class DoclingEngine(ConversionEngine):
             f"{resolved.as_posix()}/",
             f"{resolved!s}{os.sep}",
         }
+        # Tylko pełne ścieżki bezwzględne: krótkie prefiksy względne (`./`, `out/`)
+        # mogłyby trafić w zwykły tekst dokumentu.
         normalized = markdown
-        for prefix in prefixes:
+        for prefix in sorted(prefixes, key=len, reverse=True):
             normalized = normalized.replace(prefix, "")
         return normalized
 

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pdf2md.core.staging import StagedOutput
 
 
 class ConversionCancelled(Exception):  # noqa: N818 — sygnał control-flow (anulowanie), nie błąd
@@ -20,6 +24,9 @@ class ConversionResult:
     warnings: list[str] = field(default_factory=list)
     metadata: dict[str, object] = field(default_factory=dict)
     conversion_time: float = 0.0
+    #: Pliki silnika (np. obrazy Docling) czekające w katalogu tymczasowym na zatwierdzenie
+    #: przez ``Converter`` — dopiero gdy ostateczny wynik został zaakceptowany.
+    staged_output: StagedOutput | None = field(default=None, repr=False, compare=False)
 
     @property
     def is_empty(self) -> bool:
@@ -35,6 +42,11 @@ class ConversionEngine(ABC):
     supports_ocr: bool
     supports_llm: bool
     requires_gpu: bool = False
+    #: Silnik sam zapisuje pliki pod ``output_path`` i umie odroczyć ich zatwierdzenie
+    #: (``defer_commit=True`` → ``ConversionResult.staged_output``).
+    supports_deferred_output: bool = False
+    #: Silnik sam eksportuje wynik i przyjmuje opcję ``allow_empty`` (pusty wynik).
+    accepts_allow_empty: bool = False
 
     @abstractmethod
     def is_available(self) -> bool:

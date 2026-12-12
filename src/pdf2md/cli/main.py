@@ -31,6 +31,7 @@ from pdf2md.cli.json_output import (
     emit_result,
     error_dict,
     log_unexpected,
+    redact_message,
     register_secrets,
 )
 from pdf2md.core import config as config_module
@@ -993,6 +994,10 @@ def convert(
                 f"PDF zaszyfrowany: {encrypted[0]}. Podaj hasło flagą --password.",
                 "password_required",
             )
+    else:
+        # Hasło jest sekretem całego wywołania — także gdy przyszło inaczej niż jako
+        # dosłowne `--password WARTOŚĆ` w argumentach (maskowanie: JSON, stderr, historia).
+        register_secrets(click.get_current_context(), [password])
 
     if any(is_image_input(path) for path in input_files) and not selected_engine.supports_ocr:
         raise CliUsageError(
@@ -1116,12 +1121,15 @@ def convert(
                     log_unexpected(
                         exc, f"Nieobsłużony błąd konwersji pliku {path}", current_secrets()
                     )
+                # Komunikat wyjątku jest maskowany RAZ, tutaj — zanim trafi do JSON, historii,
+                # stderr i końcowego `Error:` (hasło z --password, klucze API; bez progu).
+                error_message = redact_message(str(exc))
                 entries.append(
                     _file_entry(
                         path,
                         status="error",
                         duration_s=time.monotonic() - file_start,
-                        error=error_dict(error_code_for(exc), str(exc)),
+                        error=error_dict(error_code_for(exc), error_message),
                     )
                 )
                 _record_history_safely(
@@ -1132,10 +1140,10 @@ def convert(
                     output_path=output_path,
                     status="error",
                     duration_s=time.monotonic() - file_start,
-                    error_msg=str(exc),
+                    error_msg=error_message,
                 )
-                failures.append(f"{path}: {exc}")
-                _report_file_error(json_mode, str(path), str(exc))
+                failures.append(f"{path}: {error_message}")
+                _report_file_error(json_mode, str(path), error_message)
             finally:
                 progress.remove_task(task_id)
 
@@ -1265,7 +1273,7 @@ def compare(
     if json_mode:
         for result in results:
             if result.status == "error":
-                _report_file_error(True, result.engine, result.error or "")
+                _report_file_error(True, result.engine, redact_message(result.error or ""))
         data = {
             "input": str(path),
             "output_dir": str(out_dir),
@@ -1624,13 +1632,14 @@ def scan(
                 exc, f"Nieobsłużony błąd Scan Pipeline dla {pdf_path}", current_secrets()
             )
         code = error_code_for(exc)
+        scan_error = redact_message(str(exc))  # przed JSON, historią i stderr
         failed_entry = _file_entry(
             pdf_path,
             status="error",
             duration_s=time.monotonic() - start,
-            error=error_dict(code, str(exc)),
+            error=error_dict(code, scan_error),
         )
-        _fail(str(exc), code, failed_entry, {})
+        _fail(scan_error, code, failed_entry, {})
 
     elapsed = time.monotonic() - start
     book_md = result.metadata.get("book_md_path")

@@ -21,6 +21,7 @@ from pdf2md.core.converter import (
     empty_output_message,
     error_code_for,
 )
+from pdf2md.core.redaction import redact_exception, redact_text
 from pdf2md.engines.base import ConversionEngine
 from pdf2md.llm.base import LLMProvider
 
@@ -110,7 +111,7 @@ def make_llm_scorer(provider: LLMProvider) -> LlmScorer:
         try:
             raw = provider.correct(excerpt, system_prompt=_SCORE_SYSTEM_PROMPT, temperature=0.0)
         except Exception as exc:  # dostawca LLM może rzucić czymkolwiek (sieć/API/parsowanie)
-            logger.warning(f"Ocena LLM nieudana: {exc}")
+            logger.warning(f"Ocena LLM nieudana: {redact_text(str(exc))}")
             return None
         match = re.search(r"\d{1,3}", raw)
         if match is None:
@@ -199,13 +200,14 @@ def compare_engines(
                 )
             )
         except Exception as exc:  # jeden silnik nie może wywalić całego porównania
-            logger.warning(f"Silnik {engine.name} padł podczas porównania: {exc}")
+            message = redact_text(str(redact_exception(exc)))  # sekrety zakresu wołającego
+            logger.warning(f"Silnik {engine.name} padł podczas porównania: {message}")
             results.append(
                 EngineComparison(
                     engine=engine.name,
                     status="error",
                     duration_s=time.monotonic() - start,
-                    error=str(exc),
+                    error=message,
                     error_code=error_code_for(exc),
                 )
             )

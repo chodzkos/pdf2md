@@ -13,6 +13,8 @@ from pdf2md.core import history as conversion_history
 from pdf2md.core.encryption import PdfPasswordError, decrypt_pdf, is_pdf_encrypted
 from pdf2md.core.image_input import image_to_preprocessed_pdf
 from pdf2md.core.input_types import is_image_input, is_supported_input
+from pdf2md.core.redaction import redact_exception, redact_text, secret_scope
+from pdf2md.core.staging import StagedOutput, atomic_write_text
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 from pdf2md.llm.base import LLMProvider
 
@@ -96,8 +98,42 @@ class Converter:
 
         Raises:
             ConversionError: Plik nie istnieje, silnik niedostępny albo złe/brak hasła.
+
+        Hasło jest sekretem na czas całej konwersji: komunikaty wyjątków (także ich
+        przyczyn), ostrzeżenia wyniku, wpis historii i dziennik są z niego oczyszczane,
+        zanim opuszczą tę metodę (``pdf2md.core.redaction``).
         """
+        with secret_scope([password]):
+            return self._convert(
+                pdf_path,
+                engine,
+                llm=llm,
+                output_path=output_path,
+                llm_mode=llm_mode,
+                engine_kwargs=engine_kwargs,
+                engine_options=engine_options,
+                record_history=record_history,
+                password=password,
+                allow_empty=allow_empty,
+            )
+
+    def _convert(
+        self,
+        pdf_path: str,
+        engine: ConversionEngine,
+        *,
+        llm: LLMProvider | None,
+        output_path: str | None,
+        llm_mode: str,
+        engine_kwargs: dict[str, object] | None,
+        engine_options: dict[str, object] | None,
+        record_history: bool,
+        password: str | None,
+        allow_empty: bool,
+    ) -> ConversionResult:
+        """Właściwa konwersja — wołana w zakresie sekretów otwartym przez ``convert``."""
         start = time.monotonic()
+        staged: StagedOutput | None = None
         try:
             path = Path(pdf_path)
             if not path.exists():
@@ -134,7 +170,22 @@ class Converter:
                 options = {**(engine_kwargs or {}), **(engine_options or {})}
                 if output_path is not None and engine.name.lower() in {"docling", "marker"}:
                     options.setdefault("output_path", output_path)
+                if getattr(engine, "supports_deferred_output", False) is True and options.get(
+                    "output_path"
+                ):
+                    # Silnik, który sam pisze pliki (Docling), przygotowuje je w katalogu
+                    # tymczasowym; zatwierdzamy je niżej, dopiero po akceptacji wyniku.
+                    # Wymuszone (także wbrew engine_options i gdy ścieżkę podało tylko
+                    # CLI): o zapisie decyduje ta warstwa, nie silnik.
+                    options["defer_commit"] = True
+                if getattr(engine, "accepts_allow_empty", False) is True:
+                    # Silnik sam eksportuje wynik (Scan Pipeline) — musi znać decyzję,
+                    # inaczej ostrzeżenie i zawartość dysku rozjechałyby się z allow_empty.
+                    # Parametr Convertera wygrywa ze sprzecznym engine_options.
+                    options["allow_empty"] = allow_empty
                 result = engine.convert(effective_path, **options)
+                staged = result.staged_output
+            result.warnings = [redact_text(warning) for warning in result.warnings]
             result.conversion_time = time.monotonic() - start
             if input_is_image:
                 result.metadata.setdefault("source", str(path))
@@ -158,10 +209,18 @@ class Converter:
                     )
                 logger.warning(f"Pusty wynik konwersji: {path.name} (silnik: {engine.name})")
 
+            if staged is not None:
+                # Ostateczny wynik (po LLM) zaakceptowany → obrazy silnika trafiają do
+                # katalogu wyniku; odrzucony → katalog tymczasowy znika bez śladu.
+                if rejected_empty:
+                    staged.discard()
+                else:
+                    staged.commit()
+                result.staged_output = None
+
             if output_path is not None and not rejected_empty:
-                out = Path(output_path)
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_text(result.markdown, encoding="utf-8")
+                # Jedyny zapis pliku docelowego (silnik go nie dotyka), atomowy.
+                out = atomic_write_text(output_path, result.markdown)
                 logger.info(f"Zapisano: {out}")
 
             duration = time.monotonic() - start
@@ -179,6 +238,9 @@ class Converter:
             logger.info(f"Gotowe: {path.name} — {result.pages} str., {result.conversion_time:.1f}s")
             return result
         except Exception as exc:
+            # Najpierw oczyść wyjątek (w miejscu, razem z przyczynami) — dopiero potem
+            # trafia do historii, dziennika i do wołającego (CLI, GUI, compare, API).
+            redact_exception(exc)
             if record_history:
                 self._record_history(
                     pdf_path=pdf_path,
@@ -188,9 +250,12 @@ class Converter:
                     output_path=output_path,
                     status="error",
                     duration_s=time.monotonic() - start,
-                    error_msg=str(exc),
+                    error_msg=redact_text(str(exc)),
                 )
             raise
+        finally:
+            if staged is not None:
+                staged.discard()  # po commit() nic nie robi; po błędzie sprząta
 
     def convert_batch(
         self,
@@ -231,12 +296,15 @@ class Converter:
                     allow_empty=allow_empty,
                 )
             except ConversionError as exc:
-                logger.error(f"Błąd przy {pdf_path}: {exc}")
+                # `exc` jest już oczyszczony z hasła przez convert(); redact_text domyka
+                # sekrety zakresu wołającego (np. klucze API zarejestrowane przez CLI).
+                message = redact_text(str(exc))
+                logger.error(f"Błąd przy {pdf_path}: {message}")
                 result = ConversionResult(
                     markdown="",
                     engine_used=engine.name,
                     pages=0,
-                    warnings=[str(exc)],
+                    warnings=[message],
                 )
             results.append(result)
         return results

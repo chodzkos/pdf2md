@@ -165,3 +165,88 @@ def test_non_empty_scan_still_writes_book(tmp_path: Path, monkeypatch: pytest.Mo
     assert "Treść strony pierwszej." in (out / "book.md").read_text(encoding="utf-8")
     assert result.metadata["book_md_path"] == str(out / "book.md")
     assert result.metadata["report_path"] == str(out / "report.html")
+
+
+# --- Converter → PRAWDZIWY ScanPipelineEngine (atrapa OCR) -----------------------------
+
+
+def _convert_via_converter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    allow_empty: bool,
+    engine_options: dict[str, object] | None = None,
+) -> ConversionResult:
+    from pdf2md.core.converter import Converter
+
+    pdf = tmp_path / "ksiazka.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n%%EOF\n")
+    engine = ScanPipelineEngine()
+    monkeypatch.setattr(engine, "is_available", lambda: True)
+    monkeypatch.setattr(engine, "_resolve_llm_provider", lambda provider: provider)
+    return Converter().convert(
+        str(pdf),
+        engine,
+        engine_kwargs={
+            "output_dir": str(tmp_path / "out"),
+            "ocr_engine": _FakeOCREngine(["", "  \n"]),
+            "profile": dict(NO_EPUB_PROFILE),
+        },
+        engine_options=engine_options,
+        record_history=False,
+        allow_empty=allow_empty,
+    )
+
+
+@pytest.mark.parametrize("allow_empty", [True, False])
+def test_converter_allow_empty_wins_over_contradicting_engine_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allow_empty: bool
+) -> None:
+    """Sprzeczne `engine_options["allow_empty"]` nie może rozjechać dysku z decyzją Convertera."""
+    from pdf2md.core.converter import empty_output_warning
+
+    result = _convert_via_converter(
+        tmp_path,
+        monkeypatch,
+        allow_empty=allow_empty,
+        engine_options={"allow_empty": not allow_empty},
+    )
+
+    assert (tmp_path / "out" / "book.md").is_file() is allow_empty
+    assert result.warnings == [
+        empty_output_warning(ScanPipelineEngine.name, allow_empty=allow_empty)
+    ]
+
+
+def test_converter_passes_allow_empty_to_real_scan_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`Converter(allow_empty=True)` musi dotrzeć do silnika: pusta książka JEST eksportowana,
+    a ostrzeżenie mówi prawdę o tym, co zapisano."""
+    from pdf2md.core.converter import empty_output_warning
+
+    result = _convert_via_converter(tmp_path, monkeypatch, allow_empty=True)
+
+    out = tmp_path / "out"
+    assert result.is_empty
+    assert (out / "book.md").is_file()  # faktycznie zapisano
+    assert result.metadata["book_md_path"] == str(out / "book.md")
+    assert result.warnings == [empty_output_warning(ScanPipelineEngine.name, allow_empty=True)]
+    assert "nie został zapisany" not in result.warnings[0]
+
+
+def test_converter_without_allow_empty_keeps_scan_pipeline_strict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.core.converter import empty_output_warning
+
+    out = tmp_path / "out"
+    seeded = _seed_previous_artifacts(out)
+
+    result = _convert_via_converter(tmp_path, monkeypatch, allow_empty=False)
+
+    assert result.is_empty
+    for path, content in seeded.items():
+        assert path.read_bytes() == content
+    assert result.metadata["book_md_path"] == ""
+    assert result.warnings == [empty_output_warning(ScanPipelineEngine.name, allow_empty=False)]

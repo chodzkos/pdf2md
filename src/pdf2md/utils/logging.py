@@ -7,6 +7,8 @@ from pathlib import Path
 
 from loguru import logger
 
+from pdf2md.core.redaction import patch_log_record
+
 
 def _is_windows_platform() -> bool:
     return sys.platform == "win32"
@@ -41,6 +43,7 @@ def _add_file_sink(path: Path, *, rotation: str, level: str) -> None:
             rotation=rotation,
             retention="30 days",
             encoding="utf-8",
+            diagnose=False,  # bez wartości zmiennych w śladzie (hasło PDF, klucze API)
         )
     except OSError as exc:
         logger.warning(f"Nie udało się utworzyć pliku logu {path}: {exc}")
@@ -62,6 +65,9 @@ def setup_logging(
             (``~/.config/pdf2md/logs/gui.log``), niezależny od CWD i konsoli.
     """
     logger.remove()  # usuń domyślny handler loguru
+    # Każdy rekord (konsola i pliki) przechodzi przez maskowanie aktywnych sekretów —
+    # także wpisy silników, zanim Converter/CLI zdążą oczyścić wyjątek.
+    logger.configure(patcher=patch_log_record)
     _reconfigure_windows_stderr()
 
     console_level = "DEBUG" if verbose else level
@@ -73,6 +79,9 @@ def setup_logging(
             format="<green>{time:HH:mm:ss}</green> | <level>{level:<8}</level> | "
             "<cyan>{name}</cyan> — {message}",
             colorize=True,
+            # Ślad wyjątku bez wartości zmiennych lokalnych: `diagnose` wypisałby m.in.
+            # hasło z --password i klucze API prosto na stderr.
+            diagnose=False,
         )
 
     _add_file_sink((log_dir or Path("logs")) / "pdf2md.log", rotation="10 MB", level="DEBUG")

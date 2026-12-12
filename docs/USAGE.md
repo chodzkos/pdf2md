@@ -194,7 +194,9 @@ a blad jednego silnika nie przerywa calego porownania. Silnik, ktory zwrocil pus
 liczony jako blad (`empty_output`). Kody wyjscia: `0` — kazdy uruchomiony silnik dal wynik,
 `1` — co najmniej jeden uruchomiony silnik zakonczyl sie bledem (wyniki udanych silnikow zostaja
 zapisane) albo brak dostepnych silnikow, `2` — blad uzycia. Silnik pominiety jako niedostepny
-(`skipped`) sam w sobie nie jest bledem.
+(`skipped`) sam w sobie nie jest bledem. Scan Pipeline jest w `compare` uruchamiany bez profilu,
+wiec jego jedynym silnikiem OCR jest zapasowy Surya — gdy Surya nie dziala, pipeline trafia do
+`skipped` (a nie do bledow), takze wtedy, gdy inne silniki OCR sa dostepne.
 
 ```bash
 pdf2md compare dokument.pdf --output-dir ./porownanie
@@ -263,7 +265,19 @@ Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
 
 To samo dotyczy `pdf2md convert --engine scan-pipeline --profile <profil>`: profil trafia do
 silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-processing
-(`--llm-mode`, preset `conversion.llm`) nie jest dla tego silnika uruchamiany.
+(`--llm-mode`, preset `conversion.llm`) nie jest dla tego silnika uruchamiany. Dodatkowo:
+
+- `convert -e scan-pipeline --dry-run` (tekst i `--json`) pokazuje dostawce korekty **wskazanego**
+  przez profil albo flage (wiersz `LLM` / pole `llm`; `none` / `null`, gdy korekta jest
+  wylaczona). Plan niczego nie sprawdza u dostawcy — nie laczy sie z nim nawet po to, by
+  ustalic dostepnosc;
+- wynik `--json` zwyklej konwersji podaje w `llm` dostawce **faktycznie uzytego** do korekty,
+  a `null`, gdy korekta zostala pominieta (wylaczona, dostawca niedostepny albo zadna strona nie
+  trafila do modelu, np. same puste strony). `llm_mode` pozostaje `none`;
+- dostepnosc (`plan.engine_available` i wiersz „Silnik dostepny”) jest liczona dla profilu tego
+  wywolania: silnik OCR z profilu albo zapasowy Surya; bez `--profile` — tylko Surya. Gdy zaden
+  z nich nie dziala, konwersja nie startuje (`engine_unavailable`, kod 1), nawet jesli inne
+  silniki OCR sa zainstalowane.
 
 ### `pdf2md list-engines`
 
@@ -470,6 +484,11 @@ Wpis pliku (`files[]`, ten sam ksztalt ma `scan.file`):
 
 `plan` (tylko `--dry-run`): `engine_available` (bool), `tools` (`tesseract`, `pandoc`, `calibre`,
 `ollama` — bool). W `--dry-run` `summary.ok` i `summary.failed` wynosza `0`.
+
+Dla silnika Scan Pipeline `llm` oznacza dostawce korekty: w `--dry-run` wskazanego przez
+profil/flage (bez kontaktu z nim), w wyniku konwersji — faktycznie uzytego (`null`, gdy korekta
+zostala pominieta), a `plan.engine_available` jest liczone dla profilu tego wywolania. Dla
+pozostalych silnikow `llm` w `--dry-run` jest `null`.
 
 **`scan`** — `engine` (string), `profile` (string), `allow_empty` (bool), `file` (wpis pliku jak
 wyzej; `output` = sciezka `book.md`), `chapters` (int \| null), `epub` (string \| null),

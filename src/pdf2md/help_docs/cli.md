@@ -62,6 +62,12 @@ Korektą LLM steruje sekcja `llm_cleanup` profilu; `--llm` / `--llm-model` ją n
 albo flagą; gdy wskazany dostawca jest niedostępny, korekta jest pomijana z ostrzeżeniem (bez
 przełączania na innego). Nieznany silnik OCR w profilu to błąd z listą poprawnych kluczy.
 
+To samo dotyczy `pdf2md convert -e scan-pipeline -p <profil>`. Jego `--dry-run` pokazuje dostawcę
+korekty wskazanego przez profil albo flagę (bez łączenia się z nim) oraz dostępność liczoną dla
+tego profilu; wynik `--json` podaje w `llm` dostawcę faktycznie użytego (`null`, gdy korekta
+została pominięta). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Surya, konwersja nie
+startuje (`engine_unavailable`).
+
 `--keep-work` zachowuje katalog roboczy `work/` (debug). Profile: patrz „Profile skanowania”.
 Pusty wynik to błąd `empty_output` (kod 1), chyba że podasz `--allow-empty`; `--json` daje wynik
 maszynowy.
@@ -74,7 +80,8 @@ pdf2md compare dokument.pdf --output-dir ./porownanie
 
 Konwertuje plik wszystkimi dostępnymi silnikami, zapisuje wynik per silnik
 (`<plik>_<silnik>.md`) i wypisuje tabelę metryk (czas, długość tekstu, liczba nagłówków, liczba
-tabel). Niedostępne silniki są pomijane z adnotacją; błąd jednego nie przerywa reszty.
+tabel). Niedostępne silniki są pomijane z adnotacją; błąd jednego nie przerywa reszty. Scan
+Pipeline działa tu bez profilu, więc jest pomijany, gdy nie działa jego zapasowy silnik Surya.
 Opcjonalna ocena jakości przez LLM: `--llm-score` (domyślnie wyłączona). Silnik, który zwrócił
 pusty Markdown, liczy się jako błąd `empty_output` (chyba że `--allow-empty`); `--json` daje wynik
 maszynowy.

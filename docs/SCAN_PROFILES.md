@@ -36,11 +36,16 @@ docelowy przebieg, ale silnik ich jeszcze nie czyta — zob.
   włącznie.
 - Kolejność prób: `ocr.engine` (albo `ocr.primary`) → `ocr.secondary` → silnik zapasowy
   **Surya**. Użycie innego silnika niż pierwszy z profilu jest zgłaszane ostrzeżeniem.
-- **Dostępność pipeline'u:** `pdf2md scan` działa, gdy dostępny jest którykolwiek silnik OCR
-  z wybranego profilu albo zapasowy; gdy żaden — błąd `engine_unavailable`. Miejsca, które nie
-  znają profilu (`list-engines`, `doctor`, lista silników w GUI), pokazują pipeline jako dostępny,
-  gdy dostępny jest dowolny silnik OCR z katalogu; brak silnika dla konkretnego profilu wychodzi
-  wtedy przy uruchomieniu, z listą sprawdzonych silników.
+- **Dostępność pipeline'u** jest liczona dla profilu konkretnego wywołania: `pdf2md scan` i
+  `pdf2md convert -e scan-pipeline` działają, gdy dostępny jest którykolwiek silnik OCR
+  z wybranego profilu albo zapasowy; gdy żaden — błąd `engine_unavailable` i nic nie jest
+  uruchamiane. `convert … --dry-run` pokazuje to samo w `engine_available`. Wywołanie bez profilu
+  (`convert -e scan-pipeline` bez `--profile`, `pdf2md compare`) ma jednego kandydata — zapasowy
+  Surya; gdy nie działa, `convert` kończy się `engine_unavailable`, a `compare` pomija pipeline
+  (`skipped`) i nie liczy go jako błędu.
+- Miejsca, które nie znają profilu (`list-engines`, `doctor`, lista silników w GUI), pokazują
+  pipeline jako dostępny, gdy dostępny jest dowolny silnik OCR z katalogu; brak silnika dla
+  konkretnego profilu wychodzi wtedy przy uruchomieniu, z listą sprawdzonych silników.
 
 ## Korekta LLM i lokalność
 
@@ -66,6 +71,11 @@ Korektą steruje wyłącznie sekcja `llm_cleanup` profilu albo jawna flaga:
 - Dla silnika Scan Pipeline `convert` i GUI nie uruchamiają generycznego post-processingu LLM
   (`conversion.llm`, `--llm-mode`, wybór LLM w GUI) — o LLM decyduje wyłącznie
   `llm_cleanup`/`--llm`.
+- **Co widać w planie i w wyniku.** `pdf2md convert -e scan-pipeline … --dry-run` pokazuje
+  dostawcę korekty *wskazanego* przez profil albo flagę (wiersz `LLM`, w `--json` pole `llm`),
+  nie łącząc się z nim — plan nie sprawdza nawet jego dostępności. Wynik `--json` konwersji
+  podaje w `llm` dostawcę *faktycznie użytego*; `null` oznacza, że korekty nie było: wyłączona,
+  dostawca niedostępny albo żadna strona nie trafiła do modelu (puste strony nie są wysyłane).
 
 ## Czego silnik jeszcze nie obsługuje
 
@@ -74,23 +84,28 @@ Silnik czyta z profilu: `dpi`, `ocr.engine`/`primary`/`secondary`, `llm_cleanup.
 przechodzą walidację YAML, ale są **ignorowane**; gdy profil je ustawia, pipeline wypisuje przy
 starcie ostrzeżenie `unsupported_profile_settings: …` (trafia też do `warnings` w `--json`):
 
-| Ustawienie | Stan |
-|---|---|
-| `preprocess` (deskew, denoise, dewarp, crop) | Ignorowane — strony są renderowane bez tych kroków. |
-| `layout` | Ignorowane. |
-| `postprocess` | Ignorowane — składanie zawsze usuwa powtarzalne nagłówki/stopki, łączy akapity i dzielenia wyrazów; przypisy i detekcja TOC nie są sterowane profilem. |
-| `validation` | Ignorowane — ocena jakości stron jest liczona zawsze, ponowny OCR słabych stron nie jest uruchamiany. |
-| `ocr.compare_outputs` | Ignorowane — `secondary` to tylko następny kandydat, wyniki nie są porównywane. |
-| `ocr.gpu: false` | Ignorowane — o urządzeniu decyduje silnik OCR. |
-| `llm_cleanup.chunk` inne niż `page` | Ignorowane — korekta zawsze strona po stronie. |
-| `llm_cleanup.mode` inne niż `conservative` | Ignorowane — korekta zawsze konserwatywna. |
-| `output.markdown: false` | Ignorowane — `book.md` powstaje zawsze. |
-| `output.epub_backend` | Nie dotyczy `book.epub` z pipeline'u (zawsze wbudowany builder); używane przez eksport EPUB w GUI. Bez ostrzeżenia. |
+| Ustawienie | Stan | Kiedy ostrzeżenie |
+|---|---|---|
+| `preprocess` (deskew, denoise, dewarp, crop) | Ignorowane — strony są renderowane bez tych kroków. | Gdy którykolwiek krok jest włączony (`true`/`auto`). Same `false` zgadzają się z działaniem pipeline'u. |
+| `layout` | Ignorowane. | Gdy sekcja jest podana. |
+| `postprocess` | Ignorowane — składanie zawsze usuwa powtarzalne nagłówki/stopki, łączy akapity i dzielenia wyrazów; przypisy i detekcja TOC nie są sterowane profilem. | Gdy sekcja jest podana — **także z samymi `false`** (np. `postprocess: {fix_hyphenation: false}` nie wyłącza łączenia dzielonych wyrazów). |
+| `validation` | Ignorowane — ocena jakości stron jest liczona zawsze, ponowny OCR słabych stron nie jest uruchamiany. | Gdy sekcja jest podana — także z samymi `false`. |
+| `ocr.compare_outputs` | Ignorowane — `secondary` to tylko następny kandydat, wyniki nie są porównywane. | Gdy `true`. |
+| `ocr.gpu: false` | Ignorowane — o urządzeniu decyduje silnik OCR. | Gdy `false`. |
+| `llm_cleanup.chunk` inne niż `page` | Ignorowane — korekta zawsze strona po stronie. | Przy włączonej korekcie. |
+| `llm_cleanup.mode` inne niż `conservative` | Ignorowane — korekta zawsze konserwatywna. | Przy włączonej korekcie. |
+| `output.markdown: false` | Ignorowane — `book.md` powstaje zawsze. | Gdy `false`. |
+| `output.epub_backend` | Nie dotyczy `book.epub` z pipeline'u (zawsze wbudowany builder); używane przez eksport EPUB w GUI. | Bez ostrzeżenia. |
+
+Sekcja, której profil **nie podaje**, nie jest zgłaszana: wartości domyślne (np. `dpi: 400`,
+`output.epub: false`) dalej obowiązują, ale nie są traktowane jak ustawienia użytkownika.
 
 ## Sekwencja VRAM
 Pipeline ładuje model VLM, OCR-uje WSZYSTKIE strony, **zwalnia VRAM** (`unload_model()`), a dopiero
 potem uruchamia korektę LLM (po niej `keep_alive=0` zwalnia model korekty). Dwa duże modele nigdy
-nie są w pamięci jednocześnie — kluczowe na 24 GB VRAM.
+nie są w pamięci jednocześnie — kluczowe na 24 GB VRAM. Zwalniany jest dokładnie ten model Ollamy,
+którym szła korekta (także niedomyślny z `llm_cleanup.model` / `--llm-model`), również wtedy, gdy
+silnik OCR nie zapisał stron do plików i korekta szła w pamięci.
 
 ## Struktura profilu (YAML)
 

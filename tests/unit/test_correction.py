@@ -94,11 +94,20 @@ def test_release_ollama_model_noop_for_cloud_provider() -> None:
 def test_release_ollama_model_sends_keep_alive(monkeypatch: pytest.MonkeyPatch) -> None:
     """Dla Ollamy wysyłane jest żądanie keep_alive=0 (wyładowanie modelu z VRAM)."""
 
+    import pdf2md.core.config as config_mod
+
     class _FakeOllama(_FakeProvider):
+        """Atrapa o interfejsie prawdziwego adaptera: model bierze z konfiguracji."""
+
         name = "Ollama (lokalny)"
 
         def _base_url(self) -> str:
             return "http://localhost:11434"
+
+        def _settings_model(self) -> str | None:
+            # jak OllamaProvider._settings_model: ollama_model z ustawień
+            model: str | None = config_mod.get_settings().ollama_model
+            return model
 
     captured: dict[str, object] = {}
 
@@ -117,8 +126,6 @@ def test_release_ollama_model_sends_keep_alive(monkeypatch: pytest.MonkeyPatch) 
 
         return _Ctx()
 
-    import pdf2md.core.config as config_mod
-
     monkeypatch.setattr(
         config_mod,
         "get_settings",
@@ -130,4 +137,9 @@ def test_release_ollama_model_sends_keep_alive(monkeypatch: pytest.MonkeyPatch) 
 
     assert release_ollama_model(_FakeOllama()) is True
     assert captured["url"] == "http://localhost:11434/api/generate"
+    # model domyślny = z konfiguracji (nie wbudowany fallback atrapy „fake-model")
     assert captured["body"] == {"model": "qwen3:14b", "keep_alive": 0}
+
+    # model związany na czas uruchomienia (bind_model) wygrywa z konfiguracją
+    assert release_ollama_model(_FakeOllama().bind_model("bielik:11b")) is True
+    assert captured["body"] == {"model": "bielik:11b", "keep_alive": 0}

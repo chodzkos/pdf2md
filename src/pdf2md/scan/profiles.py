@@ -231,7 +231,16 @@ def validate_scan_profile(profile: Mapping[str, object]) -> None:
 def unsupported_profile_settings(profile: Mapping[str, object]) -> list[str]:
     """Ustawione w profilu sekcje/pola, których Scan Pipeline jeszcze nie obsługuje.
 
-    Zwraca tylko to, co profil faktycznie ustawia (wartości domyślne/wyłączone pomija).
+    Zwraca tylko to, co profil faktycznie ustawia, a czego pipeline nie respektuje:
+
+    - ``postprocess`` / ``validation`` / ``layout`` — sekcja PODANA w profilu, niezależnie od
+      wartości. Pipeline zawsze wykonuje własne składanie i ocenę jakości, więc także jawne
+      ``false`` (np. ``postprocess: {fix_hyphenation: false}``) jest ignorowane. Sekcja
+      niepodana ma w modelu wartość ``None`` (``model_dump()`` jej nie wypełnia), więc
+      wartości domyślne nie udają ustawień;
+    - ``preprocess`` — tylko włączone kroki: pipeline nie robi preprocessingu, więc ``false``
+      (jawne albo domyślne) zgadza się z jego działaniem.
+
     Lista jest opisana w ``docs/SCAN_PROFILES.md``.
     """
     found: list[str] = []
@@ -240,7 +249,7 @@ def unsupported_profile_settings(profile: Mapping[str, object]) -> list[str]:
     if profile.get("layout"):
         found.append("layout")
     for section in ("postprocess", "validation"):
-        if any(_section(profile, section).values()):
+        if isinstance(profile.get(section), Mapping):
             found.append(section)
     ocr = _section(profile, "ocr")
     if ocr.get("compare_outputs"):

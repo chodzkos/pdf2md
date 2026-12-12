@@ -25,7 +25,11 @@ EPUB); trafia do `~/.config/pdf2md/profiles/`. Użycie z CLI: `pdf2md scan skan.
   `llm_cleanup.provider` własnego profilu albo podasz flagę `pdf2md scan --llm …`. Sam klucz API
   niczego nie włącza. Dla Scan Pipeline wybór LLM w oknie głównym nie ma zastosowania.
 - Sekcje `preprocess`, `layout`, `postprocess` i `validation` są na razie ignorowane — pipeline
-  wypisuje o tym ostrzeżenie przy starcie (pełna lista: `docs/SCAN_PROFILES.md`).
+  wypisuje o tym ostrzeżenie przy starcie (pełna lista: `docs/SCAN_PROFILES.md`). Dotyczy to też
+  wartości `false`: np. `postprocess: {fix_hyphenation: false}` nie wyłącza łączenia dzielonych
+  wyrazów. Sekcje, których profil nie podaje, nie są zgłaszane.
+- Pipeline jest dostępny, gdy działa silnik OCR z wybranego profilu albo zapasowy Surya — inne
+  zainstalowane silniki OCR tego nie zmieniają.
 
 ## Profile skanu a presety konwersji — to dwie różne rzeczy
 

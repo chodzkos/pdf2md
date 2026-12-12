@@ -21,13 +21,18 @@ from pdf2md.llm.base import LLMProvider
 _LOW_VRAM_FRACTION = 0.4
 
 
+def needs_correction(md: str) -> bool:
+    """Czy strona trafi do LLM: puste strony (same białe znaki) są pomijane bez wywołania."""
+    return bool(md.strip())
+
+
 def correct_page(md: str, provider: LLMProvider) -> str:
     """Koryguje OCR jednej strony konserwatywnie (SCAN_CORRECTION_PROMPT).
 
     Puste strony zwraca bez zmian (nie marnuje wywołania LLM). Korekta NIE parafrazuje
     ani nie streszcza — prompt wymusza poprawę wyłącznie oczywistych błędów OCR.
     """
-    if not md.strip():
+    if not needs_correction(md):
         return md
     return provider.correct(md, system_prompt=SCAN_CORRECTION_PROMPT, temperature=0.0)
 
@@ -88,7 +93,8 @@ def release_ollama_model(provider: LLMProvider) -> bool:
     """Best-effort: wyładuj model Ollamy z VRAM (keep_alive=0). Zwraca True przy sukcesie.
 
     Działa tylko dla dostawcy Ollama (rozpoznanego po nazwie i metodzie ``_base_url``).
-    Dla innych dostawców (chmura) to no-op. Nigdy nie rzuca.
+    Dla innych dostawców (chmura) to no-op. Nigdy nie rzuca. Zwalniany jest model, którego
+    dostawca faktycznie używa (``_resolve_model()``), także związany przez ``bind_model``.
     """
     base_url_fn = getattr(provider, "_base_url", None)
     if not callable(base_url_fn) or "ollama" not in provider.name.lower():
@@ -97,9 +103,10 @@ def release_ollama_model(provider: LLMProvider) -> bool:
         import json
         import urllib.request
 
-        from pdf2md.core.config import get_settings
-
-        model = get_settings().ollama_model or provider.default_model
+        # Ten sam model, którym szła korekta: override per-uruchomienie (`llm_cleanup.model`,
+        # `--llm-model`) → konfiguracja → fallback. Inaczej zwolniony zostałby inny model,
+        # a faktycznie załadowany dalej zajmowałby VRAM.
+        model = provider._resolve_model()
         payload = json.dumps({"model": model, "keep_alive": 0}).encode()
         req = urllib.request.Request(
             f"{base_url_fn()}/api/generate",

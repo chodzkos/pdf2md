@@ -62,6 +62,24 @@ class ScanPipelineEngine(ConversionEngine):
         """
         return any(self._ocr_key_available(key) for key in self._candidate_ocr_keys(profile or {}))
 
+    def planned_llm_provider(
+        self, profile: Mapping[str, object] | None, llm_provider: object = None
+    ) -> str | None:
+        """Nazwa dostawcy korekty WSKAZANEGO przez profil/flagę — bez kontaktu z dostawcą.
+
+        Do planu (``--dry-run``): nie sprawdza dostępności ani nie wiąże modelu, więc nie
+        otwiera żadnego połączenia. ``None`` = korekta wyłączona (``none``, ``enabled: false``,
+        brak profilu). Faktycznie użytego dostawcę podaje ``metadata["llm_provider"]`` wyniku
+        (``None``, gdy korekta została pominięta albo żadna strona nie trafiła do LLM).
+        """
+        if llm_provider is not None and not isinstance(llm_provider, str):
+            return str(getattr(llm_provider, "name", llm_provider))
+        key = self._requested_llm_key(llm_provider, profile or {})
+        if key is None:
+            return None
+        provider = self._provider_for_key(key)
+        return str(provider.name) if provider is not None else key
+
     def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
         """Uruchamia pełny pipeline i zwraca ConversionResult (ścieżki w metadata)."""
         from pdf2md.scan.preprocessing import DPI_OLD_BOOKS, cleanup_work_dir
@@ -120,6 +138,13 @@ class ScanPipelineEngine(ConversionEngine):
 
         # --- 3. Korekta LLM (tylko dostawcą wskazanym przez profil/flagę) ---
         pages = self._correct_pages(ocr_pages, md_pages_dir, work_dir, llm_provider)
+        # Faktycznie użyty dostawca korekty — do `--json`. ``None``, gdy korekta była wyłączona
+        # albo pominięta, także gdy żadna strona nie trafiła do LLM (same puste strony).
+        from pdf2md.scan.correction import needs_correction
+
+        llm_used: str | None = None
+        if llm_provider is not None and any(needs_correction(page) for page in ocr_pages):
+            llm_used = str(getattr(llm_provider, "name", llm_provider))
 
         # --- 4. Walidacja jakości ---
         validation_results = self._validate_pages(pages)
@@ -156,6 +181,7 @@ class ScanPipelineEngine(ConversionEngine):
                     "report_path": "",
                     "chapters": len(chapters),
                     "work_dir": str(work_dir) if keep_work else "",
+                    "llm_provider": llm_used,
                 },
             )
             empty_result.conversion_time = time.monotonic() - start
@@ -203,6 +229,7 @@ class ScanPipelineEngine(ConversionEngine):
                 "report_path": report,
                 "chapters": len(chapters),
                 "work_dir": str(work_dir) if keep_work else "",
+                "llm_provider": llm_used,
             },
         )
         if book_is_empty:
@@ -320,6 +347,25 @@ class ScanPipelineEngine(ConversionEngine):
                 return candidate
         return None
 
+    @staticmethod
+    def _requested_llm_key(explicit: object, profile: Mapping[str, object]) -> str | None:
+        """Klucz dostawcy wskazanego nazwą: flaga wygrywa z ``llm_cleanup``; ``None`` = brak.
+
+        Czysta decyzja z danych wejściowych — nie dotyka rejestru ani dostawcy. Nieznana
+        nazwa → ``ProfileError``; ``"none"`` wyłącza korektę niezależnie od profilu.
+        """
+        from pdf2md.scan.profiles import resolve_llm_provider_key
+
+        requested = explicit.strip().lower() if isinstance(explicit, str) else ""
+        if requested == "none":
+            return None
+        if requested:
+            return resolve_llm_provider_key(requested)
+        cleanup = profile.get("llm_cleanup")
+        if not isinstance(cleanup, dict) or not cleanup.get("enabled"):
+            return None
+        return resolve_llm_provider_key(str(cleanup.get("provider") or "ollama"))
+
     def _select_llm_provider(
         self,
         explicit: object,
@@ -344,14 +390,11 @@ class ScanPipelineEngine(ConversionEngine):
             provider: Any = explicit
             label = str(getattr(provider, "name", provider))
         else:
-            requested = explicit.strip().lower() if isinstance(explicit, str) else ""
-            if requested == "none":
-                logger.info("ScanPipeline: korekta LLM wyłączona jawnie (none) — surowy OCR")
+            requested_key = self._requested_llm_key(explicit, profile)
+            if requested_key is None:
+                logger.info("ScanPipeline: korekta LLM wyłączona (flaga/llm_cleanup) — surowy OCR")
                 return None
-            if not requested and not profile_enabled:
-                logger.info("ScanPipeline: korekta LLM wyłączona (llm_cleanup) — surowy OCR")
-                return None
-            key = resolve_llm_provider_key(requested or profile_name)
+            key = requested_key
             label = key
             provider = self._provider_for_key(key)
             if provider is None:
@@ -405,10 +448,14 @@ class ScanPipelineEngine(ConversionEngine):
             corrected = self._read_pages(corrected_dir)
             if corrected:
                 return corrected
-        # awaryjnie: korekta strona po stronie w pamięci
-        from pdf2md.scan.correction import correct_page
+        # awaryjnie: korekta strona po stronie w pamięci (silnik OCR nie zapisał md_pages).
+        # Model korekty zwalniamy tak samo jak w ścieżce wsadowej — także po błędzie.
+        from pdf2md.scan.correction import correct_page, release_ollama_model
 
-        return [correct_page(p, llm_provider) for p in ocr_pages]
+        try:
+            return [correct_page(p, llm_provider) for p in ocr_pages]
+        finally:
+            release_ollama_model(llm_provider)
 
     def _validate_pages(self, pages: list[str]) -> list[dict[str, object]]:
         from pdf2md.scan.validation import page_quality_score, should_rerun_page

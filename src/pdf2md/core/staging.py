@@ -163,6 +163,9 @@ class StagedOutput:
                     raise IsADirectoryError(
                         f"Pod nazwą pliku wyniku istnieje katalog: {destination}"
                     )
+                if destination.is_file():
+                    # Nadaj prawa w stagingu, zanim nowa treść będzie widoczna pod celem.
+                    source.chmod(stat.S_IMODE(destination.stat().st_mode) & 0o777)
                 if destination.exists() or destination.is_symlink():
                     backup = backup_dir / str(index)
                     backup_dir.mkdir(exist_ok=True)

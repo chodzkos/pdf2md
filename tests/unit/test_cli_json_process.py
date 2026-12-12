@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -124,6 +125,25 @@ def _run_cli(
         timeout=120,
         check=False,
     )
+
+
+def test_version_is_global_not_a_list_profiles_option(tmp_path: Path) -> None:
+    from pdf2md import __version__
+
+    exe = shutil.which("pdf2md", path=str(Path(sys.executable).parent))
+    assert exe is not None
+    invalid = subprocess.run(
+        [exe, "list-profiles", "--json", "--version"], cwd=tmp_path, capture_output=True, timeout=30
+    )
+    assert invalid.returncode == 2
+    doc = _document(invalid.stdout)
+    assert doc["command"] == "list-profiles"
+    assert doc["exit_code"] == 2
+    assert doc["error"]["code"] == "usage_error"
+
+    valid = subprocess.run([exe, "--version"], cwd=tmp_path, capture_output=True, timeout=30)
+    assert valid.returncode == 0
+    assert valid.stdout.decode().strip() == f"pdf2md, version {__version__}"
 
 
 def _pdf(tmp_path: Path, name: str = "tekst.pdf") -> Path:

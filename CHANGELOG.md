@@ -61,6 +61,7 @@
 
 ### Naprawione
 
+- Zastąpienie obrazu Doclinga zachowuje jego uprawnienia dostępu. `--version` po nazwie podkomendy jest błędem użycia zwracanym w JSON przy `--json`; globalne `pdf2md --version` nadal wypisuje wersję.
 - **Poprawki po ponownym audycie E02.**
   - **Rozpoznanie `--json` według metadanych opcji Click.** Wartość opcji nie jest flagą: `convert … --llm-model --help --json` (także `--version`, `--`) działa w trybie maszynowym, a `--llm-model --json` go nie włącza. Bez zmian: prawdziwe `--help`, błędy parsera jako JSON, granica `--`, długie opcje z `=` i krótkie aliasy (`-o x`, `-ox`, `-vo x`). Callbacki opcji nie są uruchamiane.
   - **Docling: dokument i obrazy jako jeden zestaw.** Jedno miejsce zatwierdzania (`pdf2md.core.staging.commit_output`) dla każdej ścieżki zapisu: adapter wołany samodzielnie, `Converter` (GUI, `compare`) i CLI (końcowy eksport Markdown/EPUB — `Converter.convert(defer_commit=True)` oddaje otwarty `staged_output`). Błąd końcowej podmiany `.md` albo publikacji obrazu wycofuje zestaw: podmienione obrazy wracają, nowe pliki i katalogi znikają, cudze pliki zostają. Katalog pod nazwą publikowanego pliku jest błędem (nie jest przenoszony); gdy samo wycofanie zawiedzie, katalog `.pdf2md_stage_*` z jedyną kopią poprzedniego pliku nie jest usuwany. Wycofanie działa w obrębie procesu — nie chroni przed nagłym przerwaniem (zanik zasilania). Zastępuje wcześniejszy opis „pliki przenoszone pojedynczo, bez transakcji”.

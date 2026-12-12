@@ -110,6 +110,28 @@ def test_existing_file_mode_is_preserved(tmp_path: Path, umask: str, existing: i
     assert oct(report["mode"]) == oct(existing)
 
 
+def test_publish_preserves_private_image_mode(tmp_path: Path) -> None:
+    import stat
+
+    image = tmp_path / "image_0.png"
+    image.write_bytes(b"old")
+    image.chmod(0o600)
+    script = """
+from pathlib import Path
+from pdf2md.core.staging import StagedOutput
+stage = StagedOutput(Path.cwd())
+source = stage.path_for("image_0.png")
+source.write_bytes(b"new")
+assert source.stat().st_mode & 0o777 == 0o644
+stage.commit()
+"""
+    subprocess.run(
+        [sys.executable, "-c", script], cwd=tmp_path, umask=0o022, check=True, timeout=30
+    )
+    assert image.read_bytes() == b"new"
+    assert stat.S_IMODE(image.stat().st_mode) == 0o600
+
+
 def test_replacing_private_result_never_exposes_wider_temp_file(tmp_path: Path) -> None:
     """Podmiana prywatnego wyniku (0600) przy umask 022: plik tymczasowy nie jest ani przez
     chwilę szerzej dostępny — ma tryb celu i leży w katalogu 0700."""

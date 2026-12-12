@@ -46,7 +46,6 @@ JSON_COMMANDS = frozenset(
 )
 
 _JSON_FLAG = "--json"
-_HELP_FLAGS = frozenset({"--help", "--version"})
 _RAW_ARGS_KEY = "pdf2md.raw_args"
 _CAPTURE_KEY = "pdf2md.json_capture"
 _COMMAND_KEY = "pdf2md.json_command"
@@ -142,25 +141,26 @@ def _split_flags(
 
 def _parse(
     group: click.Group | None, args: Sequence[str]
-) -> tuple[str | None, list[str], list[str]]:
-    """Zwraca (nazwa rozpoznanej komendy albo ``None``, wszystkie opcje w roli flag)."""
+) -> tuple[str | None, list[str], list[str], list[str]]:
+    """Zwraca nazwę komendy, flagi grupy, flagi podkomendy i sekrety."""
     secrets: list[str] = []
     group_flags, rest = _split_flags(args, _value_options(group), secrets, interspersed=False)
     if not rest:
-        return None, group_flags, secrets
+        return None, group_flags, [], secrets
     command = None if group is None else group.commands.get(rest[0])
     flags, _ = _split_flags(rest[1:], _value_options(command), secrets)
-    return (rest[0] if command is not None else None), group_flags + flags, secrets
+    return (rest[0] if command is not None else None), group_flags, flags, secrets
 
 
 def json_requested(args: Sequence[str], group: click.Group | None = None) -> bool:
-    """Czy wywołanie żąda trybu maszynowego: flaga ``--json`` bez flagi ``--help``/``--version``.
+    """Czy wywołanie żąda trybu maszynowego: flaga ``--json`` bez pomocy lub globalnego ``--version``.
 
     Liczą się tylko argumenty w roli flag (zob. ``_split_flags``); z ``group`` wartości
     opcji komendy są rozpoznawane po metadanych Click.
     """
-    _, flags, _ = _parse(group, args)
-    return _JSON_FLAG in flags and not _HELP_FLAGS.intersection(flags)
+    _, group_flags, command_flags, _ = _parse(group, args)
+    flags = group_flags + command_flags
+    return _JSON_FLAG in flags and "--help" not in flags and "--version" not in group_flags
 
 
 def register_secrets(ctx: click.Context, values: Sequence[str]) -> None:
@@ -504,7 +504,7 @@ class JsonAwareGroup(click.Group):
                 exit_code=exc.exit_code,
                 error=_exception_error(exc),
             )
-            sys.stdout.write(render(payload, _parse(self, raw)[2]))
+            sys.stdout.write(render(payload, _parse(self, raw)[3]))
             sys.stdout.flush()
             raise click.exceptions.Exit(exc.exit_code) from exc
         ctx.meta[_RAW_ARGS_KEY] = raw
@@ -519,7 +519,7 @@ class JsonAwareGroup(click.Group):
         capture = StdoutCapture()
         ctx.meta[_CAPTURE_KEY] = capture
         ctx.meta[_COMMAND_KEY] = command
-        register_secrets(ctx, _parse(self, raw)[2])
+        register_secrets(ctx, _parse(self, raw)[3])
         secrets: list[str] = ctx.meta.setdefault(_SECRETS_KEY, [])
 
         def fail(exit_code: int, error: dict[str, str]) -> click.exceptions.Exit:

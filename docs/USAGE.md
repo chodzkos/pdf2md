@@ -108,11 +108,14 @@ z `--extract-images` nie sa wyciagane, historia dostaje wpis bledu, a komenda ko
 `--allow-empty` przywraca zapis pustego pliku i kod `0` (w JSON plik ma wtedy ostrzezenie
 `empty_output: ...` w `warnings`). Pusty wynik silnika nie jest wysylany do LLM
 (post-processing jest pomijany). Plik Markdown jest podmieniany atomowo (plik tymczasowy obok
-celu + `os.replace`). Silnik Docling przygotowuje obrazy (`<nazwa>_artifacts/`) w ukrytym
-katalogu tymczasowym `.pdf2md_stage_*` obok celu i przenosi je do katalogu wyniku dopiero po
-akceptacji ostatecznego wyniku (takze po LLM); przy pustym wyniku albo bledzie poprzedni plik
-zostaje nietkniety, a katalog tymczasowy znika. Przenoszenie obrazow niczego nie usuwa, ale
-odbywa sie plik po pliku — nie jest jedna transakcja. To samo dotyczy `compare`, `scan`, biblioteki (`Converter`
+celu + `os.replace`); nowy plik dostaje zwykle uprawnienia (0666 ograniczone umask, np. 0644
+przy umask 022), istniejacy zachowuje swoje. Silnik Docling przygotowuje obrazy
+(`<nazwa>_artifacts/`) w ukrytym katalogu tymczasowym `.pdf2md_stage_*` obok celu; do katalogu
+wyniku trafiaja razem z ostatecznym dokumentem (takze po LLM i przy eksporcie przez CLI).
+Przy pustym wyniku albo bledzie — rowniez bledzie koncowego zapisu dokumentu lub publikacji
+ktoregos obrazu — zostaje poprzedni zestaw: podmienione obrazy wracaja, nowe pliki znikaja,
+cudze pliki nie sa usuwane. Wycofanie dziala w obrebie procesu; nie chroni przed naglym
+przerwaniem (np. zanik zasilania). To samo dotyczy `compare`, `scan`, biblioteki (`Converter`
 dopisuje ostrzezenie `empty_output: ...` do `result.warnings` i nie zapisuje pliku) oraz GUI
 (plik trafia do bledow z komunikatem „Pusty wynik konwersji (empty_output)…”).
 
@@ -309,7 +312,9 @@ Opcje `--json` maja komendy: `convert`, `scan`, `compare`, `list-engines`, `list
   Na czas komendy deskryptor 1 jest przekierowany na stderr i po niej przywracany (na Windows
   razem z uchwytem `STD_OUTPUT_HANDLE`); gdy stdout jest podmieniony przez program osadzajacy
   (np. `CliRunner`), przekierowanie dotyczy tylko `sys.stdout` Pythona;
-- `--json` razem z `--help` wypisuje zwykla pomoc;
+- `--json` razem z `--help` wypisuje zwykla pomoc; liczy sie tylko `--json`/`--help` w roli
+  opcji — wartosc innej opcji (np. `--llm-model --help`, `-o --json`) i argumenty po `--`
+  nie wlaczaja ani nie wylaczaja trybu maszynowego;
 - komendy spoza listy (`forms`, `history`, `config`) nie maja opcji `--json` i dzialaja jak dotad:
   jej uzycie to zwykly blad Clicka na stderr (kod 2), bez dokumentu JSON. `forms --format json`
   pozostaje bez zmian;

@@ -20,12 +20,15 @@ from pdf2md.exporters.markdown_exporter import MarkdownExporter
 from pdf2md.llm.base import LLMProvider, LLMResult
 from tests.unit.test_docling_engine import _FakeDocumentConverter, _install_fake_docling
 
+TEXT_PDF = Path(__file__).resolve().parents[1] / "fixtures" / "test_text_1page.pdf"
 PREVIOUS_MD = b"# Poprzedni dobry wynik\n\n![](doc_artifacts/stary.png)\n"
 FOREIGN_ARTIFACT = b"CUDZY-OBRAZ"
 
 
-def _document(markdown: str, *, fail_after_write: bool = False) -> SimpleNamespace:
-    """Atrapa dokumentu Docling: pisze Markdown + obraz pod wskazaną ścieżkę."""
+def _document(
+    markdown: str, *, fail_after_write: bool = False, extra_images: tuple[str, ...] = ()
+) -> SimpleNamespace:
+    """Atrapa dokumentu Docling: pisze Markdown + obraz(y) pod wskazaną ścieżkę."""
 
     def save_as_markdown(
         filename: str | Path,
@@ -38,6 +41,9 @@ def _document(markdown: str, *, fail_after_write: bool = False) -> SimpleNamespa
         artifact_dir.mkdir(parents=True, exist_ok=True)
         image = artifact_dir / "image_0.png"
         image.write_bytes(b"NOWY-OBRAZ")
+        for name in extra_images:
+            (artifact_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (artifact_dir / name).write_bytes(b"NOWY-OBRAZ-" + name.encode())
         body = f"{markdown}\n![]({image.resolve().as_posix()})\n" if markdown else ""
         Path(filename).write_text(body, encoding="utf-8")
         if fail_after_write:
@@ -205,7 +211,7 @@ def test_docling_markdown_references_final_artifact_names(
 
     assert result.markdown == "# Nowy\n![](doc_artifacts/image_0.png)\n"
     assert (out.parent / "doc_artifacts" / "image_0.png").read_bytes() == b"NOWY-OBRAZ"
-    assert out.read_bytes() == PREVIOUS_MD  # na ścieżce CLI plik zapisuje CLI, nie silnik
+    assert out.read_bytes() == PREVIOUS_MD  # bez output_path Converter nie zapisuje dokumentu
     assert sorted(p.name for p in out.parent.iterdir()) == ["doc.md", "doc_artifacts"]
 
 
@@ -368,3 +374,246 @@ def test_markdown_exporter_replaces_file_atomically(
 
     assert out.read_bytes() == PREVIOUS_MD
     assert [p.name for p in tmp_path.iterdir()] == ["wynik.md"]
+
+
+# --- Spójność zestawu: Markdown + obrazy zatwierdzane razem albo wcale ---------------------
+
+OLD_SET_MD = b"# Poprzedni wynik\n\n![](doc_artifacts/image_0.png)\n"
+OLD_IMAGE = b"STARY-OBRAZ-POPRZEDNIEGO-WYNIKU"
+
+
+def _setup_previous_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, document: SimpleNamespace
+) -> tuple[Path, Path, dict[str, bytes]]:
+    """Poprzedni wynik: Markdown wskazuje `image_0.png` — nazwę, której użyje też nowy obraz."""
+    _pdf, out, _before = _setup(monkeypatch, tmp_path, document)
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(TEXT_PDF.read_bytes())  # CLI otwiera plik naprawdę
+    out.write_bytes(OLD_SET_MD)
+    (out.parent / "doc_artifacts" / "image_0.png").write_bytes(OLD_IMAGE)
+    return pdf, out, _snapshot(out.parent)
+
+
+def _fail_replace(monkeypatch: pytest.MonkeyPatch, target: Path, *, once: bool = False) -> None:
+    """`os.replace` zawodzi wyłącznie dla celu ``target`` (opcjonalnie tylko pierwszy raz)."""
+    real_replace = os.replace
+    failures: list[object] = []
+
+    def failing_replace(src: object, dst: object) -> None:
+        if Path(str(dst)) == target and not (once and failures):
+            failures.append(dst)
+            raise OSError("dysk pełny")
+        real_replace(src, dst)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+
+
+def _isolate_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # Obiekty zamiast ścieżek tekstowych: atrapa Doclinga podmienia importlib.import_module.
+    from pdf2md.cli import main as cli_main
+    from pdf2md.core import config
+    from pdf2md.core.registry import engine_registry
+
+    config_dir = tmp_path / "config"
+    monkeypatch.setattr(config, "_CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config, "_CONFIG_FILE", config_dir / "config.toml")
+    monkeypatch.setattr(config, "_settings_cache", None)
+    monkeypatch.setenv("PDF2MD_HISTORY_DB", str(tmp_path / "history.db"))
+    monkeypatch.setattr(cli_main, "setup_logging", lambda verbose=False: None)
+    monkeypatch.setattr(engine_registry, "_engines", [DoclingEngine()])
+    # CLI importuje własne moduły leniwie — atrapa ma podmieniać tylko pakiety Doclinga.
+    import importlib
+    import sys
+
+    fake_import = importlib.import_module
+
+    def import_module(name: str) -> object:
+        if name.startswith("docling"):
+            return fake_import(name)
+        __import__(name)
+        return sys.modules[name]
+
+    monkeypatch.setattr(importlib, "import_module", import_module)
+
+
+def _convert_via(path_kind: str, pdf: Path, out: Path) -> BaseException | None:
+    """Uruchamia konwersję jedną z realnych ścieżek zapisu; zwraca błąd (albo ``None``)."""
+    if path_kind == "cli":
+        from click.testing import CliRunner
+
+        from pdf2md.cli.main import cli
+
+        result = CliRunner().invoke(
+            cli, ["convert", str(pdf), "--engine", "docling", "-o", str(out), "--json"]
+        )
+        if result.exit_code == 0:
+            return None
+        return OSError(result.stdout)
+    try:
+        if path_kind == "engine":
+            DoclingEngine().convert(str(pdf), output_path=str(out))
+        elif path_kind == "converter":
+            Converter().convert(
+                str(pdf), DoclingEngine(), output_path=str(out), record_history=False
+            )
+        else:  # compare/CLI-podobne: ścieżka i w output_path, i w engine_options
+            Converter().convert(
+                str(pdf),
+                DoclingEngine(),
+                output_path=str(out),
+                engine_options={"output_path": str(out)},
+                record_history=False,
+            )
+    except OSError as exc:
+        return exc
+    return None
+
+
+SET_PATHS = ["engine", "converter", "converter_engine_options", "cli"]
+
+
+@pytest.mark.parametrize("path_kind", SET_PATHS)
+def test_failed_markdown_replace_keeps_previous_document_and_image(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path_kind: str
+) -> None:
+    """Błąd końcowej podmiany `.md`: zostaje POPRZEDNI zestaw — stary Markdown i stary obraz
+    o tej samej nazwie, bajt w bajt (bez tego stary dokument wskazywałby nowy obraz)."""
+    pdf, out, before = _setup_previous_set(
+        monkeypatch, tmp_path, _document("# Nowy", extra_images=("nowy/image_1.png",))
+    )
+    _isolate_cli(monkeypatch, tmp_path)
+    _fail_replace(monkeypatch, out)
+
+    error = _convert_via(path_kind, pdf, out)
+
+    assert error is not None
+    assert "dysk pełny" in str(error) or "dysk pe\\u0142ny" in str(error)
+    assert out.read_bytes() == OLD_SET_MD
+    assert (out.parent / "doc_artifacts" / "image_0.png").read_bytes() == OLD_IMAGE
+    assert _snapshot(out.parent) == before  # nowe pliki wycofane, cudze nietknięte
+    assert not (out.parent / "doc_artifacts" / "nowy").exists()  # nowy katalog też wycofany
+    assert sorted(p.name for p in out.parent.iterdir()) == ["doc.md", "doc_artifacts"]
+
+
+@pytest.mark.parametrize("path_kind", SET_PATHS)
+def test_failure_while_publishing_image_rolls_back_whole_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path_kind: str
+) -> None:
+    """Błąd w trakcie publikacji drugiego obrazu: pierwszy (już podmieniony) wraca do
+    poprzedniej treści, Markdown nie jest ruszany, cudze pliki zostają."""
+    pdf, out, before = _setup_previous_set(
+        monkeypatch, tmp_path, _document("# Nowy", extra_images=("image_1.png",))
+    )
+    _isolate_cli(monkeypatch, tmp_path)
+    (out.parent / "doc_artifacts" / "image_1.png").write_bytes(b"STARY-OBRAZ-1")
+    before = _snapshot(out.parent)
+    _fail_replace(monkeypatch, out.parent / "doc_artifacts" / "image_1.png", once=True)
+
+    error = _convert_via(path_kind, pdf, out)
+
+    assert error is not None
+    assert "dysk pełny" in str(error) or "dysk pe\\u0142ny" in str(error)
+    assert _snapshot(out.parent) == before
+    assert before["doc_artifacts/stary.png"] == FOREIGN_ARTIFACT
+    assert sorted(p.name for p in out.parent.iterdir()) == ["doc.md", "doc_artifacts"]
+
+
+@pytest.mark.parametrize("path_kind", SET_PATHS)
+def test_accepted_set_is_published_together_on_every_write_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path_kind: str
+) -> None:
+    pdf, out, _before = _setup_previous_set(monkeypatch, tmp_path, _document("# Nowy"))
+    _isolate_cli(monkeypatch, tmp_path)
+
+    assert _convert_via(path_kind, pdf, out) is None
+
+    markdown = "# Nowy\n![](doc_artifacts/image_0.png)\n"
+    assert _snapshot(out.parent) == {
+        "doc.md": markdown.replace("\n", os.linesep).encode("utf-8"),
+        "doc_artifacts/image_0.png": b"NOWY-OBRAZ",
+        "doc_artifacts/stary.png": FOREIGN_ARTIFACT,
+    }
+    assert sorted(p.name for p in out.parent.iterdir()) == ["doc.md", "doc_artifacts"]
+
+
+def test_publish_refuses_to_move_directory_occupying_file_name(tmp_path: Path) -> None:
+    """Katalog pod nazwą publikowanego pliku nie trafia do kopii zapasowej — to błąd,
+    a katalog (z cudzą zawartością) zostaje na miejscu."""
+    from pdf2md.core.staging import StagedOutput, commit_output
+
+    out_dir = tmp_path / "out"
+    (out_dir / "art" / "image_0.png").mkdir(parents=True)
+    (out_dir / "art" / "image_0.png" / "cudzy.txt").write_bytes(b"CUDZE")
+    staged = StagedOutput(out_dir)
+    staged.path_for("art").mkdir()
+    staged.path_for("art/image_0.png").write_bytes(b"NOWY")
+
+    with pytest.raises(IsADirectoryError):
+        commit_output(staged, lambda: pytest.fail("dokument nie może zostać zapisany"))
+
+    assert _snapshot(out_dir) == {"art/image_0.png/cudzy.txt": b"CUDZE"}
+    assert sorted(p.name for p in out_dir.iterdir()) == ["art"]
+
+
+def test_failed_rollback_keeps_the_only_backup_copy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Wtórny błąd przy wycofywaniu: poprzednia wersja pliku istnieje już tylko w katalogu
+    tymczasowym, więc ten katalog NIE jest usuwany."""
+    from pdf2md.core.staging import StagedOutput, commit_output
+
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    image = out_dir / "image_0.png"
+    image.write_bytes(OLD_IMAGE)
+    staged = StagedOutput(out_dir)
+    staged.path_for("image_0.png").write_bytes(b"NOWY")
+    real_replace = os.replace
+
+    def replace(src: object, dst: object) -> None:
+        if Path(str(dst)) == image and ".pdf2md_backup" in str(src):
+            raise OSError("przywracanie zawiodło")
+        real_replace(src, dst)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "replace", replace)
+
+    def failing_write() -> Path:
+        raise OSError("dysk pełny")
+
+    with pytest.raises(OSError, match="dysk pełny"):
+        commit_output(staged, failing_write)
+
+    assert not staged.is_open
+    backups = [p for p in staged.stage_dir.rglob("*") if p.is_file()]
+    assert [p.read_bytes() for p in backups] == [OLD_IMAGE]  # jedyna kopia ocalała
+
+
+def test_converter_defer_commit_hands_open_set_to_caller(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """`Converter.convert(defer_commit=True)` (tak woła CLI): niczego nie publikuje; zestaw
+    zatwierdza wołający w jednym miejscu — `commit_output` — razem z końcowym zapisem."""
+    from pdf2md.core.staging import commit_output
+
+    pdf, out, before = _setup_previous_set(monkeypatch, tmp_path, _document("# Nowy"))
+
+    result = Converter().convert(
+        str(pdf),
+        DoclingEngine(),
+        engine_options={"output_path": str(out)},
+        record_history=False,
+        defer_commit=True,
+    )
+
+    staged = result.staged_output
+    assert staged is not None and staged.is_open
+    assert out.read_bytes() == OLD_SET_MD
+    assert (out.parent / "doc_artifacts" / "image_0.png").read_bytes() == OLD_IMAGE
+
+    written = commit_output(staged, lambda: MarkdownExporter().export(result.markdown, out))
+
+    assert written == out
+    assert not staged.is_open
+    assert (out.parent / "doc_artifacts" / "image_0.png").read_bytes() == b"NOWY-OBRAZ"
+    assert sorted(p.name for p in out.parent.iterdir()) == ["doc.md", "doc_artifacts"]
+    assert before["doc_artifacts/stary.png"] == FOREIGN_ARTIFACT

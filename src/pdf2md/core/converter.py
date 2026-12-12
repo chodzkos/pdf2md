@@ -14,7 +14,7 @@ from pdf2md.core.encryption import PdfPasswordError, decrypt_pdf, is_pdf_encrypt
 from pdf2md.core.image_input import image_to_preprocessed_pdf
 from pdf2md.core.input_types import is_image_input, is_supported_input
 from pdf2md.core.redaction import redact_exception, redact_text, secret_scope
-from pdf2md.core.staging import StagedOutput, atomic_write_text
+from pdf2md.core.staging import StagedOutput, atomic_write_text, commit_output
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 from pdf2md.llm.base import LLMProvider
 
@@ -74,6 +74,7 @@ class Converter:
         record_history: bool = True,
         password: str | None = None,
         allow_empty: bool = False,
+        defer_commit: bool = False,
     ) -> ConversionResult:
         """Konwertuje jeden plik PDF do Markdown.
 
@@ -90,6 +91,11 @@ class Converter:
             allow_empty: Czy pusty Markdown jest wynikiem dopuszczalnym. Domyślnie nie:
                 pusty wynik nie jest zapisywany do ``output_path``, a historia dostaje
                 wpis błędu ``empty_output``.
+            defer_commit: Wołający sam zapisze ostateczny dokument (CLI: eksport po
+                konwersji). Zaakceptowany wynik silnika piszącego własne pliki (Docling)
+                NIE jest wtedy publikowany: wraca otwarty w ``result.staged_output``
+                i wołający MUSI go zakończyć — ``commit_output(staged, zapis)`` albo
+                ``staged.discard()``. Bez znaczenia, gdy podano ``output_path``.
 
         Returns:
             Wynik konwersji z Markdown i metadanymi. Pusty Markdown (``result.is_empty``)
@@ -115,6 +121,7 @@ class Converter:
                 record_history=record_history,
                 password=password,
                 allow_empty=allow_empty,
+                defer_commit=defer_commit,
             )
 
     def _convert(
@@ -130,6 +137,7 @@ class Converter:
         record_history: bool,
         password: str | None,
         allow_empty: bool,
+        defer_commit: bool,
     ) -> ConversionResult:
         """Właściwa konwersja — wołana w zakresie sekretów otwartym przez ``convert``."""
         start = time.monotonic()
@@ -209,19 +217,23 @@ class Converter:
                     )
                 logger.warning(f"Pusty wynik konwersji: {path.name} (silnik: {engine.name})")
 
-            if staged is not None:
-                # Ostateczny wynik (po LLM) zaakceptowany → obrazy silnika trafiają do
-                # katalogu wyniku; odrzucony → katalog tymczasowy znika bez śladu.
-                if rejected_empty:
-                    staged.discard()
-                else:
-                    staged.commit()
-                result.staged_output = None
-
-            if output_path is not None and not rejected_empty:
-                # Jedyny zapis pliku docelowego (silnik go nie dotyka), atomowy.
-                out = atomic_write_text(output_path, result.markdown)
+            hand_over = False
+            if rejected_empty:
+                if staged is not None:
+                    staged.discard()  # odrzucony → katalog tymczasowy znika bez śladu
+            elif output_path is not None:
+                # Jedyny zapis pliku docelowego (silnik go nie dotyka), atomowy — razem
+                # z obrazami silnika jako jeden zestaw (błąd zapisu wycofuje obrazy).
+                final_markdown = result.markdown
+                out = commit_output(staged, lambda: atomic_write_text(output_path, final_markdown))
                 logger.info(f"Zapisano: {out}")
+            elif staged is not None:
+                if defer_commit:
+                    hand_over = True  # dokument zapisze wołający — on zatwierdza zestaw
+                else:
+                    staged.commit()  # brak dokumentu do zapisania: same obrazy
+            if not hand_over:
+                result.staged_output = None
 
             duration = time.monotonic() - start
             if record_history:
@@ -236,6 +248,8 @@ class Converter:
                     error_msg=empty_output_message(engine.name) if rejected_empty else None,
                 )
             logger.info(f"Gotowe: {path.name} — {result.pages} str., {result.conversion_time:.1f}s")
+            if hand_over:
+                staged = None  # od teraz za zestaw odpowiada wołający
             return result
         except Exception as exc:
             # Najpierw oczyść wyjątek (w miejscu, razem z przyczynami) — dopiero potem

@@ -1461,3 +1461,79 @@ def test_help_tab_documents_json_codes_and_allow_empty() -> None:
     assert "--allow-empty" in cli_help
     for code in ENVELOPE_ERROR_CODES | FILE_ERROR_CODES:
         assert f"`{code}`" in cli_help
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        # Wartość opcji nie jest flagą (metadane opcji Click: --llm-model/-o biorą wartość).
+        (["convert", "f.pdf", "--llm-model", "--help", "--json"], True),
+        (["convert", "f.pdf", "--llm-model", "--version", "--json"], True),
+        (["convert", "f.pdf", "--llm-model", "--", "--json"], True),
+        (["convert", "f.pdf", "--llm-model", "--json"], False),  # --json jest tu wartością
+        (["convert", "f.pdf", "--llm-model", "--json", "--json"], True),
+        (["compare", "f.pdf", "--llm-model", "--help", "--json"], True),
+        # Długa opcja z `=`.
+        (["convert", "f.pdf", "--llm-model=--help", "--json"], True),
+        (["convert", "f.pdf", "--llm-model=x", "--help", "--json"], False),
+        # Krótkie aliasy: osobna wartość, wartość doklejona, zbitka flag.
+        (["convert", "f.pdf", "-o", "--json"], False),
+        (["convert", "f.pdf", "-o", "--help", "--json"], True),
+        (["convert", "f.pdf", "-o--help", "--json"], True),
+        (["convert", "f.pdf", "-vo", "--help", "--json"], True),
+        (["convert", "f.pdf", "-v", "--help", "--json"], False),
+        # Prawdziwe --help/--version wygrywają.
+        (["convert", "f.pdf", "--json", "--help"], False),
+        (["convert", "--help", "--json"], False),
+        (["--version", "convert", "--json"], False),
+        (["--help"], False),
+        # Granica `--`: dalej są tylko argumenty pozycyjne.
+        (["convert", "f.pdf", "--", "--json"], False),
+        (["convert", "--json", "--", "--help"], True),
+        # Błędy parsera nadal w trybie maszynowym.
+        (["convert", "f.pdf", "--bogus", "--json"], True),
+        (["convert", "--json"], True),
+        (["nosuch", "--json"], True),
+        (["--json"], True),
+        # Komendy spoza zakresu.
+        (["forms", "x.pdf", "--json"], False),
+        (["config", "show", "--json"], False),
+    ],
+)
+def test_json_mode_detection_follows_click_option_metadata(args: list[str], expected: bool) -> None:
+    from pdf2md.cli.json_output import JsonAwareGroup
+
+    assert isinstance(cli, JsonAwareGroup)
+    assert cli._json_mode(args) is expected
+
+
+@pytest.mark.parametrize("value", ["--help", "--version", "--"])
+def test_flag_like_option_value_keeps_json_mode_end_to_end(env: Path, value: str) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "-e", "textlayer", "--llm-model", value, "--json")
+
+    assert result.exit_code == 0, result.stderr
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    assert payload["data"]["files"][0]["status"] == "ok"
+
+
+def test_json_as_option_value_is_not_a_flag(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "-e", "textlayer", "--llm-model", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert "schema_version" not in result.stdout
+
+
+def test_detection_does_not_run_option_callbacks(env: Path) -> None:
+    """Rozpoznanie trybu czyta tylko metadane opcji — nie parsuje Clickiem i nie woła
+    callbacków (eager `--version` jako wartość nie wypisuje wersji)."""
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "-e", "textlayer", "--llm-model", "--version", "--json")
+
+    assert "pdf2md, version" not in result.stdout + result.stderr
+    assert _payload(result)["ok"] is True

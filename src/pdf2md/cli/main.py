@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -57,6 +58,7 @@ from pdf2md.core.image_extraction import (
 )
 from pdf2md.core.input_types import is_image_input, is_supported_input
 from pdf2md.core.registry import engine_registry, llm_registry
+from pdf2md.core.staging import StagedOutput, commit_output
 from pdf2md.detection.dependencies import check_all
 from pdf2md.detection.hardware import HardwareInfo, detect_hardware, is_compute_cap_too_old
 from pdf2md.detection.pdf_type import detect_pdf_type
@@ -1028,10 +1030,13 @@ def convert(
                 engine_kwargs["lang"] = lang
             output_path = output_paths[path]
             file_start = time.monotonic()
+            staged: StagedOutput | None = None
             try:
                 engine_options: dict[str, object] = {}
                 if selected_engine.name.lower() in {"docling", "marker"}:
                     engine_options["output_path"] = str(output_path)
+                # defer_commit: dokument zapisuje dopiero _export_result — obrazy silnika
+                # (Docling) czekają w katalogu tymczasowym i wchodzą razem z dokumentem.
                 result = converter.convert(
                     str(path),
                     selected_engine,
@@ -1042,7 +1047,9 @@ def convert(
                     record_history=False,
                     password=password,
                     allow_empty=allow_empty,
+                    defer_commit=True,
                 )
+                staged, result.staged_output = result.staged_output, None
                 warnings = list(result.warnings)
                 if not result.markdown.strip():
                     # Sprawdzane PRZED ekstrakcją obrazów — same referencje ![]() nie mogą
@@ -1090,7 +1097,12 @@ def convert(
                     )
                     if verbose:
                         out.print(f"[cyan]Obrazy:[/] wyciągnięto {len(images)}")
-                exported_path = _export_result(result.markdown, output_path, selected_epub_backend)
+                # Jeden zestaw: obrazy silnika są publikowane tuż przed eksportem (EPUB czyta
+                # je z katalogu wyniku), a błąd eksportu wycofuje publikację.
+                exported_path = commit_output(
+                    staged,
+                    partial(_export_result, result.markdown, output_path, selected_epub_backend),
+                )
                 _record_history_safely(
                     input_path=path,
                     engine=selected_engine.name,
@@ -1145,6 +1157,8 @@ def convert(
                 failures.append(f"{path}: {error_message}")
                 _report_file_error(json_mode, str(path), error_message)
             finally:
+                if staged is not None:
+                    staged.discard()  # po zatwierdzeniu nic nie robi; inaczej sprząta
                 progress.remove_task(task_id)
 
     elapsed = time.monotonic() - total_start

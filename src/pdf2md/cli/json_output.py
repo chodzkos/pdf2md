@@ -79,32 +79,88 @@ def error_dict(code: str, message: str) -> dict[str, str]:
     return {"code": code, "message": message}
 
 
-def _head(args: Sequence[str]) -> list[str]:
-    """Argumenty przed separatorem ``--`` (po nim są już tylko wartości pozycyjne)."""
-    head: list[str] = []
-    for arg in args:
+def _value_options(command: click.Command | None) -> dict[str, int]:
+    """Opcje komendy przyjmujące wartość → liczba wartości (``nargs``).
+
+    Czytane wyłącznie z metadanych opcji Click — bez parsowania i bez callbacków.
+    """
+    if command is None:
+        return {}
+    return {
+        name: param.nargs
+        for param in command.params
+        if isinstance(param, click.Option) and not param.is_flag and not param.count
+        for name in (*param.opts, *param.secondary_opts)
+    }
+
+
+def _split_flags(
+    args: Sequence[str],
+    value_options: dict[str, int],
+    secrets: list[str],
+    *,
+    interspersed: bool = True,
+) -> tuple[list[str], list[str]]:
+    """Dzieli argumenty tak jak parser Click: (opcje w roli flag, argumenty pozycyjne).
+
+    Wartość opcji nigdy nie jest flagą — także gdy wygląda jak ``--help``, ``--json`` albo
+    ``--`` (Click zjada następny argument bezwarunkowo). Obsługiwane granice: separator
+    ``--``, długa opcja z ``=``, krótki alias z wartością osobno (``-o x``) i doklejoną
+    (``-ox``), zbitka krótkich flag (``-vo x``). Nieznana opcja liczy się jako flaga —
+    parser Click zgłosi ją potem jako błąd użycia.
+    """
+    flags: list[str] = []
+    rest = iter(args)
+    for arg in rest:
         if arg == "--":
-            break
-        head.append(arg)
-    return head
+            return flags, list(rest)
+        if not arg.startswith("-") or len(arg) == 1:
+            if not interspersed:
+                return flags, [arg, *rest]
+            continue
+        if arg.startswith("--"):
+            name, has_value, attached_value = arg.partition("=")
+            flags.append(name)
+            arity = value_options.get(name, 0)
+            if arity and has_value and name == _PASSWORD_FLAG:
+                secrets.append(attached_value)
+            for _ in range(arity - bool(has_value)):
+                value = next(rest, None)
+                if value is not None and name == _PASSWORD_FLAG:
+                    secrets.append(value)
+            continue
+        for index, char in enumerate(arg[1:], start=2):
+            name = f"-{char}"
+            flags.append(name)
+            if name in value_options:
+                attached = 1 if index < len(arg) else 0  # reszta zbitki to wartość
+                for _ in range(value_options[name] - attached):
+                    next(rest, None)
+                break
+    return flags, []
 
 
-def json_requested(args: Sequence[str]) -> bool:
-    """Czy wywołanie żąda trybu maszynowego (``--json`` przed ``--``, bez ``--help``)."""
-    head = _head(args)
-    return _JSON_FLAG in head and not _HELP_FLAGS.intersection(head)
-
-
-def secrets_from_args(args: Sequence[str]) -> list[str]:
-    """Wartości ``--password`` z surowych argumentów (do maskowania w komunikatach JSON)."""
+def _parse(
+    group: click.Group | None, args: Sequence[str]
+) -> tuple[str | None, list[str], list[str]]:
+    """Zwraca (nazwa rozpoznanej komendy albo ``None``, wszystkie opcje w roli flag)."""
     secrets: list[str] = []
-    head = _head(args)
-    for index, arg in enumerate(head):
-        if arg == _PASSWORD_FLAG and index + 1 < len(head):
-            secrets.append(head[index + 1])
-        elif arg.startswith(f"{_PASSWORD_FLAG}="):
-            secrets.append(arg.split("=", 1)[1])
-    return secrets
+    group_flags, rest = _split_flags(args, _value_options(group), secrets, interspersed=False)
+    if not rest:
+        return None, group_flags, secrets
+    command = None if group is None else group.commands.get(rest[0])
+    flags, _ = _split_flags(rest[1:], _value_options(command), secrets)
+    return (rest[0] if command is not None else None), group_flags + flags, secrets
+
+
+def json_requested(args: Sequence[str], group: click.Group | None = None) -> bool:
+    """Czy wywołanie żąda trybu maszynowego: flaga ``--json`` bez flagi ``--help``/``--version``.
+
+    Liczą się tylko argumenty w roli flag (zob. ``_split_flags``); z ``group`` wartości
+    opcji komendy są rozpoznawane po metadanych Click.
+    """
+    _, flags, _ = _parse(group, args)
+    return _JSON_FLAG in flags and not _HELP_FLAGS.intersection(flags)
 
 
 def register_secrets(ctx: click.Context, values: Sequence[str]) -> None:
@@ -420,13 +476,10 @@ class JsonAwareGroup(click.Group):
     """
 
     def _command_name(self, args: Sequence[str]) -> str | None:
-        for arg in _head(args):
-            if not arg.startswith("-"):
-                return arg if arg in self.commands else None
-        return None
+        return _parse(self, args)[0]
 
     def _json_mode(self, args: Sequence[str]) -> bool:
-        if not json_requested(args):
+        if not json_requested(args, self):
             return False
         command = self._command_name(args)
         return command is None or command in JSON_COMMANDS
@@ -451,7 +504,7 @@ class JsonAwareGroup(click.Group):
                 exit_code=exc.exit_code,
                 error=_exception_error(exc),
             )
-            sys.stdout.write(render(payload, secrets_from_args(raw)))
+            sys.stdout.write(render(payload, _parse(self, raw)[2]))
             sys.stdout.flush()
             raise click.exceptions.Exit(exc.exit_code) from exc
         ctx.meta[_RAW_ARGS_KEY] = raw
@@ -466,7 +519,7 @@ class JsonAwareGroup(click.Group):
         capture = StdoutCapture()
         ctx.meta[_CAPTURE_KEY] = capture
         ctx.meta[_COMMAND_KEY] = command
-        register_secrets(ctx, secrets_from_args(raw))
+        register_secrets(ctx, _parse(self, raw)[2])
         secrets: list[str] = ctx.meta.setdefault(_SECRETS_KEY, [])
 
         def fail(exit_code: int, error: dict[str, str]) -> click.exceptions.Exit:

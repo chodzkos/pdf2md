@@ -294,3 +294,24 @@ def test_c_stdio_buffered_before_command_does_not_pollute_json_stdout(tmp_path: 
     assert payload["ok"] is True
     assert b"PRZED-C" not in proc.stdout
     assert b"PRZED-C-PRINTF;PRZED-C-FPUTS;" in proc.stderr
+
+
+@pytest.mark.parametrize("value", ["--help", "--version", "--"])
+def test_option_value_resembling_flag_does_not_disable_json_mode(
+    tmp_path: Path, value: str
+) -> None:
+    """`--llm-model WARTOŚĆ`: wartość opcji nie jest flagą — także gdy wygląda jak `--help`,
+    `--version` albo separator `--`. Tryb maszynowy zostaje, hałas silnika idzie na stderr."""
+    pdf = _pdf(tmp_path)
+
+    proc = _run_cli(
+        tmp_path, "convert", str(pdf), "--engine", "noisy", "--llm-model", value, "--json"
+    )
+
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    payload = _document(proc.stdout)  # json.loads CAŁEGO stdout
+    assert payload["command"] == "convert"
+    assert payload["ok"] is True
+    assert payload["data"]["files"][0]["status"] == "ok"
+    assert b"SZUM" not in proc.stdout
+    assert b"SZUM-FD1" in proc.stderr

@@ -10,7 +10,7 @@ from typing import Any, ClassVar
 
 from loguru import logger
 
-from pdf2md.core.staging import StagedOutput, atomic_write_text
+from pdf2md.core.staging import StagedOutput, atomic_write_text, commit_output
 from pdf2md.detection.hardware import cuda_usable
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 
@@ -63,12 +63,13 @@ class DoclingEngine(ConversionEngine):
         prywatnego katalogu tymczasowego obok celu, nigdy wprost pod ``output_path``:
 
         * domyślnie (silnik wołany bezpośrednio): niepusty wynik jest zatwierdzany od
-          razu — obrazy trafiają do katalogu wyniku, a Markdown jest atomowo zapisywany
-          pod ``output_path``; pusty wynik nie zostawia żadnego śladu;
+          razu jako zestaw (``commit_output``): obrazy trafiają do katalogu wyniku,
+          a Markdown jest atomowo zapisywany pod ``output_path``; błąd zapisu wycofuje
+          obrazy, a pusty wynik nie zostawia żadnego śladu;
         * ``defer_commit=True`` (tak zawsze woła ``Converter``): silnik niczego nie
           zapisuje w katalogu wyniku; obrazy czekają w ``ConversionResult.staged_output``
-          na ``commit()`` po akceptacji ostatecznego wyniku (inaczej ``discard()``),
-          a Markdown zapisuje wołający — raz, w ostatecznej postaci.
+          na ``commit_output()`` razem z ostatecznym Markdown (inaczej ``discard()``),
+          który zapisuje wołający — raz, w ostatecznej postaci.
 
         Przy błędzie katalog tymczasowy jest usuwany, a poprzedni wynik zostaje nietknięty.
         """
@@ -91,8 +92,11 @@ class DoclingEngine(ConversionEngine):
             pages = self._page_count(result, path)
             if staged is not None and not defer_commit:
                 if markdown.strip():
-                    staged.commit()
-                    atomic_write_text(Path(str(output_path)), markdown)
+                    final_markdown = markdown
+                    commit_output(
+                        staged,
+                        lambda: atomic_write_text(Path(str(output_path)), final_markdown),
+                    )
                 else:
                     staged.discard()
                 staged = None

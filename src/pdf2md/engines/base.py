@@ -25,7 +25,8 @@ class ConversionResult:
     metadata: dict[str, object] = field(default_factory=dict)
     conversion_time: float = 0.0
     #: Pliki silnika (np. obrazy Docling) czekające w katalogu tymczasowym na zatwierdzenie
-    #: przez ``Converter`` — dopiero gdy ostateczny wynik został zaakceptowany.
+    #: razem z ostatecznym dokumentem (``pdf2md.core.staging.commit_output``) — robi to
+    #: ``Converter`` albo, przy ``defer_commit=True``, wołający (CLI).
     staged_output: StagedOutput | None = field(default=None, repr=False, compare=False)
 
     @property

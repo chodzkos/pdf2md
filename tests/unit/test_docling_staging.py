@@ -186,7 +186,7 @@ def test_accepted_docling_result_is_committed_with_stable_image_paths(
     assert result.markdown == "# Poprawiony\n![](doc_artifacts/image_0.png)\n"
     assert out.read_text(encoding="utf-8") == result.markdown
     assert _snapshot(out.parent) == {
-        "doc.md": result.markdown.encode(),
+        "doc.md": result.markdown.replace("\n", os.linesep).encode("utf-8"),
         "doc_artifacts/image_0.png": b"NOWY-OBRAZ",
         "doc_artifacts/stary.png": FOREIGN_ARTIFACT,  # cudzy artefakt nietknięty
     }
@@ -228,7 +228,7 @@ def test_direct_engine_call_writes_non_empty_result_and_skips_empty(
     assert result.staged_output is None
     assert result.markdown == "# Nowy\n![](doc_artifacts/image_0.png)\n"
     assert _snapshot(out.parent) == {
-        "doc.md": result.markdown.encode(),
+        "doc.md": result.markdown.replace("\n", os.linesep).encode("utf-8"),
         "doc_artifacts/image_0.png": b"NOWY-OBRAZ",
         "doc_artifacts/stary.png": FOREIGN_ARTIFACT,
     }
@@ -286,12 +286,12 @@ def test_commit_never_deletes_existing_files_in_artifacts_dir(
     (artifacts / "notatki.txt").write_text("moje notatki", encoding="utf-8")
     (artifacts / "podkatalog").mkdir()
     (artifacts / "podkatalog" / "skan.png").write_bytes(b"SKAN-UZYTKOWNIKA")
-    (out.parent / "inny.md").write_text("# inny dokument\n", encoding="utf-8")
+    (out.parent / "inny.md").write_bytes(b"# inny dokument\n")
 
     Converter().convert(str(pdf), DoclingEngine(), output_path=str(out), record_history=False)
 
     assert _snapshot(out.parent) == {
-        "doc.md": b"# Nowy\n![](doc_artifacts/image_0.png)\n",
+        "doc.md": "# Nowy\n![](doc_artifacts/image_0.png)\n".replace("\n", os.linesep).encode(),
         "doc_artifacts/image_0.png": b"NOWY-OBRAZ",
         "doc_artifacts/notatki.txt": b"moje notatki",
         "doc_artifacts/podkatalog/skan.png": b"SKAN-UZYTKOWNIKA",

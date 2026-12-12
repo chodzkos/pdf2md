@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Dokumentacja `--dry-run`: dla profilu `balanced` podgląd tekstowy i JSON sprawdzają dostępność Ollamy (`GET /api/tags`) i PaddleOCR-VL (`GET /v1/models`) bez wysyłania treści dokumentu.
+
 ### Dodane
 
 - **Tryb maszynowy CLI — `--json` (E02).** Komendy `convert`, `scan`, `compare`, `list-engines`, `list-llm`, `list-profiles` i `doctor` mają opcję `--json`: na stdout trafia wyłącznie jeden dokument JSON (także przy błędzie użycia — brak argumentu, nieznana opcja/komenda — błędzie nieoczekiwanym i przerwaniu, kod `interrupted`), w czystym ASCII (`\uXXXX`, niezależnie od kodowania stdout), a dzienniki, postęp, komunikaty błędów oraz wszystko, co silnik wypisze na stdout (`print`, `os.write(1, …)`, procesy potomne) idzie na stderr — deskryptor 1 jest na czas komendy przekierowany i potem przywracany. Wartość `--password` i klucze API są maskowane w komunikatach JSON. Komendy `forms` (z własnym `--format json`), `history` i `config` są nietknięte. Wspólna koperta: `schema_version` (1), `pdf2md_version`, `command`, `ok`, `exit_code`, `error` (`code`, `message`), `data`; schemat `data` każdej komendy i pełna lista kodów błędów są opisane w [docs/USAGE.md](docs/USAGE.md#tryb-maszynowy---json) i zamrożone testami. `convert --dry-run --json` zwraca plan; `doctor --json` raportuje klucze API tylko jako `true`/`false`.

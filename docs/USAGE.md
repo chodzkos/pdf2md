@@ -208,6 +208,70 @@ Z ocena jakosci przez LLM:
 pdf2md compare dokument.pdf --llm-score --llm claude
 ```
 
+### `pdf2md bench`
+
+Mierzy jakosc rozpoznanego tekstu na polskim: dla kazdego silnika podaje blad znakowy, trafnosc
+polskich znakow, czas, liczbe stron i liczbe bledow. Wymaga dodatku `bench` (`rapidfuzz`):
+`uv sync --extra bench` albo `pip install 'pdf2md[bench]'`.
+
+```bash
+pdf2md bench KATALOG [--engine SILNIK ...] [--lang pol+eng] [--json]
+```
+
+| Opcja | Znaczenie |
+|---|---|
+| `--engine`, `-e` | Silnik do pomiaru; mozna powtarzac (kolejnosc wierszy = kolejnosc opcji). Domyslnie **tylko** `pymupdf4llm` — lokalny, bez polaczen sieciowych. Silnik serwerowy albo zdalny jest uruchamiany wylacznie wtedy, gdy wskazesz go jawnie. |
+| `--lang` | Jezyk OCR dla silnikow OCR, domyslnie `pol+eng`. |
+| `--json` | Tryb maszynowy — zob. [Tryb maszynowy](#tryb-maszynowy---json). |
+| `--verbose`, `-v` | Szczegolowy output. |
+
+Podaj pelna nazwe silnika, nie prefiks. Pole `lang` oznacza jezyk **zadany**, nie potwierdzony przez silnik. Adaptery bez obslugi jezyka OCR (m.in. Docling) moga go pominac.
+
+**Korpus** to katalog (przeszukiwany rekurencyjnie): kazdy dokument (PDF/JPG/PNG/TIFF) ma obok
+wzorzec `.txt` (UTF-8) o tej samej nazwie, np. `strona1.png` + `strona1.txt`. Dokument bez wzorca
+(`missing_reference`), z pustym wzorcem (`empty_reference`) albo z wzorcem, ktorego nie da sie
+odczytac jako UTF-8 (`unreadable_reference`), jest pomijany i wymieniony w wyniku. Obraz dla silnika
+bez OCR jest pomijany dla tego silnika (`ocr_required`). W katalogu korpusu nic nie jest zapisywane
+— wyniki silnikow trafiaja do katalogu tymczasowego. Sciezke do prywatnego korpusu podajesz w
+wywolaniu; nie trzymaj prywatnych dokumentow w repozytorium.
+
+Wbudowany maly korpus: `tests/fixtures/bench/` — jedna strona polskiej prozy z
+`tests/fixtures/test_text_1page.pdf` w trzech wariantach (strona PDF z warstwa tekstu, czysty
+render PNG 150 DPI, zepsuty JPEG 110 DPI) z wzorcem z warstwy tekstu. Wlasny korpus z PDF-a z
+warstwa tekstu zrobisz generatorem (renderowanie na CPU, wymaga `pymupdf` z dodatku `images`):
+
+```bash
+python scripts/przygotuj_bench.py ksiazka.pdf /sciezka/poza/repo/korpus --pages 10-12
+pdf2md bench /sciezka/poza/repo/korpus --engine pymupdf4llm --engine docling
+```
+
+Generator jest deterministyczny (stale ziarno `--seed`, domyslnie `1112`): wariant zepsuty to
+render w `--broken-dpi` (domyslnie 110), obrot o 1,2°, rozmycie Gaussa (promien 0,8), szum
+z generatora pseudolosowego i JPEG o jakosci 35. Strona bez warstwy tekstu jest odrzucana (brak
+wzorca), generator konczy sie wtedy kodem `2` i niczego nie zapisuje.
+
+**Miary.** Przed porownaniem oba teksty sa normalizowane: Unicode NFC; cudzyslowy „ ” “ « » → `"`,
+‚ ‘ ’ → `'`; polpauza, pauza, minus → `-`; wielokropek → `...`; ligatury (ﬁ, ﬂ…) → litery; twarde
+i waskie spacje → spacja; miekki dywiz i znaki zerowej szerokosci usuniete; przeniesienie wyrazu
+(`wyra-` + nowy wiersz + mala litera) scalone; kazdy ciag bialych znakow → jedna spacja. Z wyniku
+silnika (Markdown) zdejmowane sa ponadto znaczniki: naglowki `#`, cytaty `>`, wyroznienia `*`/`_`,
+kod `` ` ``, odnosniki (zostaje ich tekst), obrazy, linie poziome i komentarze HTML. Wielkosc
+liter i interpunkcja zostaja.
+
+- *Blad znakowy* (`cer`) = odleglosc Levenshteina / liczba znakow wzorca. Moze przekroczyc 100%
+  (np. gdy model dopisuje zmyslony tekst).
+- *Trafnosc polskich znakow* (`polish_accuracy`) = odsetek znakow `ąćęłńóśźż` (takze wielkich)
+  wzorca, ktore w wyrownaniu Levenshteina maja identyczny odpowiednik w wyniku; `null`, gdy wzorzec
+  nie ma polskich znakow.
+- Miary silnika sa liczone z sumy licznikow udanych pomiarow (srednia wazona dlugoscia wzorca, nie
+  srednia procentow). Dokumenty z bledem (w tym `empty_output`) nie wchodza do miar — sprawdzaj
+  kolumne bledow. Czas na strone liczony jest z udanych pomiarow.
+
+Kody wyjscia: `0` — kazdy dokument zmierzony albo pominiety, `1` — blad dokumentu
+(`conversion_failed`), niedostepny silnik (`engine_unavailable`) albo brak dodatku `bench`
+(`missing_dependency`), `2` — blad uzycia (brak katalogu, nieznany silnik, korpus bez par:
+`empty_corpus`).
+
 ### `pdf2md forms`
 
 Wyciaga pola formularza PDF (nazwa + wartosc + typ) do JSON, CSV albo tabeli Markdown.
@@ -338,7 +402,7 @@ Klucze API sa w nim raportowane wylacznie jako `true`/`false` (ustawiony / brak)
 
 ### Tryb maszynowy (`--json`)
 
-Opcje `--json` maja komendy: `convert`, `scan`, `compare`, `list-engines`, `list-llm`,
+Opcje `--json` maja komendy: `convert`, `scan`, `compare`, `bench`, `list-engines`, `list-llm`,
 `list-profiles`, `doctor`. Zasady:
 
 - na **stdout** trafia **wylacznie jeden dokument JSON** (zakonczony znakiem nowej linii) —
@@ -452,14 +516,16 @@ Kody w `error.code` na poziomie koperty:
 | `unknown_llm` | 2 | Nieznany dostawca LLM (np. z profilu). |
 | `password_required` | 2 | PDF zaszyfrowany, a nie podano `--password`. |
 | `ocr_required` | 2 | Wejscie obrazowe z silnikiem bez OCR. |
-| `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`) albo brak dostepnych silnikow (`compare`). |
+| `empty_corpus` | 2 | `bench`: w katalogu nie ma zadnej pary dokument + wzorzec `.txt`. |
+| `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`, `bench` — w `bench` pozostale silniki sa mierzone, a `data` jest wypelnione) albo brak dostepnych silnikow (`compare`). |
 | `llm_unavailable` | 1 | Wybrany dostawca LLM nie jest gotowy. |
-| `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`) albo co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`); szczegoly w `data`. |
+| `missing_dependency` | 1 | `bench`: brak dodatku `bench` (`rapidfuzz`); komunikat podaje polecenie instalacji. |
+| `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`), co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`) albo co najmniej jeden dokument korpusu nieudany (`bench`; ma pierwszenstwo przed `engine_unavailable`); szczegoly w `data`. |
 | `internal_error` | 1 | Nieoczekiwany wyjatek komendy (slad na stderr). |
 | `interrupted` | 1 | Przerwanie komendy (Ctrl+C); na stderr `Aborted!`. |
 | `error` | 1 | Inny blad zgloszony przez komende (rezerwa). |
 
-Kody w `error.code` pojedynczego pliku (`convert.files[]`, `scan.file`) i silnika (`compare.engines[]`):
+Kody w `error.code` pojedynczego pliku (`convert.files[]`, `scan.file`, `bench.engines[].results[]`) i silnika (`compare.engines[]`):
 
 | `error.code` | Kiedy |
 |---|---|
@@ -511,6 +577,36 @@ wyzej; `output` = sciezka `book.md`), `chapters` (int \| null), `epub` (string \
 `duration_s` (float), `chars`, `headings`, `tables` (int \| null), `llm_score` (int \| null),
 `error` (object \| null). `ok: true` (kod 0), gdy zaden uruchomiony silnik nie zakonczyl sie bledem
 (`summary.failed == 0`); silniki z listy `skipped` nie sa liczone.
+
+**`bench`** — `corpus` (string — katalog jak podany), `lang` (string), `items` (int — liczba par
+dokument + wzorzec), `skipped` (lista obiektow `input` — sciezka wzgledem korpusu, `reason` —
+`missing_reference` \| `empty_reference` \| `unreadable_reference`), `engines` (lista), `summary`
+(`engines`, `ok`, `failed`, `unavailable` — int).
+
+Wiersz silnika (`engines[]`, w kolejnosci `--engine`):
+
+| Klucz | Typ | Znaczenie |
+|---|---|---|
+| `engine` | string | Nazwa silnika. |
+| `status` | string | `ok` (brak bledow), `failed` (co najmniej jeden dokument nieudany) albo `unavailable` (silnik niedostepny — nic nie zmierzono). |
+| `cer` | float \| null | Laczny blad znakowy (ulamek: `0.012` = 1,2%; moze byc > 1); `null`, gdy nic nie zmierzono. |
+| `polish_accuracy` | float \| null | Laczna trafnosc polskich znakow (ulamek); `null`, gdy brak pomiarow albo polskich znakow we wzorcach. |
+| `duration_s` | float | Laczny czas wszystkich dokumentow (takze nieudanych). |
+| `seconds_per_page` | float \| null | Czas udanych pomiarow / ich liczba stron; `null`, gdy brak stron. |
+| `pages` | int | Liczba stron udanych pomiarow. |
+| `measured` | int | Liczba udanych pomiarow. |
+| `errors` | int | Liczba dokumentow z bledem. |
+| `skipped` | int | Liczba dokumentow pominietych dla tego silnika (`ocr_required`). |
+| `error` | object \| null | `null` dla `ok`; `conversion_failed` dla `failed`; `engine_unavailable` dla `unavailable`. |
+| `results` | lista | Wyniki dokumentow (pusta dla `unavailable`). |
+
+Wynik dokumentu (`results[]`): `input` (string — sciezka wzgledem korpusu), `input_type` (`pdf` \|
+`image`), `status` (`ok` \| `error` \| `skipped`), `reason` (`ocr_required` \| null), `pages`
+(int \| null — `null` przy wyjatku silnika i przy pominieciu), `duration_s` (float), `ref_chars`
+(int — dlugosc wzorca po normalizacji), `edit_distance` (int \| null), `polish_total` (int —
+polskie znaki wzorca), `polish_correct` (int \| null), `cer`, `polish_accuracy` (float \| null),
+`error` (object \| null — kody jak dla pliku, np. `empty_output`, `engine_error`). Pola miar sa
+wypelnione tylko dla `status: "ok"`.
 
 **`list-engines`** — `engines`: lista obiektow z kluczami `key`, `name` (string), `available`
 (bool), `status` (`available` \| `not_installed` \| `server_unreachable` \| `requires_linux`),

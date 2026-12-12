@@ -4,6 +4,15 @@ pdf2md rejestruje wszystkie znane silniki, ale traktuje je jako zaleznosci opcjo
 `is_available()` nie importuje ciezkich bibliotek ML i ma zwracac `False`, gdy pakiet lub CLI
 nie sa zainstalowane.
 
+## Pomiar jakosci silnika (`pdf2md bench`)
+
+Jakosc silnika na polskim tekscie mierzy `pdf2md bench KATALOG --engine <silnik>` (blad znakowy,
+trafnosc polskich znakow, czas, strony, bledy; opis miar i korpusu: [USAGE.md](USAGE.md#pdf2md-bench)).
+Kazdy PR zmieniajacy silnik dolacza wynik `bench` przed zmiana i po niej — co najmniej na
+wbudowanym korpusie `tests/fixtures/bench/`. Wyniki z prywatnego korpusu wlasciciela podaje sie
+bez nazw plikow i tresci. Punkt wyjscia (trzy strony prozy, CPU) opisuje dodatek C w
+[ROADMAP_V2.md](ROADMAP_V2.md); to nie jest ranking.
+
 ## Silnik-usluga (klient serwera VLM) vs proces lokalny
 
 Silniki oparte na vLLM dziela sie na dwie kategorie — co wprost przeklada sie na kolumne

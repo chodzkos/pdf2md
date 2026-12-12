@@ -7,6 +7,7 @@ Te same konwersje co w GUI wykonasz z linii poleceń. Wszystkie komendy:
 | `pdf2md convert` | Konwersja PDF/obrazów do Markdown lub EPUB (jeden plik lub batch) |
 | `pdf2md scan` | Składanie skanowanej książki wg profilu (Scan Pipeline) → Markdown/EPUB |
 | `pdf2md compare` | Konwersja jednego pliku wszystkimi dostępnymi silnikami + tabela metryk |
+| `pdf2md bench` | Pomiar jakości silników na korpusie (błąd znakowy, polskie znaki, czas, strony, błędy) |
 | `pdf2md forms` | Ekstrakcja pól formularza PDF → JSON / CSV / tabela Markdown |
 | `pdf2md history` | Historia konwersji (filtr po silniku, eksport CSV, czyszczenie) |
 | `pdf2md list-engines` | Katalog silników: status, OCR, wymóg GPU |
@@ -90,6 +91,22 @@ Opcjonalna ocena jakości przez LLM: `--llm-score` (domyślnie wyłączona). Sil
 pusty Markdown, liczy się jako błąd `empty_output` (chyba że `--allow-empty`); `--json` daje wynik
 maszynowy.
 
+## bench — pomiar jakości na polskim
+
+```
+pdf2md bench /ścieżka/do/korpusu --engine pymupdf4llm --json
+```
+
+Korpus to katalog, w którym każdy dokument (PDF/JPG/PNG/TIFF) ma obok wzorzec `.txt` (UTF-8)
+o tej samej nazwie. Wynik na silnik: błąd znakowy (odległość Levenshteina / długość wzorca, po
+normalizacji tekstu), trafność polskich znaków (`ąćęłńóśźż`), czas, liczba stron i błędy.
+Bez `--engine` mierzony jest tylko lokalny `pymupdf4llm`; inne silniki (także serwerowe) tylko na
+jawne `--engine`, które można powtarzać. Obraz dla silnika bez OCR jest pomijany. W katalogu
+korpusu nic nie jest zapisywane. Wymaga dodatku `bench` (`uv sync --extra bench`); bez niego błąd
+`missing_dependency`. Katalog bez par dokument + wzorzec to błąd użycia `empty_corpus`. Mały
+korpus wbudowany: `tests/fixtures/bench/`; własny zrobisz generatorem
+`scripts/przygotuj_bench.py` (wariant czysty i zepsuty strony PDF z warstwą tekstu).
+
 ## Tryb maszynowy i kody wyjścia
 
 ```
@@ -98,7 +115,7 @@ pdf2md list-engines --json
 pdf2md doctor --json
 ```
 
-Opcję `--json` mają: `convert`, `scan`, `compare`, `list-engines`, `list-llm`, `list-profiles`,
+Opcję `--json` mają: `convert`, `scan`, `compare`, `bench`, `list-engines`, `list-llm`, `list-profiles`,
 `doctor`. Na **stdout** trafia wtedy wyłącznie **jeden dokument JSON** (także przy błędzie
 użycia i przerwaniu), w czystym ASCII (`\uXXXX`), a dzienniki, komunikaty błędów oraz wszystko,
 co silnik wypisze na stdout (także `os.write(1, …)` i procesy potomne) idzie na **stderr**.
@@ -108,7 +125,7 @@ stderr, w dzienniku i w historii. Każdy dokument ma klucze
 `schema_version`, `pdf2md_version`, `command`, `ok`, `exit_code`, `error` (`code` + `message`)
 i `data`. Pełny schemat i lista kodów: `docs/USAGE.md`, sekcja „Tryb maszynowy”.
 
-Kody wyjścia (`convert`, `scan`, `compare`, listy, `doctor` — także bez `--json`):
+Kody wyjścia (`convert`, `scan`, `compare`, `bench`, listy, `doctor` — także bez `--json`):
 
 | Kod | Znaczenie |
 | --- | --- |
@@ -119,7 +136,8 @@ Kody wyjścia (`convert`, `scan`, `compare`, listy, `doctor` — także bez `--j
 Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_error`,
 `internal_error`. Kody błędów komendy: `usage_error`, `file_not_found`, `no_input_files`,
 `unsupported_input`, `unknown_engine`, `invalid_profile`, `unknown_llm`, `password_required`,
-`ocr_required`, `engine_unavailable`, `llm_unavailable`, `conversion_failed`, `internal_error`, `interrupted`.
+`ocr_required`, `empty_corpus`, `engine_unavailable`, `llm_unavailable`, `missing_dependency`,
+`conversion_failed`, `internal_error`, `interrupted`.
 
 `compare` kończy się kodem `1`, gdy co najmniej jeden uruchomiony silnik zakończył się błędem
 (udane wyniki zostają zapisane); silnik pominięty jako niedostępny nie jest błędem. `scan` przy

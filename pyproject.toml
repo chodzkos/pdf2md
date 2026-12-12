@@ -76,6 +76,10 @@ llm = [
     "openai>=1.35",
     "google-genai>=1.0",
 ]
+# Pomiar jakości (`pdf2md bench`, E04): odległość Levenshteina i wyrównanie znaków.
+bench = [
+    "rapidfuzz>=3.9",
+]
 scan = [
     "opencv-python>=4.8",
     "numpy>=1.26",
@@ -143,6 +147,7 @@ files = ["src/pdf2md"]
 
 [[tool.mypy.overrides]]
 module = [
+    "rapidfuzz.*",
     "pymupdf4llm",
     "marker.*",
     "docling.*",

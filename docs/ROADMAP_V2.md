@@ -143,7 +143,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E01 | Instalacja bez Qt (dodatek `gui`) | E00 | zrobione (PR #119) |
 | E02 | Tryb maszynowy CLI (`--json`), pusty wynik jako błąd | E01 | zrobione (PR #120) |
 | E03 | Profile skanu: lokalność i ścisłe nazwy | E00 | zrobione (PR #121) |
-| E04 | Pomiar jakości na polskim (`pdf2md bench`) | E02 | do zrobienia |
+| E04 | Pomiar jakości na polskim (`pdf2md bench`) | E02 | zrobione (PR #123) |
 | E05 | Usunięcie olmOCR | E03 | do zrobienia |
 | E06 | PyMuPDF 2.2 i lekki OCR | E04 | do zrobienia |
 | E07 | Dostawca LLM zgodny z OpenAI (własny adres) | E03 | do zrobienia |

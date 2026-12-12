@@ -27,6 +27,11 @@ def _chapters_to_markdown(chapters: list[Chapter], *, with_toc: bool = True) -> 
     return "\n\n".join(parts).strip() + "\n"
 
 
+def render_markdown(chapters: list[Chapter]) -> str:
+    """Zwraca Markdown książki bez zapisu — do sprawdzenia, czy wynik nie jest pusty."""
+    return _chapters_to_markdown(chapters)
+
+
 def export_markdown(chapters: list[Chapter], output_path: str | Path) -> str:
     """Zapisuje książkę jako pojedynczy plik Markdown (book.md). Zwraca ścieżkę."""
     path = Path(output_path)

@@ -10,7 +10,7 @@ from PySide6.QtCore import QThread, Signal
 
 from pdf2md.core import history as conversion_history
 from pdf2md.core.config import get_settings
-from pdf2md.core.converter import ConversionError, Converter
+from pdf2md.core.converter import ConversionError, Converter, empty_output_message
 from pdf2md.core.image_extraction import (
     append_image_references,
     extract_pdf_images,
@@ -183,6 +183,10 @@ class ConversionWorker(QThread):
                     record_history=False,
                     password=self._passwords.get(pdf_path),
                 )
+                if not result.markdown.strip():
+                    # Pusty Markdown to wynik wadliwy (E02): Converter go nie zapisał,
+                    # a GUI pokazuje komunikat błędu zamiast „✓" przy pustym pliku.
+                    raise ConversionError(empty_output_message(engine.name))
                 if self._should_extract_images(engine, pdf_path):
                     result.markdown = self._extract_images_for_output(
                         pdf_path,

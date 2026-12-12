@@ -14,6 +14,7 @@ from typing import Literal
 from loguru import logger
 
 from pdf2md.core import config as config_module
+from pdf2md.core.redaction import redact_text
 
 HistoryStatus = Literal["ok", "error"]
 
@@ -104,9 +105,14 @@ def record(
 def record_safely(**kwargs: object) -> int | None:
     """Zapisuje historię bez ryzyka przerwania konwersji."""
     try:
+        # Ostatnia linia obrony: komunikat błędu nie trafia do bazy z aktywnym sekretem
+        # (hasło PDF, klucze API), niezależnie od tego, kto woła (API, CLI, GUI).
+        error_msg = kwargs.get("error_msg")
+        if isinstance(error_msg, str):
+            kwargs["error_msg"] = redact_text(error_msg)
         return record(**kwargs)  # type: ignore[arg-type]
     except Exception as exc:  # pragma: no cover - defensywna osłona produkcyjna
-        logger.warning(f"Nie udało się zapisać historii konwersji: {exc}")
+        logger.warning(f"Nie udało się zapisać historii konwersji: {redact_text(str(exc))}")
         return None
 
 

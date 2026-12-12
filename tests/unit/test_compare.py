@@ -182,7 +182,8 @@ def test_compare_command_renders_table_and_writes(
 
     result = CliRunner().invoke(cli, ["compare", str(pdf), "--output-dir", str(out_dir)])
 
-    assert result.exit_code == 0, result.output
+    # E02: błąd któregokolwiek silnika = kod 1; udany wynik (Alpha) zostaje zapisany.
+    assert result.exit_code == 1, result.output
     assert (out_dir / "doc_Alpha.md").read_text(encoding="utf-8") == _TABLE_MD
     assert not (out_dir / "doc_Beta.md").exists()
     assert "Porównanie silników" in result.output

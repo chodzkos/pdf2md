@@ -157,7 +157,10 @@ def test_click_prints_version_and_help_as_text(tmp_path: Path) -> None:
         [exe, "list-profiles", "--json", "--help"], cwd=tmp_path, capture_output=True, timeout=30
     )
     assert help_result.returncode == 0
-    assert help_result.stdout.startswith(b"Usage: pdf2md list-profiles")
+    assert (
+        help_result.stdout.splitlines()[0]
+        == f"Usage: {Path(exe).name} list-profiles [OPTIONS]".encode()
+    )
     assert b"--json" in help_result.stdout
     assert b"schema_version" not in help_result.stdout
 

@@ -468,6 +468,15 @@ def _exception_error(exc: click.ClickException) -> dict[str, str]:
     return error_dict(code, exc.format_message())
 
 
+def _reconfigure_windows_stdio() -> None:
+    """Ustaw kodowanie oryginalnych strumieni, zanim stdout zostanie przekierowany."""
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if callable(reconfigure):
+                reconfigure(encoding="utf-8", errors="replace")
+
+
 def show_command_help(ctx: click.Context, param: click.Parameter, value: bool) -> None:
     """Dopiero wykonanie callbacku pomocy przez Click przełącza stdout z JSON na tekst."""
     if not value or ctx.resilient_parsing:
@@ -504,6 +513,7 @@ class JsonAwareGroup(click.Group):
         parent: click.Context | None = None,
         **extra: Any,
     ) -> click.Context:
+        _reconfigure_windows_stdio()
         raw = list(args)
         try:
             ctx = super().make_context(info_name, args, parent, **extra)

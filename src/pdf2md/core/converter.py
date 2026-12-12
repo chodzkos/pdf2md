@@ -16,9 +16,45 @@ from pdf2md.core.input_types import is_image_input, is_supported_input
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 from pdf2md.llm.base import LLMProvider
 
+#: Kod błędu „silnik zwrócił pusty Markdown" — wspólny dla CLI (`--json`), GUI i historii.
+EMPTY_OUTPUT_CODE = "empty_output"
+
 
 class ConversionError(Exception):
     """Błąd podczas konwersji pliku PDF."""
+
+
+def empty_output_message(engine_name: str) -> str:
+    """Komunikat błędu pustego wyniku (jedno źródło treści dla CLI, GUI i historii)."""
+    return (
+        f"Pusty wynik konwersji ({EMPTY_OUTPUT_CODE}): silnik '{engine_name}' nie zwrócił "
+        "żadnego tekstu, wynik nie został zapisany. Skan bez warstwy tekstowej wymaga "
+        "silnika z OCR."
+    )
+
+
+def error_code_for(exc: BaseException) -> str:
+    """Mapuje wyjątek konwersji pojedynczego pliku na stabilny kod błędu (tryb `--json`)."""
+    if isinstance(exc, ConversionError):
+        return "conversion_error"
+    if isinstance(exc, OSError):
+        return "io_error"
+    if isinstance(exc, RuntimeError):
+        return "engine_error"
+    return "internal_error"
+
+
+def empty_output_warning(engine_name: str, *, allow_empty: bool) -> str:
+    """Ostrzeżenie dopisywane do ``ConversionResult.warnings`` (prefiks = kod błędu)."""
+    if allow_empty:
+        return (
+            f"{EMPTY_OUTPUT_CODE}: silnik '{engine_name}' zwrócił pusty Markdown "
+            "(dopuszczony przez allow-empty)."
+        )
+    return (
+        f"{EMPTY_OUTPUT_CODE}: silnik '{engine_name}' zwrócił pusty Markdown — "
+        "wynik nie został zapisany."
+    )
 
 
 class Converter:
@@ -35,6 +71,7 @@ class Converter:
         engine_options: dict[str, object] | None = None,
         record_history: bool = True,
         password: str | None = None,
+        allow_empty: bool = False,
     ) -> ConversionResult:
         """Konwertuje jeden plik PDF do Markdown.
 
@@ -48,9 +85,14 @@ class Converter:
             engine_options: Opcje przekazywane bezpośrednio do silnika konwersji.
             record_history: Czy zapisać wpis historii w tej warstwie.
             password: Hasło do zaszyfrowanego PDF (None = plik nieszyfrowany).
+            allow_empty: Czy pusty Markdown jest wynikiem dopuszczalnym. Domyślnie nie:
+                pusty wynik nie jest zapisywany do ``output_path``, a historia dostaje
+                wpis błędu ``empty_output``.
 
         Returns:
-            Wynik konwersji z Markdown i metadanymi.
+            Wynik konwersji z Markdown i metadanymi. Pusty Markdown (``result.is_empty``)
+            niesie ostrzeżenie z prefiksem ``empty_output:`` w ``result.warnings`` —
+            wyjątek nie jest rzucany, o potraktowaniu wyniku jako błędu decyduje wołający.
 
         Raises:
             ConversionError: Plik nie istnieje, silnik niedostępny albo złe/brak hasła.
@@ -98,12 +140,25 @@ class Converter:
                 result.metadata.setdefault("source", str(path))
                 result.metadata["input_type"] = "image"
 
-            if llm is not None:
+            if llm is not None and result.is_empty:
+                # Pustego wyniku silnika NIE wysyłamy do LLM: model „poprawiający" pustkę
+                # mógłby wymyślić treść i zamaskować błąd empty_output.
+                logger.warning(f"Pomijam post-processing LLM — pusty wynik silnika: {path.name}")
+            elif llm is not None:
                 logger.info(f"Post-processing LLM: {llm.name}")
                 llm_result = llm.postprocess(result.markdown, mode=llm_mode)
                 result.markdown = llm_result.text
 
-            if output_path is not None:
+            rejected_empty = result.is_empty and not allow_empty
+            if result.is_empty:
+                prefix = f"{EMPTY_OUTPUT_CODE}:"
+                if not any(warning.startswith(prefix) for warning in result.warnings):
+                    result.warnings.append(
+                        empty_output_warning(engine.name, allow_empty=allow_empty)
+                    )
+                logger.warning(f"Pusty wynik konwersji: {path.name} (silnik: {engine.name})")
+
+            if output_path is not None and not rejected_empty:
                 out = Path(output_path)
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_text(result.markdown, encoding="utf-8")
@@ -117,8 +172,9 @@ class Converter:
                     llm=llm,
                     llm_mode=llm_mode,
                     output_path=output_path,
-                    status="ok",
+                    status="error" if rejected_empty else "ok",
                     duration_s=duration,
+                    error_msg=empty_output_message(engine.name) if rejected_empty else None,
                 )
             logger.info(f"Gotowe: {path.name} — {result.pages} str., {result.conversion_time:.1f}s")
             return result
@@ -143,6 +199,7 @@ class Converter:
         llm: LLMProvider | None = None,
         output_dir: str | None = None,
         llm_mode: str = "none",
+        allow_empty: bool = False,
     ) -> list[ConversionResult]:
         """Konwertuje wiele plików PDF.
 
@@ -152,9 +209,11 @@ class Converter:
             llm: Opcjonalny dostawca LLM.
             output_dir: Katalog wyjściowy dla plików .md (None = nie zapisuj, zwróć wynik tylko w pamięci).
             llm_mode: Tryb post-processingu LLM.
+            allow_empty: Czy pusty Markdown wolno zapisać (zob. ``convert``).
 
         Returns:
-            Lista wyników (w kolejności wejściowej).
+            Lista wyników (w kolejności wejściowej). Wynik pusty ma ostrzeżenie
+            ``empty_output:`` w ``warnings`` i — bez ``allow_empty`` — nie jest zapisywany.
         """
         results: list[ConversionResult] = []
         for pdf_path in pdf_paths:
@@ -163,7 +222,14 @@ class Converter:
                 stem = Path(pdf_path).stem
                 out = str(Path(output_dir) / f"{stem}.md")
             try:
-                result = self.convert(pdf_path, engine, llm, output_path=out, llm_mode=llm_mode)
+                result = self.convert(
+                    pdf_path,
+                    engine,
+                    llm,
+                    output_path=out,
+                    llm_mode=llm_mode,
+                    allow_empty=allow_empty,
+                )
             except ConversionError as exc:
                 logger.error(f"Błąd przy {pdf_path}: {exc}")
                 result = ConversionResult(

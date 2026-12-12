@@ -21,6 +21,11 @@ class ConversionResult:
     metadata: dict[str, object] = field(default_factory=dict)
     conversion_time: float = 0.0
 
+    @property
+    def is_empty(self) -> bool:
+        """True, gdy Markdown jest pusty albo składa się z samych białych znaków."""
+        return not self.markdown.strip()
+
 
 class ConversionEngine(ABC):
     """Abstrakcja silnika konwersji — każdy adapter musi ją implementować."""

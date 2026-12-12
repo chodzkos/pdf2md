@@ -141,7 +141,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 |---|---|---|---|
 | E00 | Plan w repo, szablon PR, etykiety | — | zrobione (PR #114) |
 | E01 | Instalacja bez Qt (dodatek `gui`) | E00 | zrobione (PR #119) |
-| E02 | Tryb maszynowy CLI (`--json`), pusty wynik jako błąd | E01 | do zrobienia |
+| E02 | Tryb maszynowy CLI (`--json`), pusty wynik jako błąd | E01 | zrobione (PR #120) |
 | E03 | Profile skanu: lokalność i ścisłe nazwy | E00 | do zrobienia |
 | E04 | Pomiar jakości na polskim (`pdf2md bench`) | E02 | do zrobienia |
 | E05 | Usunięcie olmOCR | E03 | do zrobienia |

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, NoReturn
 
 import click
 from pydantic import ValidationError
@@ -22,11 +22,29 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from pdf2md import __version__
+from pdf2md.cli.json_output import (
+    EXIT_FAILED,
+    CliError,
+    CliUsageError,
+    JsonAwareGroup,
+    current_secrets,
+    emit_result,
+    error_dict,
+    log_unexpected,
+    register_secrets,
+)
 from pdf2md.core import config as config_module
 from pdf2md.core import history as conversion_history
 from pdf2md.core.compare import EngineComparison, compare_engines, make_llm_scorer
 from pdf2md.core.config import Settings, get_settings, save_settings
-from pdf2md.core.converter import ConversionError, Converter
+from pdf2md.core.converter import (
+    EMPTY_OUTPUT_CODE,
+    ConversionError,
+    Converter,
+    empty_output_message,
+    empty_output_warning,
+    error_code_for,
+)
 from pdf2md.core.encryption import is_pdf_encrypted
 from pdf2md.core.engine_catalog import ENGINE_CATALOG
 from pdf2md.core.forms import extract_form_fields
@@ -51,6 +69,18 @@ if TYPE_CHECKING:
     from pdf2md.scan.profiles import Profile
 
 console = Console()
+#: Konsola trybu `--json`: komunikaty dla człowieka idą na stderr, stdout zostaje dla JSON.
+err_console = Console(stderr=True)
+
+JSON_HELP = (
+    "Tryb maszynowy: na stdout wyłącznie jeden dokument JSON (schemat: docs/USAGE.md), "
+    "dzienniki na stderr. Kody wyjścia: 0 — sukces, 1 — niepowodzenie, 2 — błąd użycia."
+)
+ALLOW_EMPTY_HELP = (
+    "Dopuść pusty wynik. Domyślnie pusty Markdown to błąd empty_output "
+    "(kod wyjścia 1, wynik nie jest zapisywany)."
+)
+ALLOW_EMPTY_HINT = "Opcja --allow-empty dopuszcza pusty wynik."
 
 LLM_CHOICES = ("none", "ollama", "claude", "openai", "gemini")
 LLM_MODES = ("none", "whole_document", "by_page", "by_chunk", "by_heading")
@@ -173,7 +203,7 @@ def _resolve_output_paths(
     output_dir: str | None,
 ) -> dict[Path, Path]:
     if output and output_dir:
-        raise click.ClickException("Użyj --output albo --output-dir, nie obu naraz.")
+        raise CliUsageError("Użyj --output albo --output-dir, nie obu naraz.", "usage_error")
 
     if output_dir:
         out_dir = Path(output_dir)
@@ -192,8 +222,9 @@ def _select_engine(engine_name: str) -> ConversionEngine:
     engine = _find_engine(engine_name)
     if engine is None:
         available = ", ".join(engine.name for engine in engine_registry.get_all()) or "brak"
-        raise click.ClickException(
-            f"Nieznany silnik: {engine_name}. Zarejestrowane silniki: {available}"
+        raise CliUsageError(
+            f"Nieznany silnik: {engine_name}. Zarejestrowane silniki: {available}",
+            "unknown_engine",
         )
     return engine
 
@@ -204,7 +235,7 @@ def _load_conversion_profile(profile_name: str) -> Profile:
     try:
         return load_profile(profile_name)
     except ProfileError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise CliUsageError(str(exc), "invalid_profile") from exc
 
 
 def _profile_value(profile: Profile | None, field_name: str) -> str | None:
@@ -217,8 +248,9 @@ def _profile_value(profile: Profile | None, field_name: str) -> str | None:
 def _validate_input_formats(paths: list[Path]) -> None:
     for path in paths:
         if not is_supported_input(path):
-            raise click.ClickException(
-                f"Nieobsługiwany format wejściowy: {path}. Obsługiwane: PDF, JPG, PNG, TIFF."
+            raise CliUsageError(
+                f"Nieobsługiwany format wejściowy: {path}. Obsługiwane: PDF, JPG, PNG, TIFF.",
+                "unsupported_input",
             )
 
 
@@ -237,10 +269,12 @@ def _select_llm(llm_name: str, llm_model: str | None) -> LLMProvider | None:
         # Znane nazwy/aliasy z jednej wspólnej mapy (pdf2md.llm) — bez gołego KeyError,
         # zwłaszcza gdy nazwa providera przychodzi z profilu (nie z click.Choice --llm).
         known = ", ".join(sorted(PROVIDER_ALIASES))
-        raise click.ClickException(f"Nieznany dostawca LLM: {llm_name}. Znane: none, {known}.")
+        raise CliUsageError(
+            f"Nieznany dostawca LLM: {llm_name}. Znane: none, {known}.", "unknown_llm"
+        )
 
     if not provider.is_available():
-        raise click.ClickException(f"Dostawca LLM nie jest gotowy: {provider.name}")
+        raise CliError(f"Dostawca LLM nie jest gotowy: {provider.name}", "llm_unavailable")
     # Override modelu per-uruchomienie: jawnie związany z providerem (bind_model),
     # bez utrwalania w Settings/config.toml (spójna ścieżka z GUI).
     return provider.bind_model(llm_model)
@@ -444,6 +478,45 @@ def _plain_console() -> Console:
     return Console(no_color=True, highlight=False, force_terminal=False, width=100)
 
 
+def _engine_status(item: dict[str, object]) -> str:
+    """Status silnika jako stabilny kod: available / server_unreachable / requires_linux /
+    not_installed (wspólny dla tabeli tekstowej i `--json`)."""
+    if _engine_available(item):
+        return "available"
+    if _engine_is_server_backed(item):
+        # Silnik-usługa (klient HTTP vLLM): niedostępny = serwer nieosiągalny, nie brak Linuksa.
+        return "server_unreachable"
+    if item.get("linux_only_local") and platform.system() != "Linux":
+        # Lokalny proces na vLLM — pod natywnym Windows nie ruszy; hint instalacji mylił.
+        return "requires_linux"
+    return "not_installed"
+
+
+def _engine_rows(hw: HardwareInfo) -> list[dict[str, Any]]:
+    """Katalog silników ze stanem środowiska — dane komend `list-engines`/`doctor` w `--json`."""
+    rows: list[dict[str, Any]] = []
+    for item in ENGINE_CATALOG:
+        status = _engine_status(item)
+        rows.append(
+            {
+                "key": str(item["key"]),
+                "name": str(item["name"]),
+                "available": status == "available",
+                "status": status,
+                "feasibility": _engine_feasibility(item, hw),
+                "scope": str(item["scope"]),
+                "ocr": bool(item["ocr"]),
+                "gpu": bool(item.get("gpu")),
+                "llm": bool(item["llm"]),
+                "license": str(item["license"]),
+                "min_vram_gb": _min_vram_gb(item),
+                "description": str(item["description"]),
+                "hint": str(item["hint"]),
+            }
+        )
+    return rows
+
+
 def _print_engine_table(hw: HardwareInfo | None = None, out: Console | None = None) -> None:
     out = out or console
     if hw is None:
@@ -459,20 +532,17 @@ def _print_engine_table(hw: HardwareInfo | None = None, out: Console | None = No
     table.add_column("Licencja")
     table.add_column("Opis")
 
-    for item in ENGINE_CATALOG:
-        available = _engine_available(item)
-        description = str(item["description"])
-        if available:
+    for row in _engine_rows(hw):
+        description = row["description"]
+        if row["status"] == "available":
             status = "✅ Dostępny"
-        elif _engine_is_server_backed(item):
-            # Silnik-usługa (klient HTTP vLLM): niedostępny = serwer nieosiągalny, nie brak Linuksa.
+        elif row["status"] == "server_unreachable":
             status = "❌ Niedostępny (serwer nieosiągalny)"
             description = (
                 f"{description}\nUWAGA: silnik-usługa (klient HTTP serwera vLLM) — uruchom serwer "
                 "(Linux/WSL2), zob. INSTALL.md. Sam klient działa też pod Windows."
             )
-        elif item.get("linux_only_local") and platform.system() != "Linux":
-            # Lokalny proces na vLLM — pod natywnym Windows nie ruszy; hint instalacji mylił.
+        elif row["status"] == "requires_linux":
             status = "❌ Niedostępny (wymaga Linux/WSL)"
             description = (
                 f"{description}\nUWAGA: lokalny proces oparty na vLLM — działa tylko pod "
@@ -480,22 +550,30 @@ def _print_engine_table(hw: HardwareInfo | None = None, out: Console | None = No
             )
         else:
             status = "❌ Niezainstalowany"
-            description = f"{description}\nHint: {item['hint']}"
+            description = f"{description}\nHint: {row['hint']}"
         table.add_row(
-            str(item["name"]),
+            row["name"],
             status,
-            _engine_feasibility(item, hw),
-            str(item["scope"]),
-            "tak" if item["ocr"] else "nie",
-            "wymagane" if item.get("gpu") else "nie",
-            "tak" if item["llm"] else "nie",
-            str(item["license"]),
+            row["feasibility"],
+            row["scope"],
+            "tak" if row["ocr"] else "nie",
+            "wymagane" if row["gpu"] else "nie",
+            "tak" if row["llm"] else "nie",
+            row["license"],
             description,
         )
     out.print(table)
 
 
-def _llm_status(provider: LLMProvider, settings: Settings) -> str:
+_LLM_STATUS_LABELS = {
+    "missing_api_key": "⚠️ Brak klucza API",
+    "ready": "✅ Gotowy",
+    "unavailable": "❌ Niedostępny",
+}
+
+
+def _llm_status_code(provider: LLMProvider, settings: Settings) -> str:
+    """Status dostawcy LLM jako stabilny kod: ready / missing_api_key / unavailable."""
     key = _provider_key(provider)
     api_key = {
         "anthropic": settings.anthropic_api_key,
@@ -503,8 +581,34 @@ def _llm_status(provider: LLMProvider, settings: Settings) -> str:
         "gemini": settings.gemini_api_key,
     }.get(key, "")
     if provider.requires_api_key and not api_key:
-        return "⚠️ Brak klucza API"
-    return "✅ Gotowy" if provider.is_available() else "❌ Niedostępny"
+        return "missing_api_key"
+    return "ready" if provider.is_available() else "unavailable"
+
+
+def _llm_rows(settings: Settings) -> list[dict[str, Any]]:
+    """Dostawcy LLM ze stanem — dane komendy `list-llm` (tabela tekstowa i `--json`)."""
+    model_by_key = {
+        "ollama": settings.ollama_model,
+        "anthropic": settings.anthropic_model,
+        "openai": settings.openai_model,
+        "gemini": settings.gemini_model,
+    }
+    rows: list[dict[str, Any]] = []
+    for provider in llm_registry.get_all():
+        key = _provider_key(provider)
+        status = _llm_status_code(provider, settings)
+        rows.append(
+            {
+                "key": key,
+                "name": provider.name,
+                "available": status == "ready",
+                "status": status,
+                "model": model_by_key.get(key) or provider.default_model,
+                "requires_api_key": bool(provider.requires_api_key),
+                "description": provider.description,
+            }
+        )
+    return rows
 
 
 def _print_llm_table(settings: Settings) -> None:
@@ -515,18 +619,14 @@ def _print_llm_table(settings: Settings) -> None:
     table.add_column("API key")
     table.add_column("Opis")
 
-    model_by_key = {
-        "ollama": settings.ollama_model,
-        "anthropic": settings.anthropic_model,
-        "openai": settings.openai_model,
-        "gemini": settings.gemini_model,
-    }
-    for provider in llm_registry.get_all():
-        key = _provider_key(provider)
-        model = model_by_key.get(key) or provider.default_model
-        api_key = "wymagany" if provider.requires_api_key else "nie"
+    for row in _llm_rows(settings):
+        api_key = "wymagany" if row["requires_api_key"] else "nie"
         table.add_row(
-            provider.name, _llm_status(provider, settings), model, api_key, provider.description
+            row["name"],
+            _LLM_STATUS_LABELS[row["status"]],
+            row["model"],
+            api_key,
+            row["description"],
         )
     console.print(table)
 
@@ -569,7 +669,9 @@ def _print_comparison(
     unavailable: list[str],
     *,
     scored: bool,
+    out: Console | None = None,
 ) -> None:
+    out = out or console
     table = Table(title=f"Porównanie silników: {source.name}")
     table.add_column("Silnik")
     table.add_column("Status", justify="center")
@@ -599,9 +701,9 @@ def _print_comparison(
                 row.append("—")
             row.append(f"[red]{(result.error or '')[:60]}[/]")
         table.add_row(*row)
-    console.print(table)
+    out.print(table)
     if unavailable:
-        console.print(f"[dim]Pominięto (niedostępne): {', '.join(unavailable)}[/]")
+        out.print(f"[dim]Pominięto (niedostępne): {', '.join(unavailable)}[/]")
 
 
 def _export_result(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
@@ -626,14 +728,109 @@ def _detect_os_label() -> str:
     return system
 
 
-@click.group()
+def _doctor_data(deps: dict[str, Any], hw: HardwareInfo, settings: Settings) -> dict[str, Any]:
+    """Dane `doctor --json`. Klucze API: wyłącznie informacja „ustawiony" (bez maski sekretu)."""
+    gpu = deps["gpu"]
+    tesseract = deps["tesseract"]
+    ollama = deps["ollama"]
+    system = deps.get("system", {})
+    return {
+        "system": {
+            "os": _detect_os_label(),
+            "python": sys.version.split()[0],
+            "platform": str(system.get("platform", "")),
+        },
+        "gpu": {
+            "torch_available": bool(gpu.get("torch_available")),
+            "cuda_available": bool(gpu.get("cuda_available")),
+            "cuda_usable": bool(gpu.get("cuda_usable")),
+            "cuda_version": str(gpu.get("cuda_version") or hw.driver_cuda or "") or None,
+            "device": str(gpu.get("device_name") or hw.name or "") or None,
+            "vram_gb": hw.vram_gb,
+            "state": hw.state,
+            "summary": _hardware_summary(hw, str(gpu.get("cuda_version") or "")),
+        },
+        "tools": {
+            "tesseract": {
+                "available": bool(tesseract["available"]),
+                "version": str(tesseract.get("version") or "") or None,
+                "languages": sorted(str(lang) for lang in tesseract.get("languages", [])),
+            },
+            "poppler": bool(deps["poppler"]),
+            "pandoc": bool(deps["pandoc"]),
+            "calibre": bool(deps["calibre"]),
+        },
+        "ollama": {
+            "available": bool(ollama["available"]),
+            "models": sorted(str(model) for model in ollama.get("models", [])),
+        },
+        "engines": _engine_rows(hw),
+        "api_keys": {
+            "anthropic": bool(settings.anthropic_api_key),
+            "openai": bool(settings.openai_api_key),
+            "gemini": bool(settings.gemini_api_key),
+        },
+    }
+
+
+def _human_console(json_mode: bool) -> Console:
+    """Konsola komunikatów dla człowieka: stdout w trybie tekstowym, stderr przy `--json`."""
+    return err_console if json_mode else console
+
+
+def _file_entry(
+    path: Path,
+    *,
+    status: str,
+    output: Path | str | None = None,
+    pages: int | None = None,
+    chars: int | None = None,
+    duration_s: float = 0.0,
+    warnings: list[str] | None = None,
+    error: dict[str, str] | None = None,
+    pdf_type: str | None = None,
+) -> dict[str, Any]:
+    """Wpis pojedynczego pliku w `--json` (`convert.files[]`, `scan.file`) — stały zestaw kluczy."""
+    return {
+        "input": str(path),
+        "input_type": "image" if is_image_input(path) else "pdf",
+        "pdf_type": pdf_type,
+        "status": status,
+        "output": str(output) if output else None,
+        "pages": pages,
+        "chars": chars,
+        "duration_s": round(duration_s, 3),
+        "warnings": list(warnings or []),
+        "error": error,
+    }
+
+
+def _report_file_error(json_mode: bool, label: str, message: str) -> None:
+    """Zgłasza błąd pliku/silnika człowiekowi: Rich na stdout, a przy `--json` czysty stderr."""
+    if json_mode:
+        # Bez Rich: komunikat w jednym wierszu (bez zawijania), żeby dało się go grepować.
+        click.echo(f"Błąd: {label}: {message}", err=True)
+    else:
+        console.print(f"[red]Błąd:[/] {label}: {message}")
+
+
+def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[str, str]:
+    return error_dict("conversion_failed", f"Nieudane: {failed} z {total} {unit}.")
+
+
+@click.group(cls=JsonAwareGroup)
 @click.version_option(__version__, prog_name="pdf2md")
 @click.pass_context
 def cli(ctx: click.Context) -> None:
     """Konwerter PDF do Markdown z obsługą wielu silników i modeli LLM."""
     _reconfigure_windows_stdio()
     ctx.ensure_object(dict)
-    ctx.obj["settings"] = _startup(verbose=False)
+    settings = _startup(verbose=False)
+    ctx.obj["settings"] = settings
+    # Klucze API nigdy nie mogą trafić do komunikatów dokumentu `--json` (np. z wyjątku SDK).
+    register_secrets(
+        ctx, [settings.anthropic_api_key, settings.openai_api_key, settings.gemini_api_key]
+    )
 
 
 @cli.command()
@@ -677,6 +874,8 @@ def cli(ctx: click.Context) -> None:
 )
 @click.option("--password", help="Hasło do zaszyfrowanych PDF-ów w tym uruchomieniu.")
 @click.option("--dry-run", is_flag=True, help="Pokaż plan bez konwersji.")
+@click.option("--allow-empty", is_flag=True, help=ALLOW_EMPTY_HELP)
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.option("--verbose", "-v", is_flag=True, help="Szczegółowy output.")
 @click.pass_context
 def convert(
@@ -695,9 +894,16 @@ def convert(
     image_min_size: int,
     password: str | None,
     dry_run: bool,
+    allow_empty: bool,
+    json_mode: bool,
     verbose: bool,
 ) -> None:
-    """Konwertuje jeden lub wiele plików PDF do Markdown."""
+    """Konwertuje jeden lub wiele plików PDF do Markdown.
+
+    Kody wyjścia: 0 — wszystkie pliki udane, 1 — co najmniej jeden plik nieudany
+    (w tym pusty wynik: empty_output), 2 — błąd użycia.
+    """
+    out = _human_console(json_mode)
     if verbose:
         setup_logging(verbose=True)
     settings: Settings = ctx.obj["settings"]
@@ -711,16 +917,71 @@ def convert(
     selected_engine = _select_engine(engine_name)
     input_files = _expand_files(files)
     if not input_files:
-        raise click.ClickException("Nie znaleziono plików wejściowych.")
+        raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
 
     missing = [str(path) for path in input_files if not path.exists()]
     if missing:
-        raise click.ClickException(f"Plik nie istnieje: {missing[0]}")
+        raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
     _validate_input_formats(input_files)
 
     output_paths = _resolve_output_paths(input_files, output, output_dir)
+
+    def _json_data(
+        entries: list[dict[str, Any]],
+        *,
+        llm: LLMProvider | None,
+        plan: dict[str, Any] | None,
+        elapsed: float,
+    ) -> dict[str, Any]:
+        ok_count = sum(1 for entry in entries if entry["status"] == "ok")
+        failed_count = sum(1 for entry in entries if entry["status"] == "error")
+        return {
+            "engine": selected_engine.name,
+            "llm": llm.name if llm is not None else None,
+            "llm_mode": llm_mode,
+            "dry_run": dry_run,
+            "allow_empty": allow_empty,
+            "plan": plan,
+            "files": entries,
+            "summary": {
+                "total": len(entries),
+                "ok": ok_count,
+                "failed": failed_count,
+                "duration_s": round(elapsed, 3),
+            },
+        }
+
     if dry_run:
-        _print_dry_run(input_files, output_paths, selected_engine, llm_name)
+        if not json_mode:
+            _print_dry_run(input_files, output_paths, selected_engine, llm_name)
+            return
+        deps = check_all()
+        planned: list[dict[str, Any]] = []
+        for path in input_files:
+            if is_image_input(path):
+                pdf_type, pages = None, _image_page_count(path)
+            else:
+                pdf_info = detect_pdf_type(str(path))
+                pdf_type, pages = str(pdf_info["type"]), int(pdf_info["pages"])
+            planned.append(
+                _file_entry(
+                    path,
+                    status="planned",
+                    output=output_paths[path],
+                    pages=pages,
+                    pdf_type=pdf_type,
+                )
+            )
+        plan = {
+            "engine_available": bool(selected_engine.is_available()),
+            "tools": {
+                "tesseract": bool(deps["tesseract"]["available"]),
+                "pandoc": bool(deps["pandoc"]),
+                "calibre": bool(deps["calibre"]),
+                "ollama": bool(deps["ollama"]["available"]),
+            },
+        }
+        emit_result(_json_data(planned, llm=None, plan=plan, elapsed=0.0))
         return
 
     if password is None:
@@ -728,29 +989,32 @@ def convert(
             str(path) for path in input_files if not is_image_input(path) and is_pdf_encrypted(path)
         ]
         if encrypted:
-            raise click.ClickException(
-                f"PDF zaszyfrowany: {encrypted[0]}. Podaj hasło flagą --password."
+            raise CliUsageError(
+                f"PDF zaszyfrowany: {encrypted[0]}. Podaj hasło flagą --password.",
+                "password_required",
             )
 
     if any(is_image_input(path) for path in input_files) and not selected_engine.supports_ocr:
-        raise click.ClickException(
-            f"Wejście obrazowe wymaga silnika OCR, a '{selected_engine.name}' go nie obsługuje."
+        raise CliUsageError(
+            f"Wejście obrazowe wymaga silnika OCR, a '{selected_engine.name}' go nie obsługuje.",
+            "ocr_required",
         )
 
     if not selected_engine.is_available():
-        raise click.ClickException(f"Silnik nie jest dostępny: {selected_engine.name}")
+        raise CliError(f"Silnik nie jest dostępny: {selected_engine.name}", "engine_unavailable")
 
     llm_provider = _select_llm(llm_name, llm_model)
     converter = Converter()
     total_start = time.monotonic()
     converted = 0
     failures: list[str] = []
+    entries: list[dict[str, Any]] = []
 
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
         TimeElapsedColumn(),
-        console=console,
+        console=out,
     ) as progress:
         for path in input_files:
             task_id = progress.add_task(f"Konwertuję {path.name}", total=None)
@@ -772,7 +1036,42 @@ def convert(
                     engine_options=engine_options,
                     record_history=False,
                     password=password,
+                    allow_empty=allow_empty,
                 )
+                warnings = list(result.warnings)
+                if not result.markdown.strip():
+                    # Sprawdzane PRZED ekstrakcją obrazów — same referencje ![]() nie mogą
+                    # zamaskować pustego wyniku silnika.
+                    if not allow_empty:
+                        message = f"{empty_output_message(selected_engine.name)} {ALLOW_EMPTY_HINT}"
+                        _record_history_safely(
+                            input_path=path,
+                            engine=selected_engine.name,
+                            llm_provider=llm_provider,
+                            llm_mode=llm_mode,
+                            output_path=output_path,
+                            status="error",
+                            duration_s=time.monotonic() - file_start,
+                            error_msg=message,
+                        )
+                        failures.append(f"{path}: {message}")
+                        entries.append(
+                            _file_entry(
+                                path,
+                                status="error",
+                                pages=result.pages,
+                                chars=0,
+                                duration_s=time.monotonic() - file_start,
+                                warnings=warnings,
+                                error=error_dict(EMPTY_OUTPUT_CODE, message),
+                            )
+                        )
+                        _report_file_error(json_mode, str(path), message)
+                        continue
+                    if not any(w.startswith(f"{EMPTY_OUTPUT_CODE}:") for w in warnings):
+                        warnings.append(
+                            empty_output_warning(selected_engine.name, allow_empty=True)
+                        )
                 if extract_images and not is_image_input(path):
                     images = extract_pdf_images(
                         path,
@@ -785,7 +1084,7 @@ def convert(
                         output_path,
                     )
                     if verbose:
-                        console.print(f"[cyan]Obrazy:[/] wyciągnięto {len(images)}")
+                        out.print(f"[cyan]Obrazy:[/] wyciągnięto {len(images)}")
                 exported_path = _export_result(result.markdown, output_path, selected_epub_backend)
                 _record_history_safely(
                     input_path=path,
@@ -797,9 +1096,34 @@ def convert(
                     duration_s=time.monotonic() - file_start,
                 )
                 converted += 1
+                entries.append(
+                    _file_entry(
+                        path,
+                        status="ok",
+                        output=exported_path,
+                        pages=result.pages,
+                        chars=len(result.markdown),
+                        duration_s=time.monotonic() - file_start,
+                        warnings=warnings,
+                    )
+                )
                 if verbose:
-                    console.print(f"[green]Zapisano:[/] {exported_path}")
-            except (ConversionError, RuntimeError, OSError) as exc:
+                    out.print(f"[green]Zapisano:[/] {exported_path}")
+            except Exception as exc:
+                # Każdy wyjątek pliku (także nieoczekiwany) kończy TEN plik błędem, a batch
+                # leci dalej — inaczej `--json` nie dałby dokumentu z wynikami pozostałych.
+                if not isinstance(exc, (ConversionError, RuntimeError, OSError)):
+                    log_unexpected(
+                        exc, f"Nieobsłużony błąd konwersji pliku {path}", current_secrets()
+                    )
+                entries.append(
+                    _file_entry(
+                        path,
+                        status="error",
+                        duration_s=time.monotonic() - file_start,
+                        error=error_dict(error_code_for(exc), str(exc)),
+                    )
+                )
                 _record_history_safely(
                     input_path=path,
                     engine=selected_engine.name,
@@ -811,11 +1135,18 @@ def convert(
                     error_msg=str(exc),
                 )
                 failures.append(f"{path}: {exc}")
-                console.print(f"[red]Błąd:[/] {path}: {exc}")
+                _report_file_error(json_mode, str(path), str(exc))
             finally:
                 progress.remove_task(task_id)
 
     elapsed = time.monotonic() - total_start
+    if json_mode:
+        emit_result(
+            _json_data(entries, llm=llm_provider, plan=None, elapsed=elapsed),
+            exit_code=EXIT_FAILED if failures else 0,
+            error=_conversion_failed(len(failures), len(input_files)) if failures else None,
+        )
+        return
     console.print(
         Panel(
             f"Pliki: {converted}/{len(input_files)}\n"
@@ -825,7 +1156,7 @@ def convert(
         )
     )
     if failures:
-        raise click.ClickException("; ".join(failures))
+        raise CliError("; ".join(failures), "conversion_failed")
 
 
 @cli.command()
@@ -845,6 +1176,8 @@ def convert(
     help="Dostawca LLM do --llm-score (domyślnie pierwszy dostępny).",
 )
 @click.option("--llm-model", help="Model LLM do --llm-score.")
+@click.option("--allow-empty", is_flag=True, help=ALLOW_EMPTY_HELP)
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.option("--verbose", "-v", is_flag=True, help="Szczegółowy output.")
 @click.pass_context
 def compare(
@@ -855,14 +1188,23 @@ def compare(
     llm_score: bool,
     llm_name: str | None,
     llm_model: str | None,
+    allow_empty: bool,
+    json_mode: bool,
     verbose: bool,
 ) -> None:
-    """Konwertuje plik WSZYSTKIMI dostępnymi silnikami i porównuje metryki."""
+    """Konwertuje plik WSZYSTKIMI dostępnymi silnikami i porównuje metryki.
+
+    Kody wyjścia: 0 — wszystkie uruchomione silniki dały wynik, 1 — co najmniej
+    jeden silnik zakończył się błędem (pusty wynik to błąd empty_output; udane
+    wyniki zostają zapisane), 2 — błąd użycia. Silniki pominięte jako niedostępne
+    nie są błędem.
+    """
+    out = _human_console(json_mode)
     if verbose:
         setup_logging(verbose=True)
     path = Path(file)
     if not path.exists():
-        raise click.ClickException(f"Plik nie istnieje: {file}")
+        raise CliUsageError(f"Plik nie istnieje: {file}", "file_not_found")
     _validate_input_formats([path])
 
     available = engine_registry.get_available()
@@ -875,7 +1217,7 @@ def compare(
     else:
         usable = available
     if not usable:
-        raise click.ClickException("Brak dostępnych silników do porównania.")
+        raise CliError("Brak dostępnych silników do porównania.", "engine_unavailable")
 
     out_dir = Path(output_dir) if output_dir else path.parent
 
@@ -887,11 +1229,11 @@ def compare(
             candidates = llm_registry.get_available()
             provider = candidates[0].bind_model(llm_model) if candidates else None
         if provider is None:
-            console.print("[yellow]Uwaga:[/] --llm-score pominięte — brak dostępnego dostawcy LLM.")
+            out.print("[yellow]Uwaga:[/] --llm-score pominięte — brak dostępnego dostawcy LLM.")
         else:
             llm_scorer = make_llm_scorer(provider)
             if verbose:
-                console.print(f"[cyan]Ocena LLM:[/] {provider.name}")
+                out.print(f"[cyan]Ocena LLM:[/] {provider.name}")
 
     converter = Converter()
     results: list[EngineComparison] = []
@@ -899,7 +1241,7 @@ def compare(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
         TimeElapsedColumn(),
-        console=console,
+        console=out,
     ) as progress:
         for engine in usable:
             task_id = progress.add_task(f"Konwertuję {engine.name}", total=None)
@@ -911,17 +1253,65 @@ def compare(
                     lang=lang,
                     converter=converter,
                     llm_scorer=llm_scorer,
+                    allow_empty=allow_empty,
                 )
             )
             progress.remove_task(task_id)
+
+    # Kod 1, gdy KTÓRYKOLWIEK uruchomiony silnik zakończył się błędem — udane wyniki zostają
+    # na dysku. Silniki pominięte jako niedostępne (`unavailable`) błędem nie są.
+    ok_count = sum(1 for result in results if result.status == "ok")
+    failed_count = len(results) - ok_count
+    if json_mode:
+        for result in results:
+            if result.status == "error":
+                _report_file_error(True, result.engine, result.error or "")
+        data = {
+            "input": str(path),
+            "output_dir": str(out_dir),
+            "allow_empty": allow_empty,
+            "engines": [
+                {
+                    "engine": result.engine,
+                    "status": result.status,
+                    "output": str(result.output_path) if result.output_path else None,
+                    "duration_s": round(result.duration_s, 3),
+                    "chars": result.metrics.chars if result.metrics else None,
+                    "headings": result.metrics.headings if result.metrics else None,
+                    "tables": result.metrics.tables if result.metrics else None,
+                    "llm_score": result.llm_score,
+                    "error": (
+                        error_dict(result.error_code or "internal_error", result.error or "")
+                        if result.status == "error"
+                        else None
+                    ),
+                }
+                for result in results
+            ],
+            "skipped": unavailable,
+            "summary": {"total": len(results), "ok": ok_count, "failed": failed_count},
+        }
+        emit_result(
+            data,
+            exit_code=EXIT_FAILED if failed_count else 0,
+            error=(
+                _conversion_failed(failed_count, len(results), "silników") if failed_count else None
+            ),
+        )
+        return
 
     _print_comparison(path, results, unavailable, scored=llm_scorer is not None)
     for result in results:
         if result.status == "error":
             console.print(f"[red]Błąd ({result.engine}):[/] {result.error}")
 
-    if not any(result.status == "ok" for result in results):
-        raise click.ClickException("Żaden silnik nie skonwertował pliku.")
+    if not ok_count:
+        raise CliError("Żaden silnik nie skonwertował pliku.", "conversion_failed")
+    if failed_count:
+        raise CliError(
+            f"Nieudane silniki: {failed_count} z {len(results)} (udane wyniki zostały zapisane).",
+            "conversion_failed",
+        )
 
 
 @cli.command()
@@ -963,23 +1353,77 @@ def forms(file: str, output_format: str, output: str | None) -> None:
 
 
 @cli.command("list-engines")
-def list_engines() -> None:
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+def list_engines(json_mode: bool) -> None:
     """Wyświetla dostępne i znane silniki konwersji."""
+    if json_mode:
+        emit_result({"engines": _engine_rows(detect_hardware())})
+        return
     _print_engine_table()
 
 
 @cli.command("list-llm")
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.pass_context
-def list_llm(ctx: click.Context) -> None:
+def list_llm(ctx: click.Context, json_mode: bool) -> None:
     """Wyświetla status dostawców LLM."""
     settings: Settings = ctx.obj["settings"]
+    if json_mode:
+        emit_result({"providers": _llm_rows(settings)})
+        return
     _print_llm_table(settings)
 
 
+def _profile_rows() -> list[dict[str, Any]]:
+    """Profile/presety jako dane `list-profiles --json`; błędny profil ma `valid: false`."""
+    from pdf2md.scan.profiles import list_profiles, load_profile
+
+    rows: list[dict[str, Any]] = []
+    for name in list_profiles():
+        try:
+            profile = load_profile(name)
+        except Exception as exc:
+            rows.append(
+                {
+                    "name": name,
+                    "valid": False,
+                    "engine": None,
+                    "lang": None,
+                    "llm": None,
+                    "dpi": None,
+                    "ocr": None,
+                    "epub": None,
+                    "error": str(exc),
+                }
+            )
+            continue
+        conversion = profile.conversion
+        cleanup_model = profile.llm_cleanup.model if profile.llm_cleanup.enabled else None
+        rows.append(
+            {
+                "name": name,
+                "valid": True,
+                "engine": conversion.engine or None,
+                "lang": conversion.lang or None,
+                "llm": conversion.llm or cleanup_model or None,
+                "dpi": profile.dpi,
+                "ocr": profile.ocr.engine or profile.ocr.primary or None,
+                "epub": bool(profile.output.epub),
+                "error": None,
+            }
+        )
+    return rows
+
+
 @cli.command("list-profiles")
-def list_profiles_cmd() -> None:
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+def list_profiles_cmd(json_mode: bool) -> None:
     """Wyświetla dostępne profile/presety (wbudowane + użytkownika)."""
     from pdf2md.scan.profiles import list_profiles, load_profile
+
+    if json_mode:
+        emit_result({"profiles": _profile_rows()})
+        return
 
     table = Table(title="Profile i presety")
     table.add_column("Profil")
@@ -1084,9 +1528,23 @@ def history_cmd(
     "--output", "-o", "output_dir", default="output", show_default=True, help="Katalog wyjściowy."
 )
 @click.option("--keep-work", is_flag=True, help="Zachowaj katalog roboczy work/ (debug).")
+@click.option("--allow-empty", is_flag=True, help=ALLOW_EMPTY_HELP)
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.option("--verbose", "-v", is_flag=True, help="Szczegółowy output.")
-def scan(pdf: str, profile: str, output_dir: str, keep_work: bool, verbose: bool) -> None:
-    """Składa skan książki do Markdown/EPUB wg profilu (preprocessing→OCR→korekta→eksport)."""
+def scan(
+    pdf: str,
+    profile: str,
+    output_dir: str,
+    keep_work: bool,
+    allow_empty: bool,
+    json_mode: bool,
+    verbose: bool,
+) -> None:
+    """Składa skan książki do Markdown/EPUB wg profilu (preprocessing→OCR→korekta→eksport).
+
+    Kody wyjścia: 0 — sukces, 1 — konwersja nieudana (w tym pusty wynik: empty_output),
+    2 — błąd użycia.
+    """
     if verbose:
         setup_logging(verbose=True)
 
@@ -1095,30 +1553,39 @@ def scan(pdf: str, profile: str, output_dir: str, keep_work: bool, verbose: bool
     try:
         prof = load_profile(profile)
     except ProfileError as exc:
-        raise click.ClickException(str(exc)) from exc
+        raise CliUsageError(str(exc), "invalid_profile") from exc
 
     pdf_path = Path(pdf)
     if not pdf_path.exists():
-        raise click.ClickException(f"Plik nie istnieje: {pdf}")
+        raise CliUsageError(f"Plik nie istnieje: {pdf}", "file_not_found")
 
-    engine = _find_engine("scan-pipeline")
-    if engine is None:
-        raise click.ClickException("Silnik Scan Pipeline nie jest zarejestrowany.")
+    found_engine = _find_engine("scan-pipeline")
+    if found_engine is None:
+        raise CliError("Silnik Scan Pipeline nie jest zarejestrowany.", "engine_unavailable")
+    engine: ConversionEngine = found_engine
     if not engine.is_available():
-        raise click.ClickException(
+        raise CliError(
             "Silnik Scan Pipeline nie jest dostępny — wymaga GPU i silnika VLM-OCR "
-            "(zob. INSTALL.md)."
+            "(zob. INSTALL.md).",
+            "engine_unavailable",
         )
 
-    start = time.monotonic()
-    try:
-        result = engine.convert(
-            str(pdf_path),
-            output_dir=output_dir,
-            profile=prof.model_dump(),
-            keep_work=keep_work,
-        )
-    except (RuntimeError, OSError, ConversionError) as exc:
+    def _scan_data(entry: dict[str, Any], metadata: dict[str, object]) -> dict[str, Any]:
+        chapters = metadata.get("chapters")
+        return {
+            "engine": engine.name,
+            "profile": prof.name,
+            "allow_empty": allow_empty,
+            "file": entry,
+            "chapters": chapters if isinstance(chapters, int) else None,
+            "epub": str(metadata.get("epub_path") or "") or None,
+            "report": str(metadata.get("report_path") or "") or None,
+        }
+
+    def _fail(
+        message: str, code: str, entry: dict[str, Any], metadata: dict[str, object]
+    ) -> NoReturn:
+        """Kończy komendę błędem pliku: historia, JSON (przy `--json`) i kod wyjścia 1."""
         _record_history_safely(
             input_path=pdf_path,
             engine=engine.name,
@@ -1127,20 +1594,83 @@ def scan(pdf: str, profile: str, output_dir: str, keep_work: bool, verbose: bool
             output_path=output_dir,
             status="error",
             duration_s=time.monotonic() - start,
-            error_msg=str(exc),
+            error_msg=message,
         )
-        raise click.ClickException(str(exc)) from exc
+        if json_mode:
+            _report_file_error(True, str(pdf_path), message)
+            emit_result(
+                _scan_data(entry, metadata),
+                exit_code=EXIT_FAILED,
+                error=_conversion_failed(1, 1),
+            )
+        raise CliError(message, code)
+
+    start = time.monotonic()
+    try:
+        result = engine.convert(
+            str(pdf_path),
+            output_dir=output_dir,
+            profile=prof.model_dump(),
+            keep_work=keep_work,
+            # Bez allow_empty silnik nie eksportuje pustej książki, więc istniejące
+            # book.md/EPUB/raport z poprzedniego przebiegu nie są nadpisywane.
+            allow_empty=allow_empty,
+        )
+    except Exception as exc:
+        if not isinstance(exc, (RuntimeError, OSError, ConversionError)):
+            if not json_mode:
+                raise  # tryb tekstowy: nieoczekiwany wyjątek zachowuje dotychczasowy ślad
+            log_unexpected(
+                exc, f"Nieobsłużony błąd Scan Pipeline dla {pdf_path}", current_secrets()
+            )
+        code = error_code_for(exc)
+        failed_entry = _file_entry(
+            pdf_path,
+            status="error",
+            duration_s=time.monotonic() - start,
+            error=error_dict(code, str(exc)),
+        )
+        _fail(str(exc), code, failed_entry, {})
 
     elapsed = time.monotonic() - start
+    book_md = result.metadata.get("book_md_path")
+    warnings = list(result.warnings)
+    if not result.markdown.strip():
+        if not allow_empty:
+            message = f"{empty_output_message(engine.name)} {ALLOW_EMPTY_HINT}"
+            empty_entry = _file_entry(
+                pdf_path,
+                status="error",
+                pages=result.pages,
+                chars=0,
+                duration_s=elapsed,
+                warnings=warnings,
+                error=error_dict(EMPTY_OUTPUT_CODE, message),
+            )
+            _fail(message, EMPTY_OUTPUT_CODE, empty_entry, result.metadata)
+        if not any(w.startswith(f"{EMPTY_OUTPUT_CODE}:") for w in warnings):
+            warnings.append(empty_output_warning(engine.name, allow_empty=True))
     _record_history_safely(
         input_path=pdf_path,
         engine=engine.name,
         llm_provider=None,
         llm_mode=f"scan:{prof.name}",
-        output_path=str(result.metadata.get("book_md_path") or output_dir),
+        output_path=str(book_md or output_dir),
         status="ok",
         duration_s=elapsed,
     )
+    if json_mode:
+        ok_entry = _file_entry(
+            pdf_path,
+            status="ok",
+            output=str(book_md) if book_md else None,
+            pages=result.pages,
+            chars=len(result.markdown),
+            duration_s=elapsed,
+            warnings=warnings,
+        )
+        emit_result(_scan_data(ok_entry, result.metadata))
+        return
     console.print(
         Panel(
             f"Profil: {prof.name}\n"
@@ -1161,11 +1691,16 @@ def scan(pdf: str, profile: str, output_dir: str, keep_work: bool, verbose: bool
     help="Deterministyczne wyjście pod snapshoty: bez kolorów ANSI i ze stałą szerokością "
     "(można też ustawić zmienną środowiskową DOCTOR_PLAIN=1).",
 )
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.pass_context
-def doctor(ctx: click.Context, plain: bool) -> None:
+def doctor(ctx: click.Context, plain: bool, json_mode: bool) -> None:
     """Diagnozuje środowisko uruchomieniowe."""
     settings: Settings = ctx.obj["settings"]
     deps = check_all()
+
+    if json_mode:
+        emit_result(_doctor_data(deps, detect_hardware(), settings))
+        return
 
     plain = plain or _env_flag("DOCTOR_PLAIN")
     out = _plain_console() if plain else console

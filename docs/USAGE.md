@@ -94,7 +94,22 @@ pdf2md convert FILES... [OPTIONS]
 | `--lang` | Jezyk OCR, domyslnie `pol+eng`. |
 | `--password` | Haslo do zaszyfrowanych PDF-ow w tym uruchomieniu. Zaszyfrowany plik bez hasla → czytelny blad. W GUI haslo pyta osobny dialog. |
 | `--dry-run` | Pokazuje plan konwersji bez zapisu plikow. |
+| `--allow-empty` | Dopuszcza pusty wynik. Domyslnie pusty Markdown to blad `empty_output` (kod wyjscia 1, plik nie jest zapisywany). |
+| `--json` | Tryb maszynowy: na stdout wylacznie jeden dokument JSON, dzienniki na stderr. Zob. [Tryb maszynowy](#tryb-maszynowy---json). |
 | `--verbose`, `-v` | Wlacza bardziej szczegolowy output. |
+
+Kody wyjscia: `0` — wszystkie pliki udane, `1` — co najmniej jeden plik nieudany (takze pusty
+wynik), `2` — blad uzycia. Pelna lista kodow: [Kody wyjscia i kody bledow](#kody-wyjscia-i-kody-bledow).
+
+**Pusty wynik (`empty_output`).** Jesli silnik zwroci pusty Markdown (`markdown.strip() == ""`) —
+typowo skan bez warstwy tekstowej przetwarzany silnikiem bez OCR — plik jest liczony jako
+**nieudany**: wynik nie jest zapisywany (istniejacy plik wyjsciowy nie jest nadpisywany), obrazy
+z `--extract-images` nie sa wyciagane, historia dostaje wpis bledu, a komenda konczy sie kodem `1`.
+`--allow-empty` przywraca zapis pustego pliku i kod `0` (w JSON plik ma wtedy ostrzezenie
+`empty_output: ...` w `warnings`). Pusty wynik silnika nie jest wysylany do LLM
+(post-processing jest pomijany). To samo dotyczy `compare`, `scan`, biblioteki (`Converter`
+dopisuje ostrzezenie `empty_output: ...` do `result.warnings` i nie zapisuje pliku) oraz GUI
+(plik trafia do bledow z komunikatem „Pusty wynik konwersji (empty_output)…”).
 
 Przyklady:
 
@@ -161,11 +176,17 @@ pdf2md compare FILE [OPTIONS]
 | `--llm-score` | Ocena jakosci kazdego wyniku przez LLM (0–100). Domyslnie wylaczone. |
 | `--llm` | Dostawca LLM do `--llm-score` (domyslnie pierwszy dostepny). |
 | `--llm-model` | Model LLM do `--llm-score`. |
+| `--allow-empty` | Dopuszcza pusty wynik silnika (domyslnie: blad `empty_output`, plik nie powstaje). |
+| `--json` | Tryb maszynowy — zob. [Tryb maszynowy](#tryb-maszynowy---json). |
 | `--verbose`, `-v` | Szczegolowy output. |
 
 Kazdy silnik zapisuje swoj wynik jako `<plik>_<silnik>.md`, a tabela pokazuje czas konwersji,
 liczbe znakow, liczbe naglowkow i tabel. Silniki niedostepne (GPU/usluga) sa pomijane z adnotacja,
-a blad jednego silnika nie przerywa calego porownania.
+a blad jednego silnika nie przerywa calego porownania. Silnik, ktory zwrocil pusty Markdown, jest
+liczony jako blad (`empty_output`). Kody wyjscia: `0` — kazdy uruchomiony silnik dal wynik,
+`1` — co najmniej jeden uruchomiony silnik zakonczyl sie bledem (wyniki udanych silnikow zostaja
+zapisane) albo brak dostepnych silnikow, `2` — blad uzycia. Silnik pominiety jako niedostepny
+(`skipped`) sam w sobie nie jest bledem.
 
 ```bash
 pdf2md compare dokument.pdf --output-dir ./porownanie
@@ -197,12 +218,34 @@ i czyste zakonczenie (exit 0), zeby dobrze zachowywac sie w skryptach.
 pdf2md forms formularz.pdf --format json --output pola.json
 ```
 
+### `pdf2md scan`
+
+Sklada skan ksiazki do Markdown/EPUB wedlug profilu (Scan Pipeline).
+
+```bash
+pdf2md scan FILE [OPTIONS]
+```
+
+| Opcja | Znaczenie |
+|---|---|
+| `--profile`, `-p` | Profil skanowania, domyslnie `balanced`. |
+| `--output`, `-o` | Katalog wyjsciowy, domyslnie `output`. |
+| `--keep-work` | Zachowuje katalog roboczy `work/` (debug). |
+| `--allow-empty` | Dopuszcza pusty wynik (domyslnie: blad `empty_output`, kod wyjscia 1). |
+| `--json` | Tryb maszynowy — zob. [Tryb maszynowy](#tryb-maszynowy---json). |
+| `--verbose`, `-v` | Szczegolowy output. |
+
+Kody wyjscia: `0` — sukces, `1` — konwersja nieudana (takze pusty wynik) albo silnik niedostepny,
+`2` — blad uzycia. Przy `empty_output` Scan Pipeline niczego nie eksportuje: `book.md`, EPUB
+i raport nie powstaja, a pliki istniejace z wczesniejszego uruchomienia nie sa nadpisywane.
+
 ### `pdf2md list-engines`
 
 Pokazuje katalog znanych silnikow, status instalacji, OCR, LLM, licencje i podpowiedz instalacji.
 
 ```bash
 pdf2md list-engines
+pdf2md list-engines --json
 ```
 
 ### `pdf2md list-llm`
@@ -211,6 +254,16 @@ Pokazuje status dostawcow LLM, domyslne modele i wymagania kluczy API.
 
 ```bash
 pdf2md list-llm
+pdf2md list-llm --json
+```
+
+### `pdf2md list-profiles`
+
+Pokazuje profile skanowania i presety konwersji (wbudowane + uzytkownika).
+
+```bash
+pdf2md list-profiles
+pdf2md list-profiles --json
 ```
 
 ### `pdf2md doctor`
@@ -231,6 +284,187 @@ pdf2md doctor
 ```
 
 To polecenie jest pierwszym miejscem do sprawdzenia problemow typu: CUDA jest widoczna dla PyTorcha, ale kernel dla danej karty nie istnieje i silnik musi przejsc na CPU.
+
+`pdf2md doctor --json` zwraca ten sam raport jako JSON (ma pierwszenstwo przed `--plain`).
+Klucze API sa w nim raportowane wylacznie jako `true`/`false` (ustawiony / brak) — bez maski sekretu.
+
+### Tryb maszynowy (`--json`)
+
+Opcje `--json` maja komendy: `convert`, `scan`, `compare`, `list-engines`, `list-llm`,
+`list-profiles`, `doctor`. Zasady:
+
+- na **stdout** trafia **wylacznie jeden dokument JSON** (zakonczony znakiem nowej linii) —
+  takze przy bledzie uzycia (np. brak argumentu, nieznana opcja, nieznana komenda), bledzie
+  nieoczekiwanym i przerwaniu (Ctrl+C);
+- dokument jest czystym ASCII: znaki spoza ASCII sa zapisane jako `\uXXXX`, wiec wynik nie zalezy
+  od kodowania stdout (UTF-8, CP1252, ASCII);
+- dzienniki, pasek postepu, komunikaty bledow (`Error: ...`, `Blad: <plik>: ...`) i wszystko, co
+  silnik wypisze na stdout — `print`, bezposredni zapis na deskryptor 1 (`os.write(1, ...)`,
+  biblioteki C) oraz wyjscie procesow potomnych — idzie na **stderr**; stderr nie jest wyciszany.
+  Na czas komendy deskryptor 1 jest przekierowany na stderr i po niej przywracany (na Windows
+  razem z uchwytem `STD_OUTPUT_HANDLE`); gdy stdout jest podmieniony przez program osadzajacy
+  (np. `CliRunner`), przekierowanie dotyczy tylko `sys.stdout` Pythona;
+- `--json` razem z `--help` wypisuje zwykla pomoc;
+- komendy spoza listy (`forms`, `history`, `config`) nie maja opcji `--json` i dzialaja jak dotad:
+  jej uzycie to zwykly blad Clicka na stderr (kod 2), bez dokumentu JSON. `forms --format json`
+  pozostaje bez zmian;
+- wartosc `--password` i klucze API sa maskowane (`***`) w polach `message` i `warnings`.
+
+```bash
+pdf2md convert skan.pdf --engine pymupdf4llm --json > wynik.json 2> dziennik.log
+echo $?   # 1, gdy skan nie ma warstwy tekstowej (empty_output)
+```
+
+#### Koperta (wspolna dla wszystkich komend)
+
+Schemat ma wersje `schema_version: 1` i jest zamrozony testami (`tests/unit/test_cli_json.py`).
+Kazdy dokument ma dokladnie te klucze:
+
+| Klucz | Typ | Znaczenie |
+|---|---|---|
+| `schema_version` | int | Wersja schematu (`1`). Zmiana niekompatybilna podbija numer. |
+| `pdf2md_version` | string | Wersja pdf2md. |
+| `command` | string \| null | Nazwa komendy (`convert`, `list-engines`, ...); `null`, gdy komendy nie rozpoznano. |
+| `ok` | bool | `true` wtedy i tylko wtedy, gdy `exit_code == 0`. |
+| `exit_code` | int | Kod wyjscia procesu (`0`, `1`, `2`). |
+| `error` | object \| null | `null` przy sukcesie; inaczej obiekt z kluczami `code` (string — kod z tabel ponizej) i `message` (string — komunikat dla czlowieka). |
+| `data` | object \| null | Dane komendy (ponizej); `null`, gdy komenda nie doszla do wykonania (blad uzycia, silnik niedostepny, blad nieoczekiwany). |
+
+Przyklad (skan + silnik bez OCR):
+
+```json
+{
+  "schema_version": 1,
+  "pdf2md_version": "1.0.0",
+  "command": "convert",
+  "ok": false,
+  "exit_code": 1,
+  "error": {"code": "conversion_failed", "message": "Nieudane: 1 z 1 plików."},
+  "data": {
+    "engine": "PyMuPDF4LLM",
+    "llm": null,
+    "llm_mode": "none",
+    "dry_run": false,
+    "allow_empty": false,
+    "plan": null,
+    "files": [
+      {
+        "input": "skan.pdf",
+        "input_type": "pdf",
+        "pdf_type": null,
+        "status": "error",
+        "output": null,
+        "pages": 1,
+        "chars": 0,
+        "duration_s": 0.021,
+        "warnings": ["empty_output: silnik 'PyMuPDF4LLM' zwrócił pusty Markdown — wynik nie został zapisany."],
+        "error": {"code": "empty_output", "message": "Pusty wynik konwersji (empty_output): ..."}
+      }
+    ],
+    "summary": {"total": 1, "ok": 0, "failed": 1, "duration_s": 0.022}
+  }
+}
+```
+
+Przyklad jest pokazany czytelnie; w rzeczywistym wyjsciu znaki spoza ASCII sa zapisane jako
+`\uXXXX` (np. `zwrócił`) — kazdy parser JSON odczyta je tak samo.
+
+#### Kody wyjscia i kody bledow
+
+| Kod wyjscia | Znaczenie |
+|---|---|
+| `0` | Wszystko udane. |
+| `1` | Co najmniej jeden plik nieudany (takze `empty_output`) albo blad srodowiska/wykonania (silnik lub LLM niedostepny, blad nieoczekiwany). |
+| `2` | Blad uzycia — nic nie zostalo przetworzone. |
+
+Kody wyjscia obowiazuja takze **bez** `--json` (zmiana: bledy uzycia `convert`/`scan`/`compare`
+konczyly sie dotad kodem `1`). Komendy `forms`, `history` i `config` zachowuja dotychczasowe kody.
+
+Kody w `error.code` na poziomie koperty:
+
+| `error.code` | Kod wyjscia | Kiedy |
+|---|---|---|
+| `usage_error` | 2 | Blad skladni wywolania: brak argumentu, nieznana opcja/komenda, zla wartosc opcji, `--output` razem z `--output-dir`. |
+| `file_not_found` | 2 | Plik wejsciowy nie istnieje. |
+| `no_input_files` | 2 | Wzorzec plikow nie pasuje do zadnego pliku. |
+| `unsupported_input` | 2 | Format wejscia inny niz PDF/JPG/PNG/TIFF. |
+| `unknown_engine` | 2 | Nieznany silnik (`--engine` albo z profilu/configu). |
+| `invalid_profile` | 2 | Profil nie istnieje albo jego YAML jest bledny. |
+| `unknown_llm` | 2 | Nieznany dostawca LLM (np. z profilu). |
+| `password_required` | 2 | PDF zaszyfrowany, a nie podano `--password`. |
+| `ocr_required` | 2 | Wejscie obrazowe z silnikiem bez OCR. |
+| `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`) albo brak dostepnych silnikow (`compare`). |
+| `llm_unavailable` | 1 | Wybrany dostawca LLM nie jest gotowy. |
+| `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`) albo co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`); szczegoly w `data`. |
+| `internal_error` | 1 | Nieoczekiwany wyjatek komendy (slad na stderr). |
+| `interrupted` | 1 | Przerwanie komendy (Ctrl+C); na stderr `Aborted!`. |
+| `error` | 1 | Inny blad zgloszony przez komende (rezerwa). |
+
+Kody w `error.code` pojedynczego pliku (`convert.files[]`, `scan.file`) i silnika (`compare.engines[]`):
+
+| `error.code` | Kiedy |
+|---|---|
+| `empty_output` | Silnik zwrocil pusty Markdown, a nie podano `--allow-empty`. |
+| `conversion_error` | Blad konwersji zgloszony przez pdf2md (`ConversionError`, np. zle haslo). |
+| `engine_error` | Blad wykonania silnika (`RuntimeError`). |
+| `io_error` | Blad wejscia/wyjscia (`OSError`, np. brak miejsca, brak uprawnien). |
+| `internal_error` | Inny, nieoczekiwany wyjatek (slad na stderr); pozostale pliki sa przetwarzane dalej. |
+
+#### `data` per komenda
+
+**`convert`** — `engine` (string), `llm` (string \| null — nazwa dostawcy), `llm_mode` (string),
+`dry_run` (bool), `allow_empty` (bool), `plan` (object \| null), `files` (lista), `summary`
+(`total`, `ok`, `failed` — int; `duration_s` — float).
+
+Wpis pliku (`files[]`, ten sam ksztalt ma `scan.file`):
+
+| Klucz | Typ | Znaczenie |
+|---|---|---|
+| `input` | string | Sciezka wejsciowa (jak podana). |
+| `input_type` | string | `pdf` albo `image`. |
+| `pdf_type` | string \| null | Typ PDF z detekcji — tylko w `--dry-run`, inaczej `null`. |
+| `status` | string | `ok`, `error` albo `planned` (`--dry-run`). |
+| `output` | string \| null | Sciezka zapisanego wyniku; `null` przy bledzie. W `--dry-run` planowana sciezka. |
+| `pages` | int \| null | Liczba stron; `null`, gdy silnik rzucil wyjatek. |
+| `chars` | int \| null | Dlugosc Markdown w znakach (`0` przy `empty_output`); `null` przy wyjatku i w `--dry-run`. |
+| `duration_s` | float | Czas przetwarzania pliku w sekundach. |
+| `warnings` | lista string | Ostrzezenia wyniku (np. `empty_output: ...`). |
+| `error` | object \| null | `{"code", "message"}` dla `status: "error"`, inaczej `null`. |
+
+`plan` (tylko `--dry-run`): `engine_available` (bool), `tools` (`tesseract`, `pandoc`, `calibre`,
+`ollama` — bool). W `--dry-run` `summary.ok` i `summary.failed` wynosza `0`.
+
+**`scan`** — `engine` (string), `profile` (string), `allow_empty` (bool), `file` (wpis pliku jak
+wyzej; `output` = sciezka `book.md`), `chapters` (int \| null), `epub` (string \| null),
+`report` (string \| null).
+
+**`compare`** — `input` (string), `output_dir` (string), `allow_empty` (bool), `engines` (lista),
+`skipped` (lista string — silniki pominiete jako niedostepne), `summary` (`total`, `ok`, `failed`
+— int). Wpis silnika: `engine` (string), `status` (`ok` \| `error`), `output` (string \| null),
+`duration_s` (float), `chars`, `headings`, `tables` (int \| null), `llm_score` (int \| null),
+`error` (object \| null). `ok: true` (kod 0), gdy zaden uruchomiony silnik nie zakonczyl sie bledem
+(`summary.failed == 0`); silniki z listy `skipped` nie sa liczone.
+
+**`list-engines`** — `engines`: lista obiektow z kluczami `key`, `name` (string), `available`
+(bool), `status` (`available` \| `not_installed` \| `server_unreachable` \| `requires_linux`),
+`feasibility` (string — opis wykonalnosci na wykrytym sprzecie), `scope` (string), `ocr`, `gpu`,
+`llm` (bool), `license` (string), `min_vram_gb` (liczba), `description`, `hint` (string).
+
+**`list-llm`** — `providers`: lista obiektow z kluczami `key`, `name` (string), `available` (bool),
+`status` (`ready` \| `missing_api_key` \| `unavailable`), `model` (string), `requires_api_key`
+(bool), `description` (string).
+
+**`list-profiles`** — `profiles`: lista obiektow z kluczami `name` (string), `valid` (bool),
+`engine`, `lang`, `llm` (string \| null), `dpi` (int \| null), `ocr` (string \| null), `epub`
+(bool \| null), `error` (string \| null). Profil z blednym YAML ma `valid: false`, opis w `error`
+i pozostale pola `null`.
+
+**`doctor`** — `system` (`os`, `python`, `platform` — string), `gpu` (`torch_available`,
+`cuda_available`, `cuda_usable` — bool; `cuda_version`, `device` — string \| null; `vram_gb` —
+liczba \| null; `state`, `summary` — string), `tools` (`tesseract`: `available` bool, `version`
+string \| null, `languages` lista string; `poppler`, `pandoc`, `calibre` — bool), `ollama`
+(`available` bool, `models` lista string, posortowana), `engines` (jak w `list-engines`),
+`api_keys` (`anthropic`, `openai`, `gemini` — bool: czy klucz jest ustawiony).
 
 ### `pdf2md config`
 

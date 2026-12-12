@@ -1,0 +1,1539 @@
+"""Testy trybu maszynowego CLI (E02): `--json`, kody wyjścia i błąd `empty_output`.
+
+Wszystkie silniki są atrapami — bez sieci, GPU i prawdziwych modeli. Atrapa „bez OCR"
+(`TextLayerEngine`) czyta wyłącznie warstwę tekstową PDF przez `pypdf` (zależność bazowa),
+więc dla skanu `tests/fixtures/test_scan.pdf` uczciwie zwraca pusty Markdown.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pypdf
+import pytest
+from click.testing import CliRunner, Result
+
+from pdf2md.cli.main import cli
+from pdf2md.core import config, history
+from pdf2md.core.converter import ConversionError
+from pdf2md.core.registry import engine_registry
+from pdf2md.detection.hardware import HardwareInfo
+from pdf2md.engines.base import ConversionEngine, ConversionResult
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+SCAN_PDF = FIXTURES / "test_scan.pdf"
+TEXT_PDF = FIXTURES / "test_text_1page.pdf"
+
+#: Zamrożona koperta — identyczna dla każdej komendy i każdego wyniku (także błędu użycia).
+ENVELOPE_KEYS = {"schema_version", "pdf2md_version", "command", "ok", "exit_code", "error", "data"}
+ERROR_KEYS = {"code", "message"}
+
+FILE_KEYS = {
+    "input",
+    "input_type",
+    "pdf_type",
+    "status",
+    "output",
+    "pages",
+    "chars",
+    "duration_s",
+    "warnings",
+    "error",
+}
+CONVERT_KEYS = {"engine", "llm", "llm_mode", "dry_run", "allow_empty", "plan", "files", "summary"}
+CONVERT_SUMMARY_KEYS = {"total", "ok", "failed", "duration_s"}
+PLAN_KEYS = {"engine_available", "tools"}
+PLAN_TOOLS_KEYS = {"tesseract", "pandoc", "calibre", "ollama"}
+SCAN_KEYS = {"engine", "profile", "allow_empty", "file", "chapters", "epub", "report"}
+COMPARE_KEYS = {"input", "output_dir", "allow_empty", "engines", "skipped", "summary"}
+COMPARE_ENGINE_KEYS = {
+    "engine",
+    "status",
+    "output",
+    "duration_s",
+    "chars",
+    "headings",
+    "tables",
+    "llm_score",
+    "error",
+}
+COMPARE_SUMMARY_KEYS = {"total", "ok", "failed"}
+ENGINE_ROW_KEYS = {
+    "key",
+    "name",
+    "available",
+    "status",
+    "feasibility",
+    "scope",
+    "ocr",
+    "gpu",
+    "llm",
+    "license",
+    "min_vram_gb",
+    "description",
+    "hint",
+}
+ENGINE_STATUSES = {"available", "not_installed", "server_unreachable", "requires_linux"}
+LLM_ROW_KEYS = {
+    "key",
+    "name",
+    "available",
+    "status",
+    "model",
+    "requires_api_key",
+    "description",
+}
+LLM_STATUSES = {"ready", "missing_api_key", "unavailable"}
+PROFILE_ROW_KEYS = {"name", "valid", "engine", "lang", "llm", "dpi", "ocr", "epub", "error"}
+DOCTOR_KEYS = {"system", "gpu", "tools", "ollama", "engines", "api_keys"}
+DOCTOR_SYSTEM_KEYS = {"os", "python", "platform"}
+DOCTOR_GPU_KEYS = {
+    "torch_available",
+    "cuda_available",
+    "cuda_usable",
+    "cuda_version",
+    "device",
+    "vram_gb",
+    "state",
+    "summary",
+}
+DOCTOR_TOOLS_KEYS = {"tesseract", "poppler", "pandoc", "calibre"}
+DOCTOR_TESSERACT_KEYS = {"available", "version", "languages"}
+DOCTOR_OLLAMA_KEYS = {"available", "models"}
+DOCTOR_API_KEYS = {"anthropic", "openai", "gemini"}
+
+
+class FakeEngine(ConversionEngine):
+    """Silnik-atrapa: stały Markdown, wyjątek albo szum na stdout."""
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        markdown: str = "# Tytuł\n\ntekst\n",
+        available: bool = True,
+        ocr: bool = False,
+        raises: Exception | None = None,
+        noise: str = "",
+        metadata: dict[str, object] | None = None,
+    ) -> None:
+        self.name = name
+        self.description = "atrapa"
+        self.supports_ocr = ocr
+        self.supports_llm = False
+        self.requires_gpu = False
+        self._markdown = markdown
+        self._available = available
+        self._raises = raises
+        self._noise = noise
+        self._metadata = metadata or {}
+        self.calls: list[tuple[str, dict[str, object]]] = []
+
+    def is_available(self) -> bool:
+        return self._available
+
+    def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+        self.calls.append((pdf_path, kwargs))
+        if self._noise:
+            print(self._noise)  # biblioteka silnika pisząca na stdout
+        if self._raises is not None:
+            raise self._raises
+        return ConversionResult(
+            markdown=self._markdown,
+            engine_used=self.name,
+            pages=1,
+            metadata=dict(self._metadata),
+        )
+
+
+class TextLayerEngine(ConversionEngine):
+    """Atrapa silnika BEZ OCR: zwraca tylko warstwę tekstową PDF (pypdf), jak PyMuPDF4LLM.
+
+    Plik o nazwie zaczynającej się od ``boom`` wywołuje wyjątek silnika (scenariusz batch).
+    """
+
+    name = "TextLayer"
+    description = "atrapa bez OCR"
+    supports_ocr = False
+    supports_llm = False
+
+    def is_available(self) -> bool:
+        return True
+
+    def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+        if Path(pdf_path).name.startswith("boom"):
+            raise RuntimeError("silnik padł")
+        reader = pypdf.PdfReader(pdf_path)
+        text = "\n\n".join((page.extract_text() or "").strip() for page in reader.pages)
+        return ConversionResult(markdown=text, engine_used=self.name, pages=len(reader.pages))
+
+
+def _fake_dependencies() -> dict[str, Any]:
+    return {
+        "system": {"os": "Linux", "platform": "Linux-test", "python": "3.13"},
+        "gpu": {
+            "torch_available": False,
+            "cuda_available": False,
+            "cuda_usable": False,
+            "device_name": "",
+            "cuda_version": "",
+        },
+        "tesseract": {"available": True, "version": "5.3.0", "languages": ["eng", "pol"]},
+        "poppler": True,
+        "pandoc": False,
+        "calibre": False,
+        "ollama": {"available": True, "models": ["qwen3:14b", "gemma3:4b"]},
+    }
+
+
+@pytest.fixture()
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Izoluje config, profile użytkownika, sondy środowiska i rejestr silników."""
+    import pdf2md.engines  # noqa: F401 — rejestracja prawdziwych silników PRZED podmianą listy
+    from pdf2md.scan import profiles
+
+    config_dir = tmp_path / "config"
+    monkeypatch.setattr(config, "_CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config, "_CONFIG_FILE", config_dir / "config.toml")
+    monkeypatch.setattr(config, "_settings_cache", None)
+    monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False: None)
+    monkeypatch.setattr(
+        "pdf2md.llm.ollama_provider.OllamaProvider.is_available", lambda self: False
+    )
+    monkeypatch.setattr("pdf2md.cli.main.check_all", _fake_dependencies)
+    monkeypatch.setattr(
+        "pdf2md.cli.main.detect_hardware",
+        lambda: HardwareInfo(state="no_gpu", name="", vram_gb=None, arch="", driver_cuda=""),
+    )
+    monkeypatch.setattr(engine_registry, "_engines", [TextLayerEngine()])
+    return tmp_path
+
+
+def _use_engines(monkeypatch: pytest.MonkeyPatch, *engines: ConversionEngine) -> None:
+    monkeypatch.setattr(engine_registry, "_engines", list(engines))
+
+
+def _copy(src: Path, dst: Path) -> Path:
+    dst.write_bytes(src.read_bytes())
+    return dst
+
+
+def _run(*args: str) -> Result:
+    return CliRunner().invoke(cli, list(args))
+
+
+def _payload(result: Result) -> dict[str, Any]:
+    """Cały stdout musi być DOKŁADNIE jednym dokumentem JSON (json.loads odrzuca dopiski)."""
+    payload = json.loads(result.stdout)
+    assert isinstance(payload, dict)
+    assert set(payload) == ENVELOPE_KEYS
+    assert payload["schema_version"] == 1
+    assert isinstance(payload["pdf2md_version"], str)
+    assert payload["exit_code"] == result.exit_code
+    assert payload["ok"] is (result.exit_code == 0)
+    if payload["ok"]:
+        assert payload["error"] is None
+    else:
+        assert set(payload["error"]) == ERROR_KEYS
+        assert isinstance(payload["error"]["code"], str)
+        assert isinstance(payload["error"]["message"], str)
+    return payload
+
+
+def _assert_file_entry(entry: dict[str, Any]) -> None:
+    assert set(entry) == FILE_KEYS
+    assert entry["status"] in {"ok", "error", "planned"}
+    assert isinstance(entry["warnings"], list)
+    if entry["status"] == "error":
+        assert set(entry["error"]) == ERROR_KEYS
+    else:
+        assert entry["error"] is None
+
+
+# ── convert ──────────────────────────────────────────────────────────────────
+
+
+def test_convert_json_success_schema(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    data = payload["data"]
+    assert set(data) == CONVERT_KEYS
+    assert set(data["summary"]) == CONVERT_SUMMARY_KEYS
+    assert data["engine"] == "TextLayer"
+    assert data["llm"] is None
+    assert data["llm_mode"] == "none"
+    assert data["dry_run"] is False
+    assert data["allow_empty"] is False
+    assert data["plan"] is None
+    assert data["summary"]["total"] == 1
+    assert data["summary"]["ok"] == 1
+    assert data["summary"]["failed"] == 0
+    assert isinstance(data["summary"]["duration_s"], float)
+    (entry,) = data["files"]
+    _assert_file_entry(entry)
+    output = env / "tekst.md"
+    assert entry == {
+        "input": str(pdf),
+        "input_type": "pdf",
+        "pdf_type": None,
+        "status": "ok",
+        "output": str(output),
+        "pages": 1,
+        "chars": len(output.read_text(encoding="utf-8")),
+        "duration_s": entry["duration_s"],
+        "warnings": [],
+        "error": None,
+    }
+    assert isinstance(entry["duration_s"], float)
+    assert "Gillan" in output.read_text(encoding="utf-8")
+
+
+def test_convert_scan_without_ocr_is_empty_output_exit_1(env: Path) -> None:
+    """Definicja ukończenia E02: skan + silnik bez OCR → kod 1 i `empty_output`."""
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["error"]["code"] == "conversion_failed"
+    (entry,) = payload["data"]["files"]
+    _assert_file_entry(entry)
+    assert entry["status"] == "error"
+    assert entry["error"]["code"] == "empty_output"
+    assert entry["output"] is None
+    assert entry["chars"] == 0
+    assert payload["data"]["summary"]["failed"] == 1
+    assert not (env / "skan.md").exists()  # wadliwy wynik nie jest zapisywany
+    assert "empty_output" in result.stderr  # błąd nie jest przemilczany na stderr
+
+
+def test_convert_scan_without_ocr_text_mode_exit_1(env: Path) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer")
+
+    assert result.exit_code == 1
+    assert "empty_output" in result.output
+    assert "Pliki: 0/1" in result.output  # raport tekstowy zachowany
+    assert not (env / "skan.md").exists()
+
+
+def test_convert_allow_empty_writes_empty_result(env: Path) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--allow-empty", "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["data"]["allow_empty"] is True
+    (entry,) = payload["data"]["files"]
+    assert entry["status"] == "ok"
+    assert entry["error"] is None
+    assert entry["chars"] == 0
+    assert any("empty_output" in warning for warning in entry["warnings"])
+    assert (env / "skan.md").read_text(encoding="utf-8").strip() == ""
+
+
+def test_convert_empty_output_does_not_overwrite_existing_result(env: Path) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    previous = env / "skan.md"
+    previous.write_text("# poprzedni dobry wynik\n", encoding="utf-8")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 1
+    assert previous.read_text(encoding="utf-8") == "# poprzedni dobry wynik\n"
+
+
+def test_convert_empty_output_skips_image_extraction(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Referencje obrazów nie mogą „zamaskować" pustego wyniku silnika."""
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    called: list[object] = []
+    monkeypatch.setattr("pdf2md.cli.main.extract_pdf_images", lambda *a, **k: called.append(a))
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--extract-images", "--json")
+
+    assert result.exit_code == 1
+    assert _payload(result)["data"]["files"][0]["error"]["code"] == "empty_output"
+    assert called == []
+
+
+def test_convert_batch_mixed_results(env: Path) -> None:
+    ok = _copy(TEXT_PDF, env / "tekst.pdf")
+    empty = _copy(SCAN_PDF, env / "skan.pdf")
+    boom = _copy(TEXT_PDF, env / "boom.pdf")
+    out_dir = env / "out"
+
+    result = _run(
+        "convert",
+        str(ok),
+        str(empty),
+        str(boom),
+        "--engine",
+        "textlayer",
+        "--output-dir",
+        str(out_dir),
+        "--json",
+    )
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["error"]["code"] == "conversion_failed"
+    data = payload["data"]
+    assert [entry["input"] for entry in data["files"]] == [str(ok), str(empty), str(boom)]
+    for entry in data["files"]:
+        _assert_file_entry(entry)
+    assert [entry["status"] for entry in data["files"]] == ["ok", "error", "error"]
+    assert data["files"][0]["output"] == str(out_dir / "tekst.md")
+    assert data["files"][1]["error"]["code"] == "empty_output"
+    assert data["files"][2]["error"]["code"] == "engine_error"
+    assert "silnik padł" in data["files"][2]["error"]["message"]
+    assert data["summary"]["total"] == 3
+    assert data["summary"]["ok"] == 1
+    assert data["summary"]["failed"] == 2
+    assert sorted(path.name for path in out_dir.iterdir()) == ["tekst.md"]
+
+
+def test_convert_batch_all_ok_exit_0(env: Path) -> None:
+    first = _copy(TEXT_PDF, env / "a.pdf")
+    second = _copy(TEXT_PDF, env / "b.pdf")
+
+    result = _run("convert", str(first), str(second), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["data"]["summary"]["total"] == 2
+    assert payload["data"]["summary"]["ok"] == 2
+    assert payload["data"]["summary"]["failed"] == 0
+
+
+@pytest.mark.parametrize(
+    ("exception", "code"),
+    [
+        (ConversionError("zły plik"), "conversion_error"),
+        (RuntimeError("brak pamięci"), "engine_error"),
+        (OSError("dysk pełny"), "io_error"),
+        (ValueError("nieoczekiwane"), "internal_error"),
+    ],
+)
+def test_convert_engine_exception_codes(
+    env: Path, monkeypatch: pytest.MonkeyPatch, exception: Exception, code: str
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, FakeEngine("Wybuch", raises=exception))
+
+    result = _run("convert", str(pdf), "--engine", "wybuch", "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    (entry,) = payload["data"]["files"]
+    _assert_file_entry(entry)
+    assert entry["error"] == {"code": code, "message": str(exception)}
+    assert str(exception) in result.stderr
+    assert not (env / "tekst.md").exists()
+
+
+def test_convert_unexpected_exception_text_mode_continues_batch(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, FakeEngine("Wybuch", raises=ValueError("nieoczekiwane")))
+
+    result = _run("convert", str(pdf), "--engine", "wybuch")
+
+    assert result.exit_code == 1
+    assert "nieoczekiwane" in result.output
+    assert "Raport końcowy" in result.output
+
+
+def test_convert_json_stdout_is_clean_despite_engine_noise(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, FakeEngine("Glosny", noise="SZUM-BIBLIOTEKI"))
+
+    result = _run("convert", str(pdf), "--engine", "glosny", "--verbose", "--json")
+
+    assert result.exit_code == 0
+    _payload(result)
+    assert "SZUM-BIBLIOTEKI" not in result.stdout
+    assert "SZUM-BIBLIOTEKI" in result.stderr  # przekierowane, nie zgubione
+    assert "Zapisano" in result.stderr  # komunikaty --verbose idą na stderr
+
+
+def test_convert_text_mode_stdout_has_no_json(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer")
+
+    assert result.exit_code == 0
+    assert "Raport końcowy" in result.stdout
+    assert "Pliki: 1/1" in result.stdout
+    assert "schema_version" not in result.stdout
+
+
+def test_convert_dry_run_json(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    monkeypatch.setattr(
+        "pdf2md.cli.main.detect_pdf_type", lambda path: {"type": "native", "pages": 1}
+    )
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--dry-run", "--json")
+
+    assert result.exit_code == 0
+    data = _payload(result)["data"]
+    assert set(data) == CONVERT_KEYS
+    assert data["dry_run"] is True
+    assert set(data["plan"]) == PLAN_KEYS
+    assert set(data["plan"]["tools"]) == PLAN_TOOLS_KEYS
+    assert data["plan"]["engine_available"] is True
+    assert data["plan"]["tools"] == {
+        "tesseract": True,
+        "pandoc": False,
+        "calibre": False,
+        "ollama": True,
+    }
+    (entry,) = data["files"]
+    _assert_file_entry(entry)
+    assert entry["status"] == "planned"
+    assert entry["pdf_type"] == "native"
+    assert entry["pages"] == 1
+    assert entry["output"] == str(env / "tekst.md")
+    assert entry["chars"] is None
+    assert data["summary"]["total"] == 1
+    assert data["summary"]["ok"] == 0
+    assert not (env / "tekst.md").exists()
+
+
+# ── błędy użycia i środowiska ────────────────────────────────────────────────
+
+
+def _usage_cases(tmp: Path) -> dict[str, tuple[list[str], str, str | None]]:
+    pdf = _copy(TEXT_PDF, tmp / "tekst.pdf")
+    notes = tmp / "notatki.txt"
+    notes.write_text("x", encoding="utf-8")
+    return {
+        "missing-argument": (["convert", "--json"], "usage_error", "convert"),
+        "unknown-option": (["convert", str(pdf), "--json", "--bogus"], "usage_error", "convert"),
+        "invalid-choice": (
+            ["convert", str(pdf), "--json", "--llm", "bogus"],
+            "usage_error",
+            "convert",
+        ),
+        "output-and-output-dir": (
+            ["convert", str(pdf), "--json", "-e", "textlayer", "-o", "a.md", "--output-dir", "out"],
+            "usage_error",
+            "convert",
+        ),
+        "unknown-engine": (
+            ["convert", str(pdf), "--json", "--engine", "nieznany"],
+            "unknown_engine",
+            "convert",
+        ),
+        "unknown-profile": (
+            ["convert", str(pdf), "--json", "--profile", "nie-ma-takiego"],
+            "invalid_profile",
+            "convert",
+        ),
+        "file-not-found": (
+            ["convert", str(tmp / "brak.pdf"), "--json", "--engine", "textlayer"],
+            "file_not_found",
+            "convert",
+        ),
+        "no-input-files": (
+            ["convert", str(tmp / "*.nic"), "--json", "--engine", "textlayer"],
+            "no_input_files",
+            "convert",
+        ),
+        "unsupported-input": (
+            ["convert", str(notes), "--json", "--engine", "textlayer"],
+            "unsupported_input",
+            "convert",
+        ),
+        "compare-file-not-found": (
+            ["compare", str(tmp / "brak.pdf"), "--json"],
+            "file_not_found",
+            "compare",
+        ),
+        "scan-file-not-found": (
+            ["scan", str(tmp / "brak.pdf"), "--json"],
+            "file_not_found",
+            "scan",
+        ),
+        "scan-unknown-profile": (
+            ["scan", str(pdf), "--json", "--profile", "nie-ma-takiego"],
+            "invalid_profile",
+            "scan",
+        ),
+        "list-engines-extra-argument": (
+            ["list-engines", "--json", "nadmiar"],
+            "usage_error",
+            "list-engines",
+        ),
+        "doctor-unknown-option": (["doctor", "--json", "--bogus"], "usage_error", "doctor"),
+        "unknown-command": (["nie-ma-komendy", "--json"], "usage_error", None),
+    }
+
+
+USAGE_CASE_IDS = [
+    "missing-argument",
+    "unknown-option",
+    "invalid-choice",
+    "output-and-output-dir",
+    "unknown-engine",
+    "unknown-profile",
+    "file-not-found",
+    "no-input-files",
+    "unsupported-input",
+    "compare-file-not-found",
+    "scan-file-not-found",
+    "scan-unknown-profile",
+    "list-engines-extra-argument",
+    "doctor-unknown-option",
+    "unknown-command",
+]
+
+
+def test_usage_case_ids_cover_all_cases(env: Path) -> None:
+    assert sorted(_usage_cases(env)) == sorted(USAGE_CASE_IDS)
+
+
+@pytest.mark.parametrize("case", USAGE_CASE_IDS)
+def test_usage_error_with_json_is_single_json_document_exit_2(env: Path, case: str) -> None:
+    args, code, command = _usage_cases(env)[case]
+
+    result = _run(*args)
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["command"] == command
+    assert payload["data"] is None
+    assert payload["error"]["code"] == code
+    assert payload["error"]["message"]
+    assert payload["error"]["message"] in result.stderr  # stderr nie jest przemilczany
+
+
+@pytest.mark.parametrize(
+    ("case", "fragment"),
+    [
+        ("unknown-engine", "Nieznany silnik"),
+        ("file-not-found", "Plik nie istnieje"),
+        ("output-and-output-dir", "Użyj --output albo --output-dir"),
+        ("unsupported-input", "Nieobsługiwany format wejściowy"),
+        ("scan-file-not-found", "Plik nie istnieje"),
+        ("compare-file-not-found", "Plik nie istnieje"),
+    ],
+)
+def test_usage_error_text_mode_exit_2_keeps_message(env: Path, case: str, fragment: str) -> None:
+    args, _code, _command = _usage_cases(env)[case]
+
+    result = _run(*[arg for arg in args if arg != "--json"])
+
+    assert result.exit_code == 2
+    assert fragment in result.output
+    assert result.stdout == ""  # komunikat błędu na stderr, bez JSON na stdout
+
+
+def test_convert_image_input_requires_ocr_engine(env: Path) -> None:
+    image = env / "zdjecie.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    result = _run("convert", str(image), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 2
+    assert _payload(result)["error"]["code"] == "ocr_required"
+
+
+def test_convert_encrypted_pdf_requires_password(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "tajny.pdf")
+    monkeypatch.setattr("pdf2md.cli.main.is_pdf_encrypted", lambda path: True)
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["error"]["code"] == "password_required"
+    assert "--password" in payload["error"]["message"]
+
+
+def test_convert_engine_unavailable_is_exit_1(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, FakeEngine("Brakujacy", available=False))
+
+    result = _run("convert", str(pdf), "--engine", "brakujacy", "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "engine_unavailable"
+    assert "Silnik nie jest dostępny" in result.stderr
+
+
+def test_convert_llm_unavailable_is_exit_1(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--llm", "ollama", "--json")
+
+    assert result.exit_code == 1
+    assert _payload(result)["error"]["code"] == "llm_unavailable"
+    assert not (env / "tekst.md").exists()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["history", "--json"], ["forms", "x.pdf", "--json"], ["config", "show", "--json"]],
+)
+def test_commands_outside_json_scope_are_untouched(env: Path, args: list[str]) -> None:
+    """Komendy bez `--json` zachowują się jak dotąd: zwykły błąd Clicka, pusty stdout."""
+    result = _run(*args)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""
+    assert "No such option" in result.stderr
+    assert "--json" in result.stderr
+
+
+def test_forms_format_json_is_not_machine_mode(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`forms --format json` to istniejący format danych, nie koperta trybu `--json`."""
+    from pdf2md.cli.json_output import json_requested
+    from pdf2md.core.forms import FormField, to_json
+
+    pdf = _copy(TEXT_PDF, env / "formularz.pdf")
+    fields = [FormField(name="imie", value="Zażółć", field_type="text")]
+    monkeypatch.setattr("pdf2md.cli.main.extract_form_fields", lambda path: fields)
+
+    result = _run("forms", str(pdf), "--format", "json")
+
+    assert json_requested(["forms", str(pdf), "--format", "json"]) is False
+    assert result.exit_code == 0
+    assert result.stdout == to_json(fields) + "\n"
+    assert "schema_version" not in result.stdout
+    assert json.loads(result.stdout)[0]["name"] == "imie"
+
+
+def test_forms_missing_file_keeps_exit_1_and_text_error(env: Path) -> None:
+    result = _run("forms", str(env / "brak.pdf"), "--format", "json")
+
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert "Plik nie istnieje" in result.stderr
+
+
+class _InterruptingEngine(ConversionEngine):
+    name = "Przerwany"
+    description = "atrapa przerywana przez użytkownika"
+    supports_ocr = False
+    supports_llm = False
+
+    def is_available(self) -> bool:
+        return True
+
+    def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+        print("szum przed przerwaniem")
+        raise KeyboardInterrupt
+
+
+def test_interrupt_with_json_emits_single_document(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, _InterruptingEngine())
+    stdout_before = sys.stdout
+
+    result = _run("convert", str(pdf), "--engine", "przerwany", "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "interrupted"
+    assert "Aborted!" in result.stderr
+    assert "szum przed przerwaniem" in result.stderr
+    assert sys.stdout is stdout_before  # podmieniony strumień gospodarza przywrócony
+    assert not (env / "tekst.md").exists()
+
+
+def test_interrupt_text_mode_unchanged(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, _InterruptingEngine())
+
+    result = _run("convert", str(pdf), "--engine", "przerwany")
+
+    assert result.exit_code == 1
+    assert "Aborted!" in result.output
+    assert "schema_version" not in result.stdout
+
+
+def test_cli_runner_streams_are_respected_not_file_descriptors(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pod CliRunner (podmieniony sys.stdout) deskryptor 1 gospodarza nie jest ruszany."""
+    import os
+
+    calls: list[str] = []
+    monkeypatch.setattr(os, "dup2", lambda *args, **kwargs: calls.append("dup2"))
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    _payload(result)
+    assert calls == []
+
+
+SECRET_PASSWORD = "hunter2-TAJNE-haslo"
+SECRET_API_KEY = "sk-ant-TAJNY-KLUCZ-1234567890"
+
+
+def test_json_never_leaks_password_or_api_keys(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nawet gdy wyjątek silnika/SDK zawiera sekret, dokument JSON go nie ujawnia."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET_API_KEY)
+    monkeypatch.setattr(config, "_settings_cache", None)
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    leak = RuntimeError(f"auth failed: password={SECRET_PASSWORD} key={SECRET_API_KEY}")
+    _use_engines(monkeypatch, FakeEngine("Gadula", raises=leak))
+
+    result = _run(
+        "convert", str(pdf), "--engine", "gadula", "--password", SECRET_PASSWORD, "--json"
+    )
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    message = payload["data"]["files"][0]["error"]["message"]
+    assert message == "auth failed: password=*** key=***"
+    assert SECRET_PASSWORD not in result.stdout
+    assert SECRET_API_KEY not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["convert", "--json", "--password", SECRET_PASSWORD],
+        ["convert", "brak.pdf", "--json", f"--password={SECRET_PASSWORD}", "-e", "textlayer"],
+        ["convert", "x.pdf", "--json", "--password", SECRET_PASSWORD, "--bogus"],
+        ["scan", "x.pdf", "--json", "--password", SECRET_PASSWORD],
+    ],
+)
+def test_usage_errors_do_not_echo_password(env: Path, args: list[str]) -> None:
+    result = _run(*args)
+
+    assert result.exit_code == 2
+    _payload(result)
+    assert SECRET_PASSWORD not in result.stdout
+
+
+def test_wrong_password_error_does_not_contain_password(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prawdziwa ścieżka: zaszyfrowany PDF + złe hasło → komunikat bez wartości hasła."""
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    for page in PdfReader(TEXT_PDF).pages:
+        writer.add_page(page)
+    writer.encrypt("wlasciwe-haslo")
+    pdf = env / "tajny.pdf"
+    with pdf.open("wb") as handle:
+        writer.write(handle)
+
+    result = _run(
+        "convert", str(pdf), "--engine", "textlayer", "--password", "zle-haslo-XYZ", "--json"
+    )
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["data"]["files"][0]["error"]["code"] == "conversion_error"
+    assert "zle-haslo-XYZ" not in result.stdout
+    assert "zle-haslo-XYZ" not in result.stderr
+
+
+def test_internal_error_with_json_is_single_json_document(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom() -> dict[str, Any]:
+        raise ValueError("sonda padła")
+
+    monkeypatch.setattr("pdf2md.cli.main.check_all", boom)
+
+    result = _run("doctor", "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["command"] == "doctor"
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "internal_error"
+    assert "sonda padła" in payload["error"]["message"]
+    assert "sonda padła" in result.stderr
+
+
+def test_json_with_help_prints_help_not_json(env: Path) -> None:
+    result = _run("convert", "--json", "--help")
+
+    assert result.exit_code == 0
+    assert "--allow-empty" in result.stdout
+    assert "--json" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["convert", "scan", "compare", "list-engines", "list-llm", "list-profiles", "doctor"],
+)
+def test_help_documents_json_option(env: Path, command: str) -> None:
+    result = _run(command, "--help")
+
+    assert result.exit_code == 0
+    assert "--json" in result.output
+
+
+@pytest.mark.parametrize("command", ["convert", "scan", "compare"])
+def test_help_documents_allow_empty_option(env: Path, command: str) -> None:
+    result = _run(command, "--help")
+
+    assert result.exit_code == 0
+    assert "--allow-empty" in result.output
+    assert "empty_output" in result.output
+
+
+# ── compare ──────────────────────────────────────────────────────────────────
+
+
+def test_compare_json_schema_and_engine_errors(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    out_dir = env / "porownanie"
+    _use_engines(
+        monkeypatch,
+        FakeEngine("Dobry", markdown="# A\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n"),
+        FakeEngine("Pusty", markdown="  \n"),
+        FakeEngine("Wybuch", raises=RuntimeError("silnik padł")),
+        FakeEngine("Wylaczony", available=False),
+    )
+
+    result = _run("compare", str(pdf), "--output-dir", str(out_dir), "--json")
+
+    # Choć jeden silnik dał wynik (plik zostaje), błąd któregokolwiek silnika = kod 1.
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["error"]["code"] == "conversion_failed"
+    assert payload["command"] == "compare"
+    data = payload["data"]
+    assert set(data) == COMPARE_KEYS
+    assert set(data["summary"]) == COMPARE_SUMMARY_KEYS
+    assert data["input"] == str(pdf)
+    assert data["output_dir"] == str(out_dir)
+    assert data["allow_empty"] is False
+    assert data["skipped"] == ["Wylaczony"]
+    assert data["summary"] == {"total": 3, "ok": 1, "failed": 2}
+    good, empty, boom = data["engines"]
+    for row in data["engines"]:
+        assert set(row) == COMPARE_ENGINE_KEYS
+    assert good == {
+        "engine": "Dobry",
+        "status": "ok",
+        "output": str(out_dir / "tekst_Dobry.md"),
+        "duration_s": good["duration_s"],
+        "chars": 39,
+        "headings": 1,
+        "tables": 1,
+        "llm_score": None,
+        "error": None,
+    }
+    assert empty["status"] == "error"
+    assert empty["error"]["code"] == "empty_output"
+    assert empty["output"] is None
+    assert boom["status"] == "error"
+    assert boom["error"] == {"code": "engine_error", "message": "silnik padł"}
+    assert sorted(path.name for path in out_dir.iterdir()) == ["tekst_Dobry.md"]
+
+
+def test_compare_skipped_engine_alone_is_not_a_failure(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(
+        monkeypatch,
+        FakeEngine("Dobry"),
+        FakeEngine("Drugi"),
+        FakeEngine("Wylaczony", available=False),
+    )
+
+    result = _run("compare", str(pdf), "--json")
+
+    assert result.exit_code == 0
+    data = _payload(result)["data"]
+    assert data["skipped"] == ["Wylaczony"]
+    assert data["summary"] == {"total": 2, "ok": 2, "failed": 0}
+
+
+def test_compare_text_mode_partial_failure_is_exit_1_and_keeps_results(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    out_dir = env / "porownanie"
+    _use_engines(
+        monkeypatch,
+        FakeEngine("Dobry"),
+        FakeEngine("Wybuch", raises=RuntimeError("silnik padł")),
+        FakeEngine("Wylaczony", available=False),
+    )
+
+    result = _run("compare", str(pdf), "--output-dir", str(out_dir))
+
+    assert result.exit_code == 1
+    assert "Porównanie silników" in result.output  # tabela nadal wypisana
+    assert "Nieudane silniki: 1 z 2" in result.output
+    assert (out_dir / "tekst_Dobry.md").exists()  # udany wynik zostaje
+
+
+def test_compare_text_mode_skipped_only_is_exit_0(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, FakeEngine("Dobry"), FakeEngine("Wylaczony", available=False))
+
+    result = _run("compare", str(pdf))
+
+    assert result.exit_code == 0
+    assert "Pominięto" in result.output
+
+
+def test_compare_all_engines_empty_is_exit_1(env: Path) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+
+    result = _run("compare", str(pdf), "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["error"]["code"] == "conversion_failed"
+    assert payload["data"]["engines"][0]["error"]["code"] == "empty_output"
+    assert payload["data"]["summary"] == {"total": 1, "ok": 0, "failed": 1}
+    assert not (env / "skan_TextLayer.md").exists()
+
+
+def test_compare_allow_empty_accepts_empty_result(env: Path) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+
+    result = _run("compare", str(pdf), "--allow-empty", "--json")
+
+    assert result.exit_code == 0
+    data = _payload(result)["data"]
+    assert data["allow_empty"] is True
+    assert data["engines"][0]["status"] == "ok"
+    assert data["engines"][0]["chars"] == 0
+    assert (env / "skan_TextLayer.md").exists()
+
+
+def test_compare_no_available_engines_is_exit_1(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    _use_engines(monkeypatch, FakeEngine("Wylaczony", available=False))
+
+    result = _run("compare", str(pdf), "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "engine_unavailable"
+
+
+def test_compare_text_mode_marks_empty_output(env: Path) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+
+    result = _run("compare", str(pdf))
+
+    assert result.exit_code == 1
+    assert "empty_output" in result.output
+    assert "Porównanie silników" in result.output
+
+
+# ── scan ─────────────────────────────────────────────────────────────────────
+
+
+def _scan_engine(tmp: Path, **kwargs: Any) -> FakeEngine:
+    metadata = {
+        "book_md_path": str(tmp / "output" / "book.md"),
+        "epub_path": "",
+        "report_path": str(tmp / "output" / "report.json"),
+        "chapters": 2,
+    }
+    return FakeEngine("Scan Pipeline", ocr=True, metadata=metadata, **kwargs)
+
+
+def test_scan_json_schema(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    engine = _scan_engine(env, markdown="# Rozdział\n\ntekst\n")
+    _use_engines(monkeypatch, engine)
+
+    result = _run("scan", str(pdf), "--profile", "fast", "-o", str(env / "output"), "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["command"] == "scan"
+    data = payload["data"]
+    assert set(data) == SCAN_KEYS
+    _assert_file_entry(data["file"])
+    assert data["engine"] == "Scan Pipeline"
+    assert data["profile"] == "fast"
+    assert data["allow_empty"] is False
+    assert data["chapters"] == 2
+    assert data["epub"] is None
+    assert data["report"] == str(env / "output" / "report.json")
+    assert data["file"]["status"] == "ok"
+    assert data["file"]["input"] == str(pdf)
+    assert data["file"]["output"] == str(env / "output" / "book.md")
+    assert data["file"]["pages"] == 1
+    assert data["file"]["chars"] == len("# Rozdział\n\ntekst\n")
+    assert engine.calls[0][1]["output_dir"] == str(env / "output")
+
+
+def test_scan_empty_output_is_exit_1(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    _use_engines(monkeypatch, _scan_engine(env, markdown="\n"))
+
+    result = _run("scan", str(pdf), "--profile", "fast", "-o", str(env / "output"), "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["error"]["code"] == "conversion_failed"
+    assert payload["data"]["file"]["status"] == "error"
+    assert payload["data"]["file"]["error"]["code"] == "empty_output"
+    assert "empty_output" in result.stderr
+
+
+@pytest.mark.parametrize("flag", [[], ["--allow-empty"]])
+def test_scan_passes_allow_empty_to_engine(
+    env: Path, monkeypatch: pytest.MonkeyPatch, flag: list[str]
+) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    engine = _scan_engine(env, markdown="# Rozdział\n")
+    _use_engines(monkeypatch, engine)
+
+    result = _run("scan", str(pdf), "--profile", "fast", "--json", *flag)
+
+    assert result.exit_code == 0
+    assert engine.calls[0][1]["allow_empty"] is bool(flag)
+
+
+def _real_scan_pipeline(pages: list[str]) -> ConversionEngine:
+    """Prawdziwy ScanPipelineEngine z atrapą OCR (bez LLM/GPU) — do testu CLI end-to-end."""
+    from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
+
+    class _FakeOCR(ConversionEngine):
+        name = "FakeOCR"
+        description = "atrapa OCR"
+        supports_ocr = True
+        supports_llm = False
+
+        def is_available(self) -> bool:
+            return True
+
+        def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+            md_pages = Path(str(kwargs["output_dir"])) / "md_pages"
+            md_pages.mkdir(parents=True, exist_ok=True)
+            for index, text in enumerate(pages, 1):
+                (md_pages / f"page_{index:04d}.md").write_text(text, encoding="utf-8")
+            return ConversionResult(markdown="", engine_used=self.name, pages=len(pages))
+
+    class _Pipeline(ScanPipelineEngine):
+        def is_available(self) -> bool:
+            return True
+
+        def _select_ocr_engine(self, explicit: object, profile: dict[str, object]) -> Any:
+            return _FakeOCR()
+
+        def _resolve_llm_provider(self, provider: object) -> Any:
+            return None
+
+    return _Pipeline()
+
+
+def test_scan_empty_output_keeps_existing_book_and_reports_truthfully(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pusty skan nie nadpisuje poprawnego book.md; komunikat „nie zapisano" jest prawdziwy."""
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    out = env / "output"
+    out.mkdir()
+    (out / "book.md").write_text("# Poprzednia dobra książka\n", encoding="utf-8")
+    (out / "report.html").write_text("<html>stary raport</html>", encoding="utf-8")
+    _use_engines(monkeypatch, _real_scan_pipeline(["", " \n"]))
+
+    result = _run("scan", str(pdf), "--profile", "fast", "-o", str(out), "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    entry = payload["data"]["file"]
+    assert entry["error"]["code"] == "empty_output"
+    assert entry["output"] is None
+    assert payload["data"]["epub"] is None
+    assert payload["data"]["report"] is None
+    assert (out / "book.md").read_text(encoding="utf-8") == "# Poprzednia dobra książka\n"
+    assert (out / "report.html").read_text(encoding="utf-8") == "<html>stary raport</html>"
+    assert sorted(path.name for path in out.iterdir()) == ["book.md", "report.html"]
+    entries = history.list_recent()
+    assert entries[0].status == "error"
+    assert "empty_output" in entries[0].error_msg
+
+
+def test_scan_empty_output_text_mode_exit_1(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    _use_engines(monkeypatch, _scan_engine(env, markdown=""))
+
+    result = _run("scan", str(pdf), "--profile", "fast", "-o", str(env / "output"))
+
+    assert result.exit_code == 1
+    assert "empty_output" in result.output
+
+
+def test_scan_allow_empty_is_exit_0(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    _use_engines(monkeypatch, _scan_engine(env, markdown=""))
+
+    result = _run(
+        "scan", str(pdf), "--profile", "fast", "-o", str(env / "output"), "--allow-empty", "--json"
+    )
+
+    assert result.exit_code == 0
+    data = _payload(result)["data"]
+    assert data["allow_empty"] is True
+    assert data["file"]["status"] == "ok"
+    assert any("empty_output" in warning for warning in data["file"]["warnings"])
+
+
+def test_scan_engine_exception_is_exit_1(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    _use_engines(monkeypatch, _scan_engine(env, raises=RuntimeError("OCR padł")))
+
+    result = _run("scan", str(pdf), "--profile", "fast", "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["error"]["code"] == "conversion_failed"
+    assert payload["data"]["file"]["error"] == {"code": "engine_error", "message": "OCR padł"}
+    assert "OCR padł" in result.stderr
+
+
+def test_scan_engine_unavailable_is_exit_1(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    _use_engines(monkeypatch, _scan_engine(env, available=False))
+
+    result = _run("scan", str(pdf), "--profile", "fast", "--json")
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "engine_unavailable"
+
+
+def test_scan_text_mode_panel_kept(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(SCAN_PDF, env / "skan.pdf")
+    _use_engines(monkeypatch, _scan_engine(env, markdown="# Rozdział\n"))
+
+    result = _run("scan", str(pdf), "--profile", "fast", "-o", str(env / "output"))
+
+    assert result.exit_code == 0
+    assert "Scan Pipeline" in result.stdout
+    assert "Profil: fast" in result.stdout
+    assert "schema_version" not in result.stdout
+
+
+# ── list-engines / list-llm / list-profiles / doctor ─────────────────────────
+
+
+def _assert_engine_rows(rows: list[dict[str, Any]]) -> None:
+    from pdf2md.core.engine_catalog import ENGINE_CATALOG
+
+    assert [row["key"] for row in rows] == [str(item["key"]) for item in ENGINE_CATALOG]
+    for row in rows:
+        assert set(row) == ENGINE_ROW_KEYS
+        assert row["status"] in ENGINE_STATUSES
+        assert row["available"] is (row["status"] == "available")
+        for key in ("available", "ocr", "gpu", "llm"):
+            assert isinstance(row[key], bool)
+        for key in ("key", "name", "feasibility", "scope", "license", "description", "hint"):
+            assert isinstance(row[key], str)
+        assert isinstance(row["min_vram_gb"], (int, float))
+
+
+def test_list_engines_json_schema(env: Path) -> None:
+    result = _run("list-engines", "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["command"] == "list-engines"
+    assert set(payload["data"]) == {"engines"}
+    _assert_engine_rows(payload["data"]["engines"])
+
+
+def test_list_engines_text_mode_unchanged(env: Path) -> None:
+    result = _run("list-engines")
+
+    assert result.exit_code == 0
+    assert "Silniki konwersji" in result.stdout
+    assert "schema_version" not in result.stdout
+
+
+def test_list_llm_json_schema(env: Path) -> None:
+    result = _run("list-llm", "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["command"] == "list-llm"
+    assert set(payload["data"]) == {"providers"}
+    providers = payload["data"]["providers"]
+    assert {row["key"] for row in providers} == {"ollama", "anthropic", "openai", "gemini"}
+    for row in providers:
+        assert set(row) == LLM_ROW_KEYS
+        assert row["status"] in LLM_STATUSES
+        assert row["available"] is (row["status"] == "ready")
+        assert isinstance(row["requires_api_key"], bool)
+        assert isinstance(row["model"], str)
+    by_key = {row["key"]: row for row in providers}
+    assert by_key["ollama"]["status"] == "unavailable"
+    assert by_key["anthropic"]["status"] == "missing_api_key"
+
+
+def test_list_profiles_json_schema(env: Path) -> None:
+    user_dir = env / "profiles"
+    user_dir.mkdir()
+    (user_dir / "zepsuty.yaml").write_text("name: zepsuty\nnieznany_klucz: 1\n", encoding="utf-8")
+
+    result = _run("list-profiles", "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["command"] == "list-profiles"
+    assert set(payload["data"]) == {"profiles"}
+    rows = {row["name"]: row for row in payload["data"]["profiles"]}
+    assert {"fast", "balanced", "premium", "zepsuty"} <= set(rows)
+    for row in rows.values():
+        assert set(row) == PROFILE_ROW_KEYS
+        assert isinstance(row["valid"], bool)
+    fast = rows["fast"]
+    assert fast["valid"] is True
+    assert fast["error"] is None
+    assert isinstance(fast["dpi"], int)
+    assert isinstance(fast["epub"], bool)
+    broken = rows["zepsuty"]
+    assert broken["valid"] is False
+    assert isinstance(broken["error"], str) and broken["error"]
+    assert broken["dpi"] is None
+
+
+def test_doctor_json_schema(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-TAJNY-KLUCZ-1234567890")
+    monkeypatch.setattr(config, "_settings_cache", None)
+
+    result = _run("doctor", "--json")
+
+    assert result.exit_code == 0
+    payload = _payload(result)
+    assert payload["command"] == "doctor"
+    data = payload["data"]
+    assert set(data) == DOCTOR_KEYS
+    assert set(data["system"]) == DOCTOR_SYSTEM_KEYS
+    assert set(data["gpu"]) == DOCTOR_GPU_KEYS
+    assert set(data["tools"]) == DOCTOR_TOOLS_KEYS
+    assert set(data["tools"]["tesseract"]) == DOCTOR_TESSERACT_KEYS
+    assert set(data["ollama"]) == DOCTOR_OLLAMA_KEYS
+    assert set(data["api_keys"]) == DOCTOR_API_KEYS
+    assert data["system"]["platform"] == "Linux-test"
+    assert data["gpu"]["state"] == "no_gpu"
+    assert data["gpu"]["torch_available"] is False
+    assert data["gpu"]["cuda_version"] is None
+    assert data["gpu"]["device"] is None
+    assert data["gpu"]["vram_gb"] is None
+    assert isinstance(data["gpu"]["summary"], str)
+    assert data["tools"] == {
+        "tesseract": {"available": True, "version": "5.3.0", "languages": ["eng", "pol"]},
+        "poppler": True,
+        "pandoc": False,
+        "calibre": False,
+    }
+    assert data["ollama"] == {"available": True, "models": ["gemma3:4b", "qwen3:14b"]}
+    assert data["api_keys"]["anthropic"] is True
+    assert data["api_keys"]["openai"] is False
+    _assert_engine_rows(data["engines"])
+    # Sekret nie wycieka do JSON ani w całości, ani jako fragment maski.
+    assert "TAJNY" not in result.stdout
+    assert "sk-ant" not in result.stdout
+
+
+def test_doctor_text_mode_unchanged(env: Path) -> None:
+    result = _run("doctor", "--plain")
+
+    assert result.exit_code == 0
+    assert "pdf2md doctor" in result.stdout
+    assert "Klucze API" in result.stdout
+    assert "schema_version" not in result.stdout
+
+
+# ── dokumentacja ↔ zamrożony schemat ─────────────────────────────────────────
+
+ENVELOPE_ERROR_CODES = {
+    "usage_error",
+    "file_not_found",
+    "no_input_files",
+    "unsupported_input",
+    "unknown_engine",
+    "invalid_profile",
+    "unknown_llm",
+    "password_required",
+    "ocr_required",
+    "engine_unavailable",
+    "llm_unavailable",
+    "conversion_failed",
+    "internal_error",
+    "interrupted",
+}
+FILE_ERROR_CODES = {
+    "empty_output",
+    "conversion_error",
+    "engine_error",
+    "io_error",
+    "internal_error",
+}
+ALL_SCHEMA_KEYS = (
+    ENVELOPE_KEYS
+    | ERROR_KEYS
+    | FILE_KEYS
+    | CONVERT_KEYS
+    | CONVERT_SUMMARY_KEYS
+    | PLAN_KEYS
+    | PLAN_TOOLS_KEYS
+    | SCAN_KEYS
+    | COMPARE_KEYS
+    | COMPARE_ENGINE_KEYS
+    | COMPARE_SUMMARY_KEYS
+    | ENGINE_ROW_KEYS
+    | LLM_ROW_KEYS
+    | PROFILE_ROW_KEYS
+    | DOCTOR_KEYS
+    | DOCTOR_SYSTEM_KEYS
+    | DOCTOR_GPU_KEYS
+    | DOCTOR_TOOLS_KEYS
+    | DOCTOR_TESSERACT_KEYS
+    | DOCTOR_OLLAMA_KEYS
+    | DOCTOR_API_KEYS
+)
+
+
+def test_usage_md_documents_schema_and_exact_codes() -> None:
+    """docs/USAGE.md opisuje każdy klucz zamrożonego schematu, każdy kod i `--allow-empty`."""
+    usage = (Path(__file__).resolve().parents[2] / "docs" / "USAGE.md").read_text(encoding="utf-8")
+
+    missing = sorted(
+        name
+        for name in ALL_SCHEMA_KEYS
+        | ENVELOPE_ERROR_CODES
+        | FILE_ERROR_CODES
+        | ENGINE_STATUSES
+        | LLM_STATUSES
+        if f"`{name}`" not in usage
+    )
+    assert missing == []
+    assert "--allow-empty" in usage
+    assert "--json" in usage
+
+
+def test_help_tab_documents_json_codes_and_allow_empty() -> None:
+    import importlib.resources
+
+    cli_help = (importlib.resources.files("pdf2md") / "help_docs" / "cli.md").read_text(
+        encoding="utf-8"
+    )
+
+    assert "--json" in cli_help
+    assert "--allow-empty" in cli_help
+    for code in ENVELOPE_ERROR_CODES | FILE_ERROR_CODES:
+        assert f"`{code}`" in cli_help
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        # Wartość opcji nie jest flagą (metadane opcji Click: --llm-model/-o biorą wartość).
+        (["convert", "f.pdf", "--llm-model", "--help", "--json"], True),
+        (["convert", "f.pdf", "--llm-model", "--version", "--json"], True),
+        (["convert", "f.pdf", "--llm-model", "--", "--json"], True),
+        (["convert", "f.pdf", "--llm-model", "--json"], False),  # --json jest tu wartością
+        (["convert", "f.pdf", "--llm-model", "--json", "--json"], True),
+        (["compare", "f.pdf", "--llm-model", "--help", "--json"], True),
+        # Długa opcja z `=`.
+        (["convert", "f.pdf", "--llm-model=--help", "--json"], True),
+        (["convert", "f.pdf", "--llm-model=x", "--help", "--json"], True),
+        # Krótkie aliasy: osobna wartość, wartość doklejona, zbitka flag.
+        (["convert", "f.pdf", "-o", "--json"], False),
+        (["convert", "f.pdf", "-o", "--help", "--json"], True),
+        (["convert", "f.pdf", "-o--help", "--json"], True),
+        (["convert", "f.pdf", "-vo", "--help", "--json"], True),
+        (["convert", "f.pdf", "-v", "--help", "--json"], True),
+        # Wykrycie żądania JSON nie przewiduje, czy Click wykona callback pomocy/wersji.
+        (["convert", "f.pdf", "--json", "--help"], True),
+        (["convert", "--help", "--json"], True),
+        (["--version", "convert", "--json"], True),
+        (["--help"], False),
+        # Granica `--`: dalej są tylko argumenty pozycyjne.
+        (["convert", "f.pdf", "--", "--json"], False),
+        (["convert", "--json", "--", "--help"], True),
+        # Błędy parsera nadal w trybie maszynowym.
+        (["convert", "f.pdf", "--bogus", "--json"], True),
+        (["convert", "--json"], True),
+        (["nosuch", "--json"], True),
+        (["--json"], True),
+        # Komendy spoza zakresu.
+        (["forms", "x.pdf", "--json"], False),
+        (["config", "show", "--json"], False),
+    ],
+)
+def test_json_mode_detection_follows_click_option_metadata(args: list[str], expected: bool) -> None:
+    from pdf2md.cli.json_output import JsonAwareGroup
+
+    assert isinstance(cli, JsonAwareGroup)
+    assert cli._json_mode(args) is expected
+
+
+@pytest.mark.parametrize("value", ["--help", "--version", "--"])
+def test_flag_like_option_value_keeps_json_mode_end_to_end(env: Path, value: str) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "-e", "textlayer", "--llm-model", value, "--json")
+
+    assert result.exit_code == 0, result.stderr
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    assert payload["data"]["files"][0]["status"] == "ok"
+
+
+def test_json_as_option_value_is_not_a_flag(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "-e", "textlayer", "--llm-model", "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert "schema_version" not in result.stdout
+
+
+def test_detection_does_not_run_option_callbacks(env: Path) -> None:
+    """Rozpoznanie trybu czyta tylko metadane opcji — nie parsuje Clickiem i nie woła
+    callbacków (eager `--version` jako wartość nie wypisuje wersji)."""
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    result = _run("convert", str(pdf), "-e", "textlayer", "--llm-model", "--version", "--json")
+
+    assert "pdf2md, version" not in result.stdout + result.stderr
+    assert _payload(result)["ok"] is True

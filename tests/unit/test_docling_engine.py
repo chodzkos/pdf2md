@@ -202,12 +202,22 @@ def test_docling_saves_markdown_with_referenced_images_when_output_path_known(
     result = DoclingEngine().convert("doc.pdf", output_path=str(output_path))
 
     assert result.markdown == "![](doc_artifacts/image_0.png)\n"
+    # E02: Docling pisze do katalogu tymczasowego obok celu (ta sama nazwa pliku i katalogu
+    # artefaktów), nigdy wprost pod ścieżkę wyniku; adapter zatwierdza niepusty wynik sam.
+    staged_filename = calls.pop("filename")
+    assert isinstance(staged_filename, Path)
+    assert staged_filename.name == output_path.name
+    assert staged_filename.parent.parent == output_path.parent
+    assert staged_filename != output_path
     assert calls == {
-        "filename": output_path,
         "artifacts_dir": Path("doc_artifacts"),
         "image_mode": "referenced",
     }
-    assert (tmp_path / "out" / "doc_artifacts" / "image_0.png").is_file()
+    assert (tmp_path / "out" / "doc_artifacts" / "image_0.png").read_bytes() == b"png"
+    # Kontrakt wywołania bezpośredniego: plik wyniku istnieje (zapisany atomowo, już z
+    # odwołaniami względnymi), a po katalogu tymczasowym nie ma śladu.
+    assert output_path.read_text(encoding="utf-8") == "![](doc_artifacts/image_0.png)\n"
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == ["doc.md", "doc_artifacts"]
 
 
 def test_docling_falls_back_to_export_to_markdown_without_output_path(

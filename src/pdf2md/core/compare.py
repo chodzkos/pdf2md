@@ -15,7 +15,13 @@ from pathlib import Path
 
 from loguru import logger
 
-from pdf2md.core.converter import Converter
+from pdf2md.core.converter import (
+    EMPTY_OUTPUT_CODE,
+    Converter,
+    empty_output_message,
+    error_code_for,
+)
+from pdf2md.core.redaction import redact_exception, redact_text
 from pdf2md.engines.base import ConversionEngine
 from pdf2md.llm.base import LLMProvider
 
@@ -58,6 +64,9 @@ class EngineComparison:
     metrics: MarkdownMetrics | None = None
     error: str | None = None
     llm_score: int | None = None
+    #: Stabilny kod błędu (`empty_output`, `conversion_error`, `engine_error`, `io_error`,
+    #: `internal_error`); ``None`` dla wyniku udanego.
+    error_code: str | None = None
 
 
 def _count_tables(markdown: str) -> int:
@@ -102,7 +111,7 @@ def make_llm_scorer(provider: LLMProvider) -> LlmScorer:
         try:
             raw = provider.correct(excerpt, system_prompt=_SCORE_SYSTEM_PROMPT, temperature=0.0)
         except Exception as exc:  # dostawca LLM może rzucić czymkolwiek (sieć/API/parsowanie)
-            logger.warning(f"Ocena LLM nieudana: {exc}")
+            logger.warning(f"Ocena LLM nieudana: {redact_text(str(exc))}")
             return None
         match = re.search(r"\d{1,3}", raw)
         if match is None:
@@ -120,6 +129,7 @@ def compare_engines(
     lang: str = "pol+eng",
     converter: Converter | None = None,
     llm_scorer: LlmScorer | None = None,
+    allow_empty: bool = False,
 ) -> list[EngineComparison]:
     """Konwertuje ``input_path`` każdym z ``engines`` i zwraca metryki per silnik.
 
@@ -134,6 +144,8 @@ def compare_engines(
         lang: Język OCR przekazywany do silników OCR.
         converter: Instancja ``Converter`` (wstrzykiwana w testach).
         llm_scorer: Opcjonalna funkcja oceny jakości; ``None`` = bez oceny.
+        allow_empty: Czy pusty Markdown liczy się jako wynik udany. Domyślnie nie:
+            pusty wynik to ``status="error"`` z kodem ``empty_output`` i bez pliku.
 
     Returns:
         Lista wyników w kolejności ``engines``.
@@ -162,7 +174,20 @@ def compare_engines(
                 engine_kwargs=engine_kwargs,
                 engine_options=engine_options,
                 record_history=False,
+                allow_empty=allow_empty,
             )
+            if result.is_empty and not allow_empty:
+                logger.warning(f"Silnik {engine.name} zwrócił pusty wynik podczas porównania")
+                results.append(
+                    EngineComparison(
+                        engine=engine.name,
+                        status="error",
+                        duration_s=time.monotonic() - start,
+                        error=empty_output_message(engine.name),
+                        error_code=EMPTY_OUTPUT_CODE,
+                    )
+                )
+                continue
             score = llm_scorer(result.markdown) if llm_scorer is not None else None
             results.append(
                 EngineComparison(
@@ -175,13 +200,15 @@ def compare_engines(
                 )
             )
         except Exception as exc:  # jeden silnik nie może wywalić całego porównania
-            logger.warning(f"Silnik {engine.name} padł podczas porównania: {exc}")
+            message = redact_text(str(redact_exception(exc)))  # sekrety zakresu wołającego
+            logger.warning(f"Silnik {engine.name} padł podczas porównania: {message}")
             results.append(
                 EngineComparison(
                     engine=engine.name,
                     status="error",
                     duration_s=time.monotonic() - start,
-                    error=str(exc),
+                    error=message,
+                    error_code=error_code_for(exc),
                 )
             )
     return results

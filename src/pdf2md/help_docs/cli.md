@@ -36,7 +36,13 @@ Najważniejsze flagi:
   w Markdownie; `--image-min-size` filtruje drobne ikony (domyślnie 100 px).
 - `--password` — hasło do **zaszyfrowanego PDF**; bez hasła zaszyfrowany plik kończy się
   czytelnym błędem z podpowiedzią.
+- `--allow-empty` — dopuszcza pusty wynik (domyślnie pusty Markdown to błąd `empty_output`).
+- `--json` — tryb maszynowy (patrz „Tryb maszynowy i kody wyjścia”).
 - `--dry-run`, `--verbose`.
+
+**Pusty wynik:** gdy silnik zwróci pusty Markdown (np. skan bez warstwy tekstowej i silnik bez
+OCR), plik jest **nieudany** — błąd `empty_output`, kod wyjścia 1, wynik nie jest zapisywany.
+`--allow-empty` zapisuje pusty plik i traktuje go jako sukces.
 
 **Wejścia obrazkowe:** `convert` przyjmuje też zdjęcia dokumentów (JPG/PNG/TIFF, w tym
 wielostronicowy TIFF) — trafiają tą samą ścieżką OCR co skany PDF (wymaga silnika OCR).
@@ -51,6 +57,8 @@ pdf2md scan skan.pdf --profile premium       # pipeline skanu książki → Mark
 ```
 
 `--keep-work` zachowuje katalog roboczy `work/` (debug). Profile: patrz „Profile skanowania”.
+Pusty wynik to błąd `empty_output` (kod 1), chyba że podasz `--allow-empty`; `--json` daje wynik
+maszynowy.
 
 ## compare — porównywarka silników
 
@@ -61,7 +69,44 @@ pdf2md compare dokument.pdf --output-dir ./porownanie
 Konwertuje plik wszystkimi dostępnymi silnikami, zapisuje wynik per silnik
 (`<plik>_<silnik>.md`) i wypisuje tabelę metryk (czas, długość tekstu, liczba nagłówków, liczba
 tabel). Niedostępne silniki są pomijane z adnotacją; błąd jednego nie przerywa reszty.
-Opcjonalna ocena jakości przez LLM: `--llm-score` (domyślnie wyłączona).
+Opcjonalna ocena jakości przez LLM: `--llm-score` (domyślnie wyłączona). Silnik, który zwrócił
+pusty Markdown, liczy się jako błąd `empty_output` (chyba że `--allow-empty`); `--json` daje wynik
+maszynowy.
+
+## Tryb maszynowy i kody wyjścia
+
+```
+pdf2md convert skan.pdf --json > wynik.json 2> dziennik.log
+pdf2md list-engines --json
+pdf2md doctor --json
+```
+
+Opcję `--json` mają: `convert`, `scan`, `compare`, `list-engines`, `list-llm`, `list-profiles`,
+`doctor`. Na **stdout** trafia wtedy wyłącznie **jeden dokument JSON** (także przy błędzie
+użycia i przerwaniu), w czystym ASCII (`\uXXXX`), a dzienniki, komunikaty błędów oraz wszystko,
+co silnik wypisze na stdout (także `os.write(1, …)` i procesy potomne) idzie na **stderr**.
+Komendy `forms`, `history` i `config` nie mają `--json` i działają jak dotąd. Wartość
+`--password` i klucze API są maskowane (`***`, bez progu długości) w komunikatach JSON, na
+stderr, w dzienniku i w historii. Każdy dokument ma klucze
+`schema_version`, `pdf2md_version`, `command`, `ok`, `exit_code`, `error` (`code` + `message`)
+i `data`. Pełny schemat i lista kodów: `docs/USAGE.md`, sekcja „Tryb maszynowy”.
+
+Kody wyjścia (`convert`, `scan`, `compare`, listy, `doctor` — także bez `--json`):
+
+| Kod | Znaczenie |
+| --- | --- |
+| `0` | wszystko udane |
+| `1` | co najmniej jeden plik lub silnik nieudany (w tym `empty_output`), silnik/LLM niedostępny albo przerwanie |
+| `2` | błąd użycia (zła opcja, brak pliku, nieznany silnik lub profil, brak hasła) |
+
+Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_error`,
+`internal_error`. Kody błędów komendy: `usage_error`, `file_not_found`, `no_input_files`,
+`unsupported_input`, `unknown_engine`, `invalid_profile`, `unknown_llm`, `password_required`,
+`ocr_required`, `engine_unavailable`, `llm_unavailable`, `conversion_failed`, `internal_error`, `interrupted`.
+
+`compare` kończy się kodem `1`, gdy co najmniej jeden uruchomiony silnik zakończył się błędem
+(udane wyniki zostają zapisane); silnik pominięty jako niedostępny nie jest błędem. `scan` przy
+`empty_output` niczego nie zapisuje i nie nadpisuje istniejącego `book.md`.
 
 ## forms — pola formularza PDF
 
@@ -106,6 +151,8 @@ To samo z poziomu okna:
 - **Folder wyjściowy** — pole ze ścieżką (puste = obok pliku źródłowego).
 - **Zaszyfrowany PDF** — przy starcie konwersji pojawia się dialog hasła (maskowane echo,
   ponawianie przy złym haśle).
+- **Pusty wynik** — plik, dla którego silnik nie zwrócił tekstu, trafia do błędów z komunikatem
+  „Pusty wynik konwersji (empty_output)…” i nie jest zapisywany (dla skanów wybierz silnik z OCR).
 - **Anuluj** — przerywa konwersję na najbliższej granicy strony/pliku (ukończone pliki zostają).
 - **Eksport do EPUB** — po konwersji okno podsumowania oferuje eksport wyniku do EPUB (backend
   wg profilu / configu: pandoc | native | calibre).

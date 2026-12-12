@@ -32,6 +32,7 @@ class ScanPipelineEngine(ConversionEngine):
     supports_ocr = True
     supports_llm = True
     requires_gpu = True
+    accepts_allow_empty = True
 
     def is_available(self) -> bool:
         """Dostępny, gdy dostępny jest silnik VLM-OCR (domyślnie Surya: pakiet + GPU)."""
@@ -48,6 +49,7 @@ class ScanPipelineEngine(ConversionEngine):
         dpi = int(cast(Any, profile.get("dpi", DPI_OLD_BOOKS)))
         batch_size = int(cast(Any, profile.get("batch_size", 20)))
         keep_work = bool(kwargs.pop("keep_work", False))
+        allow_empty = bool(kwargs.pop("allow_empty", False))
         should_cancel = cast("Callable[[], bool] | None", kwargs.pop("should_cancel", None))
 
         output_dir = kwargs.pop("output_dir", None)
@@ -88,8 +90,41 @@ class ScanPipelineEngine(ConversionEngine):
         # --- 5. Składanie ---
         chapters = self._assemble(pages)
 
+        # --- 5a. Pusty wynik (E02): bez allow_empty NIC nie eksportujemy — istniejące
+        # book.md/book.epub/report.html z poprzedniego przebiegu zostają nietknięte. ---
+        from pdf2md.core.converter import empty_output_warning
+        from pdf2md.scan.export import (
+            export_epub,
+            export_markdown,
+            export_quality_report,
+            render_markdown,
+        )
+
+        book_is_empty = not render_markdown(chapters).strip()
+        if book_is_empty and not allow_empty:
+            logger.warning("ScanPipeline: pusty wynik — pomijam eksport (book.md/EPUB/raport)")
+            if keep_work:
+                logger.info(f"ScanPipeline: zachowuję katalog roboczy (--keep-work): {work_dir}")
+            else:
+                cleanup_work_dir(str(work_dir))
+            empty_result = ConversionResult(
+                markdown="",
+                engine_used=self.name,
+                pages=len(pages),
+                warnings=[empty_output_warning(self.name, allow_empty=False)],
+                metadata={
+                    "source": str(pdf_path),
+                    "book_md_path": "",
+                    "epub_path": "",
+                    "report_path": "",
+                    "chapters": len(chapters),
+                    "work_dir": str(work_dir) if keep_work else "",
+                },
+            )
+            empty_result.conversion_time = time.monotonic() - start
+            return empty_result
+
         # --- 6. Eksport ---
-        from pdf2md.scan.export import export_epub, export_markdown, export_quality_report
 
         output_cfg = cast("dict[str, object]", profile.get("output") or {})
         want_epub = bool(output_cfg.get("epub", True))
@@ -132,6 +167,8 @@ class ScanPipelineEngine(ConversionEngine):
                 "work_dir": str(work_dir) if keep_work else "",
             },
         )
+        if book_is_empty:
+            result.warnings.append(empty_output_warning(self.name, allow_empty=True))
         result.conversion_time = time.monotonic() - start
         return result
 

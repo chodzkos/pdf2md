@@ -100,8 +100,19 @@ LLM_CHOICES = ("none", "ollama", "claude", "openai", "gemini")
 LLM_MODES = ("none", "whole_document", "by_page", "by_chunk", "by_heading")
 
 
-def _startup(verbose: bool = False) -> Settings:
-    setup_logging(verbose=verbose)
+#: Komendy logujące tylko na stderr — bez pliku logs/pdf2md.log w katalogu roboczym.
+STDERR_LOG_COMMANDS = frozenset({"bench"})
+
+
+def _setup_command_logging(command: str | None, verbose: bool = False) -> None:
+    if command in STDERR_LOG_COMMANDS:
+        setup_logging(verbose=verbose, file_log=False)
+    else:
+        setup_logging(verbose=verbose)
+
+
+def _startup(verbose: bool = False, command: str | None = None) -> Settings:
+    _setup_command_logging(command, verbose)
     settings = get_settings()
     importlib.import_module("pdf2md.engines")
     importlib.import_module("pdf2md.llm")
@@ -849,7 +860,7 @@ def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[s
 def cli(ctx: click.Context) -> None:
     """Konwerter PDF do Markdown z obsługą wielu silników i modeli LLM."""
     ctx.ensure_object(dict)
-    settings = _startup(verbose=False)
+    settings = _startup(verbose=False, command=ctx.invoked_subcommand)
     ctx.obj["settings"] = settings
     # Klucze API nigdy nie mogą trafić do komunikatów dokumentu `--json` (np. z wyjątku SDK).
     register_secrets(
@@ -1525,7 +1536,7 @@ def bench(
     """
     out = _human_console(json_mode)
     if verbose:
-        setup_logging(verbose=True)
+        _setup_command_logging("bench", verbose=True)
     root = Path(corpus_dir)
     if not root.exists():
         raise CliUsageError(f"Katalog nie istnieje: {corpus_dir}", "file_not_found")

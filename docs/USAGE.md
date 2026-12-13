@@ -232,8 +232,10 @@ wzorzec `.txt` (UTF-8) o tej samej nazwie, np. `strona1.png` + `strona1.txt`. Do
 (`missing_reference`), z pustym wzorcem (`empty_reference`) albo z wzorcem, ktorego nie da sie
 odczytac jako UTF-8 (`unreadable_reference`), jest pomijany i wymieniony w wyniku. Obraz dla silnika
 bez OCR jest pomijany dla tego silnika (`ocr_required`). W katalogu korpusu nic nie jest zapisywane
-— wyniki silnikow trafiaja do katalogu tymczasowego. Sciezke do prywatnego korpusu podajesz w
-wywolaniu; nie trzymaj prywatnych dokumentow w repozytorium.
+— wyniki silnikow trafiaja do katalogu tymczasowego, a `bench` loguje tylko na stderr (bez pliku
+`logs/pdf2md.log` w katalogu roboczym, takze z `--verbose`). Marker jest mierzony na calym
+dokumencie: `marker_max_pages` z configu jest pomijany tylko w tym pomiarze. Sciezke do
+prywatnego korpusu podajesz w wywolaniu; nie trzymaj prywatnych dokumentow w repozytorium.
 
 Wbudowany maly korpus: `tests/fixtures/bench/` — jedna strona polskiej prozy z
 `tests/fixtures/test_text_1page.pdf` w trzech wariantach (strona PDF z warstwa tekstu, czysty
@@ -252,8 +254,9 @@ wzorca), generator konczy sie wtedy kodem `2` i niczego nie zapisuje.
 
 **Miary.** Przed porownaniem oba teksty sa normalizowane: Unicode NFC; cudzyslowy „ ” “ « » → `"`,
 ‚ ‘ ’ → `'`; polpauza, pauza, minus → `-`; wielokropek → `...`; ligatury (ﬁ, ﬂ…) → litery; twarde
-i waskie spacje → spacja; miekki dywiz i znaki zerowej szerokosci usuniete; przeniesienie wyrazu
-(`wyra-` + nowy wiersz + mala litera) scalone; kazdy ciag bialych znakow → jedna spacja. Z wyniku
+i waskie spacje → spacja; konce wierszy CRLF/CR → LF; przeniesienie wyrazu (`wyra-` + nowy
+wiersz + mala litera) i miekki dywiz na koncu wiersza scalone; pozostale miekkie dywizy i znaki
+zerowej szerokosci usuniete; kazdy ciag bialych znakow → jedna spacja. Z wyniku
 silnika (Markdown) zdejmowane sa ponadto znaczniki: naglowki `#`, cytaty `>`, wyroznienia `*`/`_`,
 kod `` ` ``, odnosniki (zostaje ich tekst), obrazy, linie poziome i komentarze HTML. Wielkosc
 liter i interpunkcja zostaja.

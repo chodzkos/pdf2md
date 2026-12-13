@@ -34,6 +34,7 @@ from pdf2md.core.quality import (
 )
 from pdf2md.core.redaction import redact_exception, redact_text
 from pdf2md.engines.base import ConversionEngine
+from pdf2md.engines.marker_engine import MarkerEngine
 from pdf2md.engines.vlm_base import VLMEngine
 
 #: Przyczyny pominięcia dokumentu przy budowie korpusu.
@@ -202,6 +203,10 @@ def _bench_item(
     if item.input_type == "image" and not engine.supports_ocr:
         return ItemResult(item, "skipped", reason=OCR_REQUIRED)
     engine_kwargs: dict[str, object] = {"lang": lang} if engine.supports_ocr else {}
+    if isinstance(engine, MarkerEngine):
+        # Pomiar zawsze na całym dokumencie: trwały limit stron z configu (marker_max_pages)
+        # jest nadpisany tylko w tym wywołaniu (0 = bez limitu), config zostaje bez zmian.
+        engine_kwargs["marker_max_pages"] = 0
     # Scan Pipeline domyślnie zapisuje book.md w bieżącym katalogu.
     if isinstance(engine, VLMEngine) or getattr(engine, "accepts_scan_profile", False):
         engine_kwargs["output_dir"] = str(out_path.with_suffix(""))

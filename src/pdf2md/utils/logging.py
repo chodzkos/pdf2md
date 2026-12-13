@@ -54,6 +54,7 @@ def setup_logging(
     level: str = "INFO",
     verbose: bool = False,
     to_file: bool = False,
+    file_log: bool = True,
 ) -> None:
     """Konfiguruje loguru: konsola (jeśli jest) + rotowany plik logs/pdf2md.log.
 
@@ -63,6 +64,8 @@ def setup_logging(
         verbose: Jeśli True, ustawia poziom DEBUG na konsoli.
         to_file: Tryb GUI — dodaje stabilny log w katalogu użytkownika
             (``~/.config/pdf2md/logs/gui.log``), niezależny od CWD i konsoli.
+        file_log: False — bez pliku ``logs/pdf2md.log`` (``pdf2md bench`` loguje tylko na
+            stderr, bo katalog roboczy bywa korpusem, w którym nic nie wolno zapisać).
     """
     logger.remove()  # usuń domyślny handler loguru
     # Każdy rekord (konsola i pliki) przechodzi przez maskowanie aktywnych sekretów —
@@ -84,7 +87,8 @@ def setup_logging(
             diagnose=False,
         )
 
-    _add_file_sink((log_dir or Path("logs")) / "pdf2md.log", rotation="10 MB", level="DEBUG")
+    if file_log:
+        _add_file_sink((log_dir or Path("logs")) / "pdf2md.log", rotation="10 MB", level="DEBUG")
 
     if to_file:
         gui_log = Path.home() / ".config" / "pdf2md" / "logs" / "gui.log"

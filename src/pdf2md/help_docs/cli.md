@@ -102,8 +102,9 @@ o tej samej nazwie. Wynik na silnik: błąd znakowy (odległość Levenshteina /
 normalizacji tekstu), trafność polskich znaków (`ąćęłńóśźż`), czas, liczba stron i błędy.
 Bez `--engine` mierzony jest tylko lokalny `pymupdf4llm`; inne silniki (także serwerowe) tylko na
 jawne `--engine`, które można powtarzać. Obraz dla silnika bez OCR jest pomijany. W katalogu
-korpusu nic nie jest zapisywane. Wymaga dodatku `bench` (`uv sync --extra bench`); bez niego błąd
-`missing_dependency`. Katalog bez par dokument + wzorzec to błąd użycia `empty_corpus`. Mały
+korpusu nic nie jest zapisywane — `bench` loguje tylko na stderr, bez pliku `logs/pdf2md.log`.
+Marker jest mierzony na całym dokumencie (bez limitu `marker_max_pages`). Wymaga dodatku `bench`
+(`uv sync --extra bench`); bez niego błąd `missing_dependency`. Katalog bez par dokument + wzorzec to błąd użycia `empty_corpus`. Mały
 korpus wbudowany: `tests/fixtures/bench/`; własny zrobisz generatorem
 `scripts/przygotuj_bench.py` (wariant czysty i zepsuty strony PDF z warstwą tekstu).
 

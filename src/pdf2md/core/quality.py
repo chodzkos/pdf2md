@@ -69,6 +69,10 @@ _TYPOGRAPHY = str.maketrans(
     }
 )
 
+#: Końce wierszy Windows (CRLF) i stare Mac (CR) → LF, zanim zadziała reguła przeniesień.
+_LINE_END_RE = re.compile(r"\r\n?")
+#: Miękki dywiz na końcu wiersza to zawsze przeniesienie — scalany, zanim typografia go usunie.
+_SOFT_HYPHENATION_RE = re.compile("\N{SOFT HYPHEN}" + r"[ \t]*\n\s*")
 #: Przeniesienie wyrazu: litera, dywiz na końcu wiersza, dalszy ciąg od małej litery.
 _HYPHENATION_RE = re.compile(r"(\w)-[ \t]*\n\s*(?=[a-ząćęłńóśźż])")
 _WHITESPACE_RE = re.compile(r"\s+")
@@ -120,7 +124,9 @@ def _strip_markdown(text: str) -> str:
 def normalize_text(text: str, *, markdown: bool = False) -> str:
     """Sprowadza tekst do postaci porównywalnej znak po znaku.
 
-    Kolejno: Unicode NFC; ujednolicenie typografii (cudzysłowy → ``"``/``'``, kreski i minus
+    Kolejno: końce wierszy CRLF/CR → LF; scalenie przeniesienia z miękkim dywizem na końcu
+    wiersza (``wyra\\u00ad\\nzu`` → ``wyrazu``); Unicode NFC; ujednolicenie typografii
+    (cudzysłowy → ``"``/``'``, kreski i minus
     → ``-``, wielokropek → ``...``, ligatury → litery, twarde i wąskie spacje → spacja,
     miękki dywiz i znaki zerowej szerokości usunięte); przy ``markdown=True`` zdjęcie
     znaczników Markdown (nagłówki ``#``, cytaty ``>``, wyróżnienia ``*``/``_``, kod ``` ` ```,
@@ -129,6 +135,7 @@ def normalize_text(text: str, *, markdown: bool = False) -> str:
     białych znaków → jedna spacja, bez spacji na brzegach. Wielkość liter i interpunkcja
     zostają bez zmian.
     """
+    text = _SOFT_HYPHENATION_RE.sub("", _LINE_END_RE.sub("\n", text))
     text = unicodedata.normalize("NFC", text).translate(_TYPOGRAPHY)
     if markdown:
         text = _strip_markdown(text)

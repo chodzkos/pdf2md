@@ -153,7 +153,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "_CONFIG_DIR", config_dir)
     monkeypatch.setattr(config, "_CONFIG_FILE", config_dir / "config.toml")
     monkeypatch.setattr(config, "_settings_cache", None)
-    monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False: None)
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False, **_: None)
     monkeypatch.setattr(engine_registry, "_engines", [])
     return tmp_path
 
@@ -272,6 +272,117 @@ def test_counts_pdf_pages_not_markdown_files(env: Path, monkeypatch: pytest.Monk
     _use(monkeypatch, MapEngine("olmOCR", default=PANGRAM))  # jeden plik Markdown
     (row,) = _payload(_run("bench", str(corpus), "-e", "olmocr", "--json"))["data"]["engines"]
     assert row["pages"] == row["results"][0]["pages"] == 3
+
+
+def _marker_pages(spec: object, count: int) -> list[int]:
+    """Strony (od 0) wybrane przez ``page_range`` Markera: brak = cały dokument."""
+    if spec in (None, ""):
+        return list(range(count))
+    pages: list[int] = []
+    for part in str(spec).split(","):
+        first, _, last = part.partition("-")
+        pages.extend(range(int(first), int(last or first) + 1))
+    return pages
+
+
+def test_bench_marker_measures_whole_document_despite_page_limit(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Trwały `marker_max_pages = 1` nie obcina pomiaru, a zostaje dla zwykłych konwersji."""
+    from types import SimpleNamespace
+
+    from pdf2md.engines.marker_engine import MarkerEngine
+
+    three_pages = FIXTURES / "test_text_3pages.pdf"
+    page_texts = [page.extract_text() or "" for page in pypdf.PdfReader(three_pages).pages]
+    normalized_pages = [quality.normalize_text(text) for text in page_texts]
+    assert len(page_texts) == 3 and all(normalized_pages)
+    assert len(set(normalized_pages)) == 3  # każda strona ma inną treść
+    reference = "\n\n".join(page_texts)
+    corpus = env / "korpus"
+    corpus.mkdir()
+    (corpus / "trzy.pdf").write_bytes(three_pages.read_bytes())
+    (corpus / "trzy.txt").write_text(reference, encoding="utf-8")
+
+    config.save_settings(config.get_settings().model_copy(update={"marker_max_pages": 1}))
+    config_bytes = config._CONFIG_FILE.read_bytes()
+    monkeypatch.setattr(config, "_settings_cache", None)  # CLI czyta config z pliku
+
+    clock = [100.0]  # symulowany zegar pomiaru: 1 s na każdą przetworzoną stronę
+    monkeypatch.setattr("pdf2md.core.bench.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    page_ranges: list[object] = []
+    outputs: list[str] = []
+
+    class FakeConfigParser:
+        def __init__(self, marker_config: dict[str, object]) -> None:
+            self.marker_config = dict(marker_config)
+
+        def generate_config_dict(self) -> dict[str, object]:
+            return self.marker_config
+
+        def get_processors(self) -> list[object]:
+            return []
+
+        def get_renderer(self) -> str:
+            return "markdown"
+
+        def get_llm_service(self) -> None:
+            return None
+
+    class FakePdfConverter:
+        """Atrapa Markera: zwraca warstwę tekstu dokładnie tych stron, które wskazał page_range."""
+
+        def __init__(self, *, config: dict[str, object], **_: object) -> None:
+            self.config = config
+            self.page_count = 0
+
+        def __call__(self, path: str) -> object:
+            spec = self.config.get("page_range")
+            page_ranges.append(spec)
+            reader = pypdf.PdfReader(path)
+            selected = _marker_pages(spec, len(reader.pages))
+            self.page_count = len(selected)
+            clock[0] += len(selected)
+            markdown = "\n\n".join(reader.pages[i].extract_text() or "" for i in selected)
+            outputs.append(markdown)
+            return SimpleNamespace(markdown=markdown, metadata={})
+
+    engine = MarkerEngine()
+    monkeypatch.setattr(engine, "is_available", lambda: True)
+    for hook in ("_configure_worker_env", "_configure_gpu_batches", "_configure_torch_device"):
+        monkeypatch.setattr(engine, hook, lambda *_: None)
+    monkeypatch.setattr(
+        engine,
+        "_load_marker_api",
+        lambda: (
+            FakeConfigParser,
+            FakePdfConverter,
+            dict,
+            lambda rendered: (rendered.markdown, {}, {}),
+            lambda image: image,
+        ),
+    )
+    _use(monkeypatch, engine)
+
+    result = _run("bench", str(corpus), "-e", "marker", "--json")
+
+    assert result.exit_code == 0, result.output
+    [row] = _payload(result)["data"]["engines"]
+    [item] = row["results"]
+    assert page_ranges == [None]  # bez ograniczenia stron
+    assert quality.normalize_text(outputs[0], markdown=True) == quality.normalize_text(reference)
+    assert item["ref_chars"] == len(quality.normalize_text(reference))
+    assert (item["edit_distance"], item["cer"]) == (0, 0.0)
+    assert (row["cer"], row["pages"], item["pages"]) == (0.0, 3, 3)
+    assert (row["duration_s"], item["duration_s"], row["seconds_per_page"]) == (3.0, 3.0, 1.0)
+
+    # Trwały config i zwykła konwersja: limit 1 strony nadal obowiązuje.
+    assert config._CONFIG_FILE.read_bytes() == config_bytes
+    assert config.get_settings().marker_max_pages == 1
+    monkeypatch.setattr(config, "_settings_cache", None)
+    assert config.get_settings().marker_max_pages == 1
+    engine.convert(str(corpus / "trzy.pdf"), output_path=str(env / "zwykla.md"))
+    assert page_ranges[-1] == "0"
 
 
 def test_bench_text_mode_prints_table(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:

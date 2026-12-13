@@ -79,6 +79,24 @@ def test_normalize_text_strips_markdown_markup(markdown: str, expected: str) -> 
     assert normalize_text(markdown, markdown=True) == expected
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "zło-\nżony",  # twardy dywiz, LF
+        "zło-\r\nżony",  # twardy dywiz, CRLF (wzorzec .txt z Windows)
+        "zło\N{SOFT HYPHEN}\nżony",  # miękki dywiz U+00AD na końcu wiersza, LF
+    ],
+    ids=["hard-lf", "hard-crlf", "soft-lf"],
+)
+def test_line_end_hyphenation_joined_for_any_line_ending_and_hyphen(broken: str) -> None:
+    # Każdy wariant to ten sam wyraz przeniesiony do następnego wiersza → „złożony”.
+    assert normalize_text(broken) == "złożony"
+    assert normalize_text(broken, markdown=True) == "złożony"
+    # Hipoteza i wzorzec w dowolnej z postaci: 0 edycji na 7 znaków.
+    assert score_text(broken, "złożony").cer == 0.0
+    assert score_text("złożony", broken).cer == 0.0
+
+
 def test_normalize_text_plain_keeps_markdown_characters() -> None:
     # Wzorzec to zwykły tekst — bez markdown=True gwiazdki i krzyżyki są treścią.
     assert normalize_text("# 5 * 3") == "# 5 * 3"

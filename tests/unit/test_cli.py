@@ -565,18 +565,18 @@ def test_config_set_rejects_invalid_int(cli_test_env: Path) -> None:
 
 
 def test_config_set_accepts_float(cli_test_env: Path) -> None:
-    """Pole float (olmocr_gpu_memory_utilization) przyjmuje wartość zmiennoprzecinkową."""
-    result = CliRunner().invoke(cli, ["config", "set", "olmocr_gpu_memory_utilization", "0.85"])
+    """Pole float (paddleocr_vl_timeout) przyjmuje wartość zmiennoprzecinkową."""
+    result = CliRunner().invoke(cli, ["config", "set", "paddleocr_vl_timeout", "0.85"])
 
     assert result.exit_code == 0
-    assert "olmocr_gpu_memory_utilization = 0.85" in result.output
+    assert "paddleocr_vl_timeout = 0.85" in result.output
     # Utrwalone na dysku.
-    assert "olmocr_gpu_memory_utilization = 0.85" in config._CONFIG_FILE.read_text(encoding="utf-8")
+    assert "paddleocr_vl_timeout = 0.85" in config._CONFIG_FILE.read_text(encoding="utf-8")
 
 
 def test_config_set_rejects_invalid_float(cli_test_env: Path) -> None:
     """Niepoprawny float → czytelny błąd, a plik configu pozostaje nietknięty."""
-    result = CliRunner().invoke(cli, ["config", "set", "olmocr_gpu_memory_utilization", "abc"])
+    result = CliRunner().invoke(cli, ["config", "set", "paddleocr_vl_timeout", "abc"])
 
     assert result.exit_code != 0
     assert "liczbą zmiennoprzecinkową" in result.output

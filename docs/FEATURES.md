@@ -319,7 +319,7 @@ ENTRYPOINT ["pdf2md"]
 ### F19 — Surya 2.0 jako izolowany silnik VLM-OCR
 **Opis:** Surya 2.0 (`datalab-to/surya`, v0.20+) to przebudowa w pojedynczy VLM ~650M (OCR + layout
 + tabele), serwowany przez vllm (GPU) lub llama.cpp (CPU / Apple Silicon), SOTA w klasie <3B
-(~83% olmOCR-bench). Wpięcie jako **silnik-usługa** (klient HTTP, jak PaddleOCR-VL — `is_available()`
+(~83% w publicznym benchmarku OCR dokumentów). Wpięcie jako **silnik-usługa** (klient HTTP, jak PaddleOCR-VL — `is_available()`
 pinguje serwer) w **izolowanym venv**. To **inny byt** niż predyktorowa `surya-ocr 0.17.x`, która
 **już działa in-process** w głównym venv (ciągnie ją marker-pdf 1.10.x — silnik `surya` jest
 gotowy i przetestowany). F19 dotyczy **wyłącznie** wariantu serwowanego VLM 2.0.

@@ -136,7 +136,8 @@ Kody wyjścia (`convert`, `scan`, `compare`, `bench`, listy, `doctor` — także
 
 Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_error`,
 `internal_error`. Kody błędów komendy: `usage_error`, `file_not_found`, `no_input_files`,
-`unsupported_input`, `unknown_engine`, `invalid_profile`, `unknown_llm`, `password_required`,
+`unsupported_input`, `unknown_engine`, `retired_engine` (silnik usunięty z pdf2md — komunikat
+podaje zamiennik), `invalid_profile`, `unknown_llm`, `password_required`,
 `ocr_required`, `empty_corpus`, `engine_unavailable`, `llm_unavailable`, `missing_dependency`,
 `conversion_failed`, `internal_error`, `interrupted`.
 

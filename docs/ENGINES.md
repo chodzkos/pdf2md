@@ -18,13 +18,13 @@ bez nazw plikow i tresci. Punkt wyjscia (trzy strony prozy, CPU) opisuje dodatek
 Silniki oparte na vLLM dziela sie na dwie kategorie — co wprost przeklada sie na kolumne
 „Wykonalnosc" w `pdf2md doctor`:
 
-- **Silnik-usluga (klient HTTP serwera vLLM):** PaddleOCR-VL zawsze; olmOCR, gdy ustawisz
-  `olmocr_server_url`. `pdf2md` jest wtedy tylko klientem HTTP — nie importuje modelu i **nie
-  wymaga lokalnego GPU**. Serwer stoi w Linux/WSL2, a klient dziala rowniez spod natywnego
-  Windows. `doctor` pokazuje `✅ serwer osiagalny`, gdy serwer odpowiada, albo
-  `⚠️ wymaga serwera vLLM (Linux/WSL2)`, gdy jest wylaczony — niezaleznie od systemu.
-- **Proces lokalny (spawn):** MinerU oraz olmOCR bez `olmocr_server_url` uruchamiaja vLLM we
-  wlasnym procesie i wymagaja Linuksa/WSL2 (oraz GPU). Pod natywnym Windows `doctor` pokazuje
+- **Silnik-usluga (klient HTTP serwera vLLM):** PaddleOCR-VL. `pdf2md` jest tylko klientem
+  HTTP — nie importuje modelu i **nie wymaga lokalnego GPU**. Serwer stoi w Linux/WSL2, a klient
+  dziala rowniez spod natywnego Windows. `doctor` pokazuje `✅ serwer osiagalny`, gdy serwer
+  odpowiada, albo `⚠️ wymaga serwera vLLM (Linux/WSL2)`, gdy jest wylaczony — niezaleznie od
+  systemu.
+- **Proces lokalny (spawn):** MinerU uruchamia vLLM we wlasnym procesie i wymaga Linuksa/WSL2
+  (oraz GPU). Pod natywnym Windows `doctor` pokazuje
   `❌ wymaga Linux/WSL`.
 
 ## PyMuPDF4LLM
@@ -180,32 +180,28 @@ Szczegoly (izolowany venv, nightly-vLLM na Blackwell) w INSTALL.md.
 `paddleocr_vl_url` wskazujacy serwer w WSL2/Linux. `doctor` sprawdza osiagalnosc serwera
 (GET /models), nie lokalne GPU — dlatego silnik jest wykonalny takze spod Windows.
 
-## olmOCR — ZAPARKOWANY (adapter gotowy)
+## Silniki usuniete
 
-**Opis:** olmOCR-2-7B FP8 (`allenai/olmOCR-2-7B-1025-FP8`) — VLM 7B do skanow (czysty Markdown,
-rownania, tabele), serwowany przez vLLM.
+### olmOCR — usuniety w v2 (E05)
 
-**Status:** adapter jest **gotowy i poprawny** (uruchamia wlasciwa komende, przekazuje
-`--max_model_len 16384 --gpu_memory_utilization 0.90`, obsluguje tryb `--server`), a model
-**serwuje** na 24 GB. Mimo to silnik jest **zaparkowany**:
+Adapter olmOCR (VLM 7B do skanow, serwowany przez vLLM) byl od dawna zaparkowany i zostal
+usuniety razem z wpisem katalogu, polami konfiguracji i ustawieniami. Powody:
 
-- zajmuje **~cala karte** (model ~9.5 GB + KV ~9.3 GB + grafy ≈ 24 GB) → **nie wspolistnieje
-  z modelem korekty LLM** w pipelinie;
-- **start serwera 90–150 s** na wywolanie (ladowanie + kompilacja + capture grafow CUDA);
-- jest **anglocentryczny** — dla dokumentow PL Paddle/Surya daja lepsze wyniki i juz dzialaja;
-- w trybie spawn-per-plik serwer-dziecko olmocr nie wstaje pod nightly-vLLM/transformers 5.x.
+- zajmowal **~cala karte 24 GB** (model + KV-cache + grafy CUDA), wiec nie wspolistnial
+  z modelem korekty LLM w pipelinie skanow;
+- **start serwera 90–150 s** na kazde wywolanie w trybie lokalnym, a w trybie spawn-per-plik
+  serwer potrafil w ogole nie wstac pod aktualnym stosem vLLM/transformers;
+- model jest **anglocentryczny** — na polskich dokumentach PaddleOCR-VL i Surya daja lepsze
+  wyniki i juz dzialaja.
 
-**Kiedy rozwazyc:** wylacznie tryb **external-server** (`--server` / pole `olmocr_server_url`) —
-wlasny, raz wystartowany serwer, gdybys potrzebowal olmOCR „na zadanie". Dla typowego uzycia:
-Surya lub PaddleOCR-VL.
+**Zamiennik:** `paddleocr-vl` (PaddleOCR-VL przez serwer vLLM) albo `surya` (lokalnie, GPU).
 
-W trybie external-server olmOCR jest **silnikiem-usluga**: inferencja zyje na serwerze, wiec
-`is_available()` **nie wymaga lokalnego GPU** — wystarczy python izolowanego venv (CLI olmocr
-odpalamy przez niego) plus osiagalny serwer. Dzieki temu tryb produkcyjny dziala rowniez spod
-Windows z serwerem w WSL2. Bez `olmocr_server_url` (tryb spawn) olmOCR sam wstaje jako serwer
-vLLM i wymaga GPU oraz bina `vllm` w venv — czyli Linuksa/WSL2.
-
-**Instalacja (gdy naprawde potrzebny):** izolowany venv + nightly-vLLM — zob. INSTALL.md.
+**Migracja:** stare klucze `config.toml` (sekcja silnika i jego klucze w innych sekcjach) sa
+ignorowane z jednym ostrzezeniem — bez logowania ich wartosci i bez przepisywania pliku przy
+odczycie. Stary `default_engine`, `--engine` (`convert`, `bench`) i silnik w profilu skanu koncza
+sie czytelnym bledem ze wskazaniem zamiennika (`retired_engine`, kod wyjscia 2); pdf2md nigdy
+nie podstawia po cichu innego silnika. Naprawa: `pdf2md config set default_engine paddleocr-vl`
+albo jawne `--engine <silnik>`; w GUI wystarczy recznie wybrac silnik z listy.
 
 ## pdf-craft — WYKLUCZONY (trwale)
 

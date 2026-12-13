@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from pdf2md.engines.olmocr_engine import OlmOCREngine
 from pdf2md.engines.paddleocr_vl_engine import PaddleOCRVLEngine
 from pdf2md.engines.surya_engine import SuryaEngine
 from pdf2md.engines.vlm_base import VLMEngine
@@ -21,7 +20,6 @@ SCAN_FIXTURE = Path(__file__).parent.parent / "fixtures" / "test_scan.pdf"
 
 ENGINES = [
     pytest.param(SuryaEngine, id="surya"),
-    pytest.param(OlmOCREngine, id="olmocr"),
     pytest.param(PaddleOCRVLEngine, id="paddleocr-vl"),
 ]
 

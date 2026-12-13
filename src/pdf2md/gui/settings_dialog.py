@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from pdf2md.core.config import Settings, get_settings, save_settings
 from pdf2md.core.registry import engine_registry
+from pdf2md.core.retired_engines import RETIRED_ENGINE_NAME, is_retired_engine
 from pdf2md.detection.hardware import cuda_usable
 from pdf2md.gui.theming import follow_app_titlebar, themed_message_box
 from pdf2md.llm import sdk_package_for_provider
@@ -196,6 +197,14 @@ class SettingsDialog(QDialog):
         self._set_combo_value(self._docling_device, self._settings.docling_device)
 
         target = self._settings.default_engine.lower()
+        if is_retired_engine(target):
+            # Usunięty silnik zostaje widoczny jako pozycja-informacja z wartością z configu:
+            # zapis innych pól nie podmienia po cichu domyślnego silnika.
+            self._default_engine.insertItem(
+                0,
+                f"{RETIRED_ENGINE_NAME} (usunięty — wybierz inny silnik)",
+                self._settings.default_engine,
+            )
         for idx in range(self._default_engine.count()):
             value = str(self._default_engine.itemData(idx) or self._default_engine.itemText(idx))
             if value.lower() == target:

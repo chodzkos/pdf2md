@@ -17,14 +17,34 @@ lub bezpośrednio w edytorze — plik to zwykły TOML.
 `config set` rzutuje wartość na typ pola z modelu ustawień, więc podajesz zwykły tekst:
 
 - **bool** (np. `llm.enabled`): `true/false`, `1/0`, `yes/no`, `tak/nie`, `on/off`;
-- **int** (np. `marker.marker_workers`, `olmocr_max_model_len`): liczba całkowita;
-- **float** (np. `olmocr_gpu_memory_utilization`, `paddleocr_vl_timeout`): liczba zmiennoprzecinkowa, np. `0.85`;
+- **int** (np. `marker.marker_workers`, `marker_max_pages`): liczba całkowita;
+- **float** (np. `paddleocr_vl_timeout`): liczba zmiennoprzecinkowa, np. `0.85`;
 - **string** (reszta): wartość dosłowna.
 
 Błędne wejście kończy się czytelnym komunikatem, a **plik configu pozostaje nietknięty** —
-np. `config set olmocr_gpu_memory_utilization abc` → „musi być liczbą zmiennoprzecinkową",
+np. `config set paddleocr_vl_timeout abc` → „musi być liczbą zmiennoprzecinkową",
 a wartość spoza dozwolonego zbioru (walidatory pól) → „Nieprawidłowa wartość dla `<pole>`: …"
 (np. `config set theme purple` wypisze dozwolone `auto, light albo dark`).
+
+### Klucze i silniki usunięte
+
+Klucze silnika usuniętego z pdf2md (jego sekcja w `config.toml` i jego klucze w dowolnej sekcji)
+są **ignorowane**: przy pierwszym odczycie w procesie pojawia się jedno ostrzeżenie z nazwami
+kluczy (bez ich wartości). Odczyt nie zmienia pliku — klucze znikają dopiero, gdy sam je usuniesz
+albo zapiszesz konfigurację (`pdf2md config set …`, okno Ustawienia). `config set` takiego klucza
+kończy się błędem z wyjaśnieniem.
+
+Gdy `default_engine` wskazuje usunięty silnik, pdf2md **nie podstawia** po cichu innego:
+`convert` kończy się błędem `retired_engine` (kod wyjścia 2, także w `--json`) z zamiennikiem
+i naprawą, a GUI wymaga ręcznego wyboru silnika przed konwersją. Naprawa:
+
+```bash
+pdf2md config set default_engine paddleocr-vl   # albo surya, marker, docling…
+pdf2md convert plik.pdf --engine paddleocr-vl   # jednorazowo, bez zmiany configu
+```
+
+`config set default_engine` nie przyjmuje usuniętego silnika. Lista usuniętych silników
+i powody: [ENGINES.md](ENGINES.md#silniki-usuniete).
 
 ---
 

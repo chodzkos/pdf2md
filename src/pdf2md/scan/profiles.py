@@ -14,6 +14,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, field_validator
 
+from pdf2md.core.retired_engines import retired_engine_notice
+
 _USER_PROFILES_DIR = Path.home() / ".config" / "pdf2md" / "profiles"
 
 #: Pole bool albo wartość "auto" (np. dewarp/crop dobierane heurystycznie).
@@ -170,7 +172,8 @@ def resolve_ocr_engine_key(name: str) -> str:
     """Zamienia nazwę silnika OCR z profilu na klucz katalogu.
 
     Dopasowanie jest ścisłe: dokładny klucz katalogu albo zadeklarowany alias — nigdy prefiks
-    ani nazwa wyświetlana. Nieznana nazwa → ``ProfileError`` z listą poprawnych kluczy.
+    ani nazwa wyświetlana. Nieznana nazwa → ``ProfileError`` z listą poprawnych kluczy; usunięty
+    silnik → ``ProfileError`` ze wskazaniem zamiennika (bez cichej podmiany).
     """
     wanted = name.strip().lower()
     valid = scan_ocr_engine_keys()
@@ -178,6 +181,9 @@ def resolve_ocr_engine_key(name: str) -> str:
         return wanted
     if wanted in OCR_ENGINE_ALIASES:
         return OCR_ENGINE_ALIASES[wanted]
+    notice = retired_engine_notice(name)
+    if notice is not None:
+        raise ProfileError(f"{notice} Zmień silnik OCR w profilu skanu.")
     raise ProfileError(
         f"Nieznany silnik OCR w profilu skanu: '{name}'. Poprawne klucze: {', '.join(valid)}."
     )

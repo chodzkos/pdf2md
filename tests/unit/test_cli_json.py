@@ -1397,6 +1397,7 @@ ENVELOPE_ERROR_CODES = {
     "no_input_files",
     "unsupported_input",
     "unknown_engine",
+    "retired_engine",
     "invalid_profile",
     "unknown_llm",
     "password_required",

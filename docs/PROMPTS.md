@@ -1031,9 +1031,7 @@ Po zakończeniu pokaż wynik scripts/preprocess_test.py na skanie testowym.
 >    `is_available()` i gada po HTTP → **użyj PROMPTU D9** (zastępuje sekcję PaddleOCR-VL poniżej).
 > 3. **Split `InProcessVLMEngine`/`ExternalVLMEngine`** — odłożony: po odłożeniu Suryi nie ma
 >    silnika in-process, więc ta podklasa nie miałaby użytkownika (przedwczesna abstrakcja).
->    Obecny pojedynczy `VLMEngine` obsługuje izolowane (olmOCR + PaddleOCR-VL).
-> 4. **olmOCR** — do zrobienia później osobnym, celowanym **PROMPTEM D10** (poniżej, w sekcji
->    retrofit). Sekcja „olmOCR" tutaj zostaje jako referencja.
+>    Obecny pojedynczy `VLMEngine` obsługuje izolowane (PaddleOCR-VL).
 >
 > Poniższa treść pozostaje jako **referencja architektury dwóch kategorii silników** — nie do
 > ponownego wykonania w całości.
@@ -1047,7 +1045,7 @@ WAŻNE: wszystkie wymagają GPU. is_available() musi zwracać False BEZ błędu 
 ARCHITEKTURA — dwie kategorie silników VLM (to wynik realnego debugowania zależności):
 - IN-PROCESS: Surya — torch + transformers w GŁÓWNYM środowisku projektu (zgodny z Markerem,
   transformers>=4.48). Importowany normalnie, unload przez gc/empty_cache.
-- IZOLOWANE (subprocess/usługa): olmOCR i PaddleOCR-VL — ciężkie stosy (vLLM / PaddlePaddle),
+- IZOLOWANE (subprocess/usługa): PaddleOCR-VL — ciężkie stosy (vLLM / PaddlePaddle),
   konfliktują z głównym środowiskiem, więc żyją w OSOBNYCH środowiskach i są wołane przez
   subprocess lub HTTP. NIE importuj ich do procesu projektu. unload = zamknięcie procesu/serwera
   (VRAM zwalnia się sam przy wyjściu procesu — prościej i pewniej niż empty_cache).
@@ -1062,9 +1060,9 @@ Klasa bazowa VLMEngine(ConversionEngine):
   shutil.which) + has_gpu(), BEZ importu modelu.
 - ZARZĄDZANIE VRAM (krytyczne na 24 GB): load_model() i unload_model().
   * in-process (Surya): unload_model() usuwa referencje, gc.collect(), torch.cuda.empty_cache().
-  * izolowane (olmOCR/PaddleOCR-VL): load = start procesu/serwera, unload = zamknięcie procesu
+  * izolowane (PaddleOCR-VL): load = start procesu/serwera, unload = zamknięcie procesu
     (terminate + wait; VRAM zwalnia OS przy wyjściu). To prostsze i pewniejsze.
-  Powód: olmOCR-2-7B (~7-8 GB) i model korekty qwen3:14b (~9-10 GB) NIE zmieszczą się
+  Powód: serwowany VLM-OCR i model korekty qwen3:14b (~9-10 GB) NIE zmieszczą się
   jednocześnie w 24 GB. Pipeline ładuje VLM → przetwarza WSZYSTKIE strony → unload_model()
   → dopiero potem faza korekty LLM (Etap 13). Nigdy oba modele naraz.
 - Rozważ dwie podklasy bazowe: InProcessVLMEngine i ExternalVLMEngine (subprocess/HTTP),
@@ -1080,19 +1078,7 @@ Klasa SuryaEngine(InProcessVLMEngine):
 - is_available(): importlib.metadata.version("surya-ocr") w try/except + has_gpu().
 - To domyka „co najmniej jeden silnik VLM działa end-to-end" bez ruszania izolowanych stosów.
 
-3. src/pdf2md/engines/olmocr_engine.py  [IZOLOWANY — subprocess]
-Klasa OlmOCREngine(ExternalVLMEngine):
-- name = "olmOCR"
-- description = "VLM 7B do skanów: czysty Markdown, równania, tabele, kolejność czytania"
-- supports_ocr = True
-- model: allenai/olmOCR-2-7B-1025-FP8 (sprawdź najnowszą wersję; FP8 OK na Blackwellu sm_120)
-- środowisko: osobny venv (np. ~/.venvs/olmocr), ścieżka do jego python w config.toml
-  (pole olmocr_python: str | None). is_available(): venv istnieje + has_gpu(). Bez importu olmocr.
-- convert(): subprocess do `python -m olmocr.pipeline ...` (sprawdź aktualną komendę w docs),
-  z env VLLM_USE_FLASHINFER_SAMPLER=0 (bez tego flashinfer JIT-uje sampler przez nvcc i pada
-  na nowym GPU). unload = zamknięcie procesu.
-
-4. src/pdf2md/engines/paddleocr_vl_engine.py  [IZOLOWANY — usługa HTTP]
+3. src/pdf2md/engines/paddleocr_vl_engine.py  [IZOLOWANY — usługa HTTP]
 Klasa PaddleOCRVLEngine(ExternalVLMEngine):
 - name = "PaddleOCR-VL"
 - description = "Lekki (0.9B) parser dokumentów VLM, wielojęzyczny, SOTA, wydajny"
@@ -1113,13 +1099,13 @@ Klasa PaddleOCRVLEngine(ExternalVLMEngine):
 6. Testy tests/integration/test_vlm_engines.py:
 - skipif not has_gpu() lub silnik/środowisko niezainstalowane
 - Surya: konwersja jednej strony skanu, wynik niepusty
-- olmOCR/PaddleOCR-VL: jeśli środowisko/usługa dostępne — smoke test; inaczej skip
+- PaddleOCR-VL: jeśli usługa dostępna — smoke test; inaczej skip
 
 Po zakończeniu:
-1. Pokaż jak zainstalować każdy silnik (Surya w głównym venv; olmOCR i PaddleOCR-VL w osobnych
-   środowiskach — odeślij do INSTALL.md)
+1. Pokaż jak zainstalować każdy silnik (Surya w głównym venv; PaddleOCR-VL w osobnym
+   środowisku — odeślij do INSTALL.md)
 2. Pokaż jak sprawdzić GPU: python -c "import torch; print(torch.cuda.is_available())"
-3. pdf2md list-engines (Surya/olmOCR/PaddleOCR-VL widoczne, oznaczone wymaganiem GPU i kategorią)
+3. pdf2md list-engines (Surya/PaddleOCR-VL widoczne, oznaczone wymaganiem GPU i kategorią)
 ```
 
 ---
@@ -1262,8 +1248,8 @@ profiles/premium.yaml:
   name: premium
   dpi: 400
   preprocess: {deskew: true, denoise: true, dewarp: true, crop: true}
-  layout: {engine: olmocr}
-  ocr: {primary: olmocr, secondary: surya, compare_outputs: true}
+  layout: {engine: paddleocr-vl}
+  ocr: {primary: paddleocr-vl, secondary: surya, compare_outputs: true}
   llm_cleanup: {enabled: true, provider: ollama, model: qwen3:14b, mode: conservative, chunk: page_then_chapter}
   postprocess: {remove_headers_footers: true, merge_paragraphs: true, fix_hyphenation: true, footnotes: true, toc_detection: true}
   validation: {detect_low_confidence_pages: true, rerun_bad_pages: true}
@@ -1743,63 +1729,6 @@ Pokaż diff.
 
 ---
 
-## PROMPT D10 — olmOCR: izolowany silnik subprocess (DO WYKONANIA PÓŹNIEJ)
-
-> ⏳ **Status: odłożony.** Etap 12 jest już domknięty na MinerU/vlm + PaddleOCR-VL — olmOCR NIE
-> jest wymagany do jego ukończenia. To kandydat na **drugi/trzeci silnik VLM-OCR**, gdy zechcesz
-> rozszerzyć zestaw. Adapter `olmocr_engine.py` już istnieje (z pierwotnego Etapu 12) i importuje
-> się poprawnie (izolowany — nie ciągnie `olmocr` do procesu), ale **nie jest przetestowany
-> end-to-end** i wymaga (a) instalacji izolowanego środowiska, (b) weryfikacji wywołania
-> subprocess pod aktualne API olmOCR.
->
-> Powód architektury: olmOCR-2-7B to ciężki stos vLLM, konfliktuje z głównym środowiskiem →
-> żyje w OSOBNYM venv i jest wołany przez subprocess (jak MinerU). `is_available()` sprawdza
-> obecność środowiska, NIE importuje `olmocr`. unload = zamknięcie procesu (VRAM zwalnia OS).
-
-```
-KROK 1 — ŚRODOWISKO (to nie jest kod; zrób wg INSTALL.md sek. 2.7):
-- uv venv ~/.venvs/olmocr, instalacja olmocr + model (allenai/olmOCR-2-...-FP8; FP8 OK na sm_120).
-- ZWERYFIKUJ AKTUALNĄ komendę pipeline'u i nazwę modelu w dokumentacji olmOCR — to ruchomy cel,
-  nie polegaj na pamięci. Sprawdź, jak uruchomić olmOCR na pojedynczym PDF/obrazie i w jakim
-  formacie zwraca wynik (Markdown / JSON per strona).
-
-KROK 2 — ADAPTER engines/olmocr_engine.py (ExternalVLMEngine/izolowany; wzór: PROMPT D7 MinerU):
-Architektura bez zmian (subprocess + osobny venv). Upewnij się / popraw:
-
-1. is_available() = obecność środowiska, BEZ importu olmocr:
-   - config.toml: olmocr_python: str | None (ścieżka do pythona z ~/.venvs/olmocr).
-   - is_available(): (olmocr_python istnieje LUB komenda olmOCR w PATH przez shutil.which)
-     ORAZ has_gpu(). Nigdy nie rzuca wyjątku, nie importuje olmocr.
-
-2. convert() = subprocess do pipeline'u olmOCR (aktualna komenda z KROKU 1):
-   - Uruchom przez olmocr_python: [olmocr_python, "-m", "olmocr.pipeline", ...] (lub aktualna forma).
-   - env = {**os.environ, "VLLM_USE_FLASHINFER_SAMPLER": "0"} — bez tego flashinfer JIT-uje
-     sampler przez nvcc i pada na nowym GPU (ten sam fix co MinerU/vlm i PaddleOCR-VL).
-   - Wynik per strona złóż do Markdown wg konwencji vlm_base (work/md_pages/), sprzątnij PNG-i.
-
-3. OBSŁUGA BŁĘDÓW (jak D7):
-   - try/except subprocess.CalledProcessError; w except zaloguj logger.error z e.stderr/e.stdout
-     (obetnij ~2000 znaków), a do GUI zwróć błąd z końcówką stderr (~500 znaków).
-
-4. unload_model() = zamknięcie procesu (terminate + wait); VRAM zwalnia OS przy wyjściu.
-
-KROK 3 — VRAM (krytyczne na 24 GB):
-   - olmOCR-2-7B to ~7-8 GB. Jeśli inny silnik-usługa (np. serwer PaddleOCR-VL ~22 GB) chodzi,
-     olmOCR się NIE zmieści — najpierw zatrzymaj tamten serwer (pkill -f "vllm serve").
-   - Nigdy dwa modele VLM naraz; to ta sama zasada co sekwencja z Etapu 13.
-
-KROK 4 — TEST end-to-end:
-   - uv run pdf2md convert test_scan.pdf --engine olmocr -o /tmp/olmocr.md
-   - Porównaj jakość z PaddleOCR-VL i Markerem na tej samej stronie.
-
-Pokaż diff (KROK 2) i wynik testu (KROK 4).
-```
-
-> Uwaga: instalacja izolowanego środowiska olmOCR — INSTALL.md sek. 2.7. Sekcja
-> „olmOCR" w (historycznym) PROMPCIE #12 jest referencją projektową tego adaptera.
-
----
-
 ## PROMPT D11 — Korekta przez dedykowaną metodę `LLMProvider.correct()` (dopełnienie Etapu 13)
 
 > Powód: Etap 13 zaimplementowany, ale korekta woła `postprocess()`, które prependuje
@@ -1918,7 +1847,7 @@ ruff + mypy czyste. Pokaż diff i KRÓTKIE podsumowanie znalezionego root-cause'
 
 ## PROMPT D13 — Refaktor lazy-import: graceful degradation silników
 
-> Powód: łańcuch `engines/__init__.py` → `olmocr_engine` → `vlm_base` → `scan/preprocessing` →
+> Powód: łańcuch `engines/__init__.py` → adapter silnika VLM → `vlm_base` → `scan/preprocessing` →
 > `import cv2`/`import pymupdf` jest **eager** (na poziomie modułów). Brak JEDNEJ opcjonalnej
 > zależności wywala **całą aplikację** — nie wstaje nawet PyMuPDF4LLM, który z cv2 nie ma nic
 > wspólnego. Wpadliśmy na to dwa razy w jednej sesji (brak cv2 → crash, potem brak pymupdf →
@@ -1930,7 +1859,7 @@ ruff + mypy czyste. Pokaż diff i KRÓTKIE podsumowanie znalezionego root-cause'
 
 ```
 ZASADA: żaden moduł silnika ani wspólny helper (vlm_base, scan/preprocessing, engines/base) NIE
-importuje ciężkich third-party (cv2, pymupdf, torch, surya, marker, docling, pymupdf4llm, olmocr,
+importuje ciężkich third-party (cv2, pymupdf, torch, surya, marker, docling, pymupdf4llm,
 ...) na poziomie modułu. Ciężkie importy → WEWNĄTRZ metod, które ich używają. Stałe (np.
 DPI_OLD_BOOKS) i sygnatury zostają na górze.
 
@@ -1948,7 +1877,7 @@ DPI_OLD_BOOKS) i sygnatury zostają na górze.
    - definicje klas bazowych muszą być importowalne bez GPU/torch/cv2.
 
 3. Każdy moduł silnika (engines/*_engine.py — Faza 1 i 2):
-   - ZERO ciężkich importów na górze (surya, marker, docling, pymupdf4llm/pymupdf, olmocr, torch).
+   - ZERO ciężkich importów na górze (surya, marker, docling, pymupdf4llm/pymupdf, torch).
      Przenieś je do convert()/load_model().
    - Definicja klasy + is_available() NIE importują biblioteki silnika.
 
@@ -2109,7 +2038,7 @@ GAŁĄŹ: feat/gui-cancel-vram  (osobny branch; bez auto-push; czekaj na zgodę 
 2. Po anulowaniu — zwolnij VRAM przez engine.unload_model():
    - in-process (Surya/Marker): ZWALIDUJ, że unload_model faktycznie zwalnia — usuń referencje do
      modelu/predyktorów, gc.collect(), torch.cuda.empty_cache(); potwierdź spadek w nvidia-smi
-   - izolowane (PaddleOCR-VL/olmOCR): unload = kill procesu/serwera (wzorzec już jest)
+   - izolowane (PaddleOCR-VL): unload = kill procesu/serwera (wzorzec już jest)
    - jeśli trwała korekta LLM (Ollama): release_ollama_model (keep_alive=0) — klocek z Etapu 13
 3. GUI: przycisk „Anuluj" aktywny tylko w trakcie konwersji → woła worker.cancel()/requestInterruption();
    worker emituje sygnał „anulowano"; UI wraca do spoczynku (odblokowane kontrolki, reset paska postępu).
@@ -2175,77 +2104,9 @@ ruff + mypy czyste. Pokaż diff + log „device=auto→cuda" + potwierdzenie GPU
 
 ---
 
-## PROMPT D19 — olmOCR: finalizacja adaptera + parking silnika + doc (domknięcie D10)
-
-> Stan po długim debugu: olmOCR-2-7B FP8 **działa technicznie** — gołe `vllm serve --max-model-len
-> 16384 --gpu-memory-utilization 0.90` wstaje na 24 GB, a `olmocr.pipeline` przepuszcza te flagi
-> (default `--max_model_len` to już 16384) i ma tryb `--server`. ALE: w trybie spawn-per-plik
-> serwer-dziecko olmocr nie wstaje pod nightly-vLLM/transformers 5.x (stderr połykany — health-poll
-> w nieskończoność); silnik zajmuje ~całą kartę (model 9.5 + KV 9.3 + grafy ≈ 24 GB) → **nie
-> współistnieje z modelem korekty w pipelinie**; start 90-150 s/wywołanie; anglocentryczny.
-> **DECYZJA: adapter zostaje (działający, zarejestrowany), silnik ZAPARKOWANY** — commitujemy
-> poprawny adapter + udokumentowaną receptę. NIE drążymy transformers-5.x (kolejny rabbit hole).
-
-```
-GAŁĄŹ: feat/olmocr-adapter-d10  (osobny branch; bez auto-push; czekaj na zgodę przed PR)
-
-1. engines/olmocr_engine.py — doprowadź adapter do stanu docelowego (zastosuj czego brak; idempotentnie):
-   a) ENV subprocessu — PATH z binem izolowanego venv (olmocr shelluje CLI `vllm` po gołej nazwie →
-      FileNotFoundError: 'vllm'):
-        venv_bin = Path(venv_python).parent
-        env = os.environ.copy()
-        env["PATH"] = f"{venv_bin}{os.pathsep}" + env.get("PATH", "")
-        env["VIRTUAL_ENV"] = str(venv_bin.parent)
-        env["VLLM_USE_FLASHINFER_SAMPLER"] = "0"      # fix Blackwell (jak MinerU/vlm, Paddle)
-      przekaż env= do Popen.
-   b) FLAGI vLLM — dołóż do komendy olmocr.pipeline: --max_model_len i --gpu_memory_utilization z pól
-      configu olmocr_max_model_len (default 16384) i olmocr_gpu_memory_utilization (default 0.90).
-      Bez nich olmocr spawnuje vLLM z domyślnym 128k KV-cache → "No available memory for cache blocks"
-      na 24 GB.
-   c) NAPRAW logowanie błędu w except — teraz leci literalnie "kod %d / stdout %s / stderr %s"
-      (argumenty NIE podstawione) → zamień na f-string albo poprawne argumenty logger.*, żeby
-      stderr/stdout dziecka REALNIE trafiał do logu i GUI. (To ukrywało prawdziwe błędy przez cały debug.)
-   d) is_available() — sprawdzaj obecność venv_bin/"vllm" (NIE sam python) + has_gpu(); półzłożony venv
-      (olmocr bez vllm) ma dawać ❌, nie fałszywe ✅. (Dokładnie ten przypadek nas ugryzł.)
-
-   OPCJONALNIE (zalecane jako jedyny sensowny tryb produkcyjny — możesz dołożyć teraz LUB jako osobny
-   follow-up, jeśli chcesz minimalny PR):
-   e) pole configu olmocr_server_url → gdy ustawione, przekaż `--server <url>` do olmocr.pipeline
-      (olmocr pomija spawn lokalnego vLLM). Wskazujesz własny, raz wystartowany serwer (wzorzec
-      "serwer user-managed" PaddleOCR-VL) — znosi 90-150 s startu/plik i pozwala zarządzać VRAM.
-      Puste → zachowanie jak dotąd (spawn lokalny).
-
-   Bez zmian publicznego interfejsu poza dodaniem powyższych pól configu. Silnik POZOSTAJE
-   zarejestrowany (to działający silnik opcjonalny, nie usuwamy go jak pdf-craft).
-
-2. Doc INSTALL.md sek. 2.7 (olmOCR) — uzgodnij z rzeczywistością:
-   - środowisko: venv ~/.venvs/olmocr → `uv pip install olmocr` → DODATKOWO nightly-vLLM jak Paddle
-     (sek. 2.8): `uv pip install -U vllm --pre --torch-backend=auto --extra-index-url
-     https://wheels.vllm.ai/nightly`. (Samo `uv pip install olmocr` NIE ciągnie torch/vllm — to było źródłem błędu.)
-   - uruchomienie: VLLM_USE_FLASHINFER_SAMPLER=0 + --max_model_len 16384 --gpu_memory_utilization 0.90
-     (na 24 GB; przy OOM zejdź do 0.80). Gołe `vllm serve` z tymi flagami POTWIERDZONE jako działające.
-   - PARKING (jawnie): w trybie spawn-per-plik serwer-dziecko olmocr nie wstaje pod nightly-vLLM/
-     transformers 5.x (stderr połykany; podejrzenie: transformers 5.x w ścieżce processora/chat-template).
-     Silnik zajmuje ~całą kartę → NIE współistnieje z modelem korekty w pipelinie; start 90-150 s/
-     wywołanie; anglocentryczny. ZAPARKOWANY — dla dokumentów PL używać PaddleOCR-VL/Surya. Jedyny realny
-     tryb produkcyjny: external-server (`--server` / pole olmocr_server_url), nie spawn per-plik.
-
-3. Weryfikacja:
-   - uv run pytest (zielone), ruff + mypy czyste.
-   - uv run pdf2md doctor → olmOCR status zależny od venv (❌ na maszynie bez kompletnego venv — OK i zamierzone).
-   - NIE wymagaj zielonego e2e konwersji olmOCR (silnik zaparkowany; e2e blokuje środowisko, nie kod).
-
-4. Commit (Conventional Commits) — jeden PR:
-   - tytuł: feat(engines): adapter olmOCR (izolowany vLLM) + recepta VRAM; silnik zaparkowany
-   - opis: co działa (adapter, PATH, flagi, --server, gołe vllm serve), co blokuje (spawn pod
-     transformers 5.x, ekonomia VRAM 24 GB, koszt startu 90-150 s, EN-centryczny), dlaczego parking;
-     adapter gotowy do trybu external-server, gdyby zaszła potrzeba.
-   - BRAK auto-push; czekaj na zgodę.
-```
-
-> **Osobny follow-up (NIE w tym PR): widoczność postępu silników-usług.** Buforowany `Popen+communicate`
-> daje zamrożony spinner przez 90-150 s startu serwera (dotyczy też PaddleOCR-VL). Streamuj stderr albo
-> pokaż status „startuję serwer (~1-2 min)". Wyszło przy olmOCR, ale wartość ogólna — własny prompt.
+> **Pomysł na osobny prompt: widoczność postępu silników-usług.** Buforowany `Popen+communicate`
+> daje zamrożony spinner przez cały start serwera VLM (np. PaddleOCR-VL, 1–2 min). Streamuj stderr
+> albo pokaż status „startuję serwer (~1-2 min)".
 
 ---
 
@@ -2265,7 +2126,7 @@ GAŁĄŹ: feat/olmocr-adapter-d10  (osobny branch; bez auto-push; czekaj na zgod
 >    pierwszej, błędnej wersji „win32-only-bez-zmiany-wersji".)
 >
 > Reszta przesłanek bez zmian: torcha NIKT nie pinuje (2.10.0 było „co weszło"), WSL-owy `.venv`
-> projektu nie miał torcha (stos cu130 z sesji Surya/olmOCR był w osobnych venvach) — więc nie ma ani
+> projektu nie miał torcha (stos cu130 z wcześniejszych sesji z silnikami VLM był w osobnych venvach) — więc nie ma ani
 > pinu do obrony, ani działającego stosu WSL do zepsucia. Cel: **jedna wersja (2.12.1), jeden toolkit
 > (cu130), oba systemy**, zero per-platformowych pinów.
 
@@ -2357,7 +2218,7 @@ Te dwie reguły warto dokleić do każdego prompta (#1 i dalej) — utwardzają 
 
 2. Przed implementacją adaptera sprawdź FAKTYCZNE, zainstalowane API biblioteki
    w środowisku (wersja + sygnatury), zamiast zakładać że przykładowe importy są aktualne.
-   Dotyczy to zwłaszcza Marker, Docling, pdf-craft, olmOCR — ich API bywa zmienne.
+   Dotyczy to zwłaszcza Marker, Docling, pdf-craft — ich API bywa zmienne.
 ```
 
 ### Gdy Claude Code coś nie rozumie

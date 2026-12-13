@@ -68,6 +68,13 @@ from pdf2md.core.image_extraction import (
 from pdf2md.core.input_types import is_image_input, is_supported_input
 from pdf2md.core.quality import MissingDependencyError, require_rapidfuzz
 from pdf2md.core.registry import engine_registry, llm_registry
+from pdf2md.core.retired_engines import (
+    REPLACEMENT_ENGINE_KEY,
+    RETIRED_ENGINE_NAME,
+    is_legacy_config_key,
+    retired_engine_cli_message,
+    retired_engine_notice,
+)
 from pdf2md.core.staging import StagedOutput, commit_output
 from pdf2md.detection.dependencies import check_all
 from pdf2md.detection.hardware import HardwareInfo, detect_hardware, is_compute_cap_too_old
@@ -95,6 +102,9 @@ ALLOW_EMPTY_HELP = (
     "(kod wyjścia 1, wynik nie jest zapisywany)."
 )
 ALLOW_EMPTY_HINT = "Opcja --allow-empty dopuszcza pusty wynik."
+
+#: Kod błędu (`--json`, wyjście 2): wskazano silnik usunięty z pdf2md (`--engine`/`default_engine`).
+RETIRED_ENGINE_CODE = "retired_engine"
 
 LLM_CHOICES = ("none", "ollama", "claude", "openai", "gemini")
 LLM_MODES = ("none", "whole_document", "by_page", "by_chunk", "by_heading")
@@ -228,7 +238,15 @@ def _resolve_output_paths(
     return {path: path.with_suffix(".md") for path in files}
 
 
+def _reject_retired_engine(engine_name: str) -> None:
+    """Usunięty silnik → błąd użycia z zamiennikiem; nigdy cicha podmiana innym silnikiem."""
+    message = retired_engine_cli_message(engine_name)
+    if message is not None:
+        raise CliUsageError(message, RETIRED_ENGINE_CODE)
+
+
 def _select_engine(engine_name: str) -> ConversionEngine:
+    _reject_retired_engine(engine_name)
     engine = _find_engine(engine_name)
     if engine is None:
         available = ", ".join(engine.name for engine in engine_registry.get_all()) or "brak"
@@ -433,30 +451,24 @@ def _min_vram_gb(item: dict[str, object]) -> float:
 
 
 def _engine_is_server_backed(item: dict[str, object]) -> bool:
-    """Czy silnik działa TERAZ jako klient HTTP zewnętrznego serwera VLM (a nie lokalny proces).
+    """Czy silnik działa jako klient HTTP zewnętrznego serwera VLM (a nie lokalny proces).
 
-    PaddleOCR-VL zawsze (``server_backed``). olmOCR tylko gdy skonfigurowano ``olmocr_server_url``
-    (``server_url_setting``) — wtedy inferencja żyje na serwerze i lokalne GPU nie jest wymagane,
-    więc silnik jest wykonalny także spod natywnego Windows (serwer stoi w WSL2/Linux).
+    Dotyczy silników z flagą ``server_backed`` w katalogu (PaddleOCR-VL): inferencja żyje na
+    serwerze i lokalne GPU nie jest wymagane, więc silnik jest wykonalny także spod natywnego
+    Windows (serwer stoi w WSL2/Linux).
     """
-    if item.get("server_backed"):
-        return True
-    setting_name = item.get("server_url_setting")
-    if isinstance(setting_name, str):
-        return bool(getattr(get_settings(), setting_name, None))
-    return False
+    return bool(item.get("server_backed"))
 
 
 def _engine_feasibility(item: dict[str, object], hw: HardwareInfo) -> str:
     """Wykonalność silnika względem wykrytego sprzętu (✅ / ⚠️ / ❌).
 
-    Progi VRAM (poza olmOCR) są SZACUNKAMI — stąd pas „⚠️ na granicy" zamiast twardego „nie"
-    tam, gdzie da się docisnąć dostrajaniem. Wymiary systemu:
+    Progi VRAM są SZACUNKAMI — stąd pas „⚠️ na granicy" zamiast twardego „nie" tam, gdzie da
+    się docisnąć dostrajaniem. Wymiary systemu:
 
-    * silnik-usługa (klient HTTP serwera vLLM: PaddleOCR-VL, olmOCR z ``server_url``) jest
-      wykonalny niezależnie od OS — liczy się osiągalność serwera, nie lokalne GPU;
-    * lokalny proces vLLM (MinerU, olmOCR w trybie spawn) pod natywnym Windows nie ruszy,
-      choćby VRAM starczał.
+    * silnik-usługa (klient HTTP serwera vLLM: PaddleOCR-VL) jest wykonalny niezależnie od OS
+      — liczy się osiągalność serwera, nie lokalne GPU;
+    * lokalny proces vLLM (MinerU) pod natywnym Windows nie ruszy, choćby VRAM starczał.
     """
     # Silnik-usługa: pytamy realny silnik o osiągalność serwera (klient działa też z Windows).
     if _engine_is_server_backed(item):
@@ -1545,6 +1557,7 @@ def bench(
 
     engines: list[ConversionEngine] = []
     for name in engine_names or (BENCH_DEFAULT_ENGINE,):
+        _reject_retired_engine(name)
         wanted = _normalize_name(name)
         candidates = engine_registry.get_all()
         engine = next((e for e in candidates if _normalize_name(e.name) == wanted), None)
@@ -2158,6 +2171,17 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
     """Ustawia wartość w config.toml."""
     settings: Settings = ctx.obj["settings"]
     field_name = _normalize_config_key(key)
+    if is_legacy_config_key(field_name):
+        raise click.ClickException(
+            f"Klucz {key} należał do usuniętego silnika {RETIRED_ENGINE_NAME} i jest ignorowany."
+        )
+    if field_name == "default_engine":
+        notice = retired_engine_notice(value)
+        if notice is not None:
+            raise click.ClickException(
+                f"{notice} Ustaw inny silnik, np. "
+                f"`pdf2md config set default_engine {REPLACEMENT_ENGINE_KEY}`."
+            )
     if field_name not in Settings.model_fields:
         valid = ", ".join(sorted(Settings.model_fields))
         raise click.ClickException(f"Nieznany klucz: {key}. Dostępne: {valid}")

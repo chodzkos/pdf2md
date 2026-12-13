@@ -27,7 +27,6 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 | MinerU | Artykuly naukowe, CJK, wielokolumnowe uklady | Tak | `uv tool install mineru --with mineru[all]` |
 | Surya | Layout + OCR + reading order (GPU, in-process) | Tak | `uv pip install surya-ocr` |
 | PaddleOCR-VL | Wielojęzyczny VLM-OCR (serwer vLLM, izolowany) | Tak | serwer vLLM — zob. [INSTALL.md](INSTALL.md) |
-| olmOCR | VLM 7B do skanów — **zaparkowany** (anglocentryczny) | Tak | external-server — zob. [ENGINES.md](ENGINES.md) |
 
 Pakiet `pdf2md` jest orkiestratorem MIT. Silniki, zwlaszcza copyleft albo bardzo ciezkie, instaluje u siebie uzytkownik; `pdf2md doctor` pokazuje, czego brakuje.
 

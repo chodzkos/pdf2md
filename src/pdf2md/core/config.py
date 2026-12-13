@@ -21,8 +21,16 @@ from loguru import logger
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
+from pdf2md.core.retired_engines import (
+    LEGACY_CONFIG_SECTION,
+    RETIRED_ENGINE_NAME,
+    is_legacy_config_key,
+)
+
 _CONFIG_DIR = Path.home() / ".config" / "pdf2md"
 _CONFIG_FILE = _CONFIG_DIR / "config.toml"
+#: Czy w tym procesie ostrzeżono już o kluczach usuniętego silnika (ostrzeżenie jednorazowe).
+_legacy_keys_warned = False
 
 _DEFAULT_TOML = """\
 # Konfiguracja pdf2md
@@ -64,16 +72,6 @@ docling_device = "auto"
 
 [mineru]
 mineru_backend = "pipeline"
-
-[olmocr]
-# Izolowany venv olmOCR (subprocess). "" = auto: ~/.venvs/olmocr/bin/python (zob. INSTALL.md 7.2)
-olmocr_python = ""
-olmocr_model = "allenai/olmOCR-2-7B-1025-FP8"
-# Flagi vLLM na 24 GB: bez nich olmocr spawnuje vLLM z 128k KV-cache → OOM "no memory for cache blocks"
-olmocr_max_model_len = 16384
-olmocr_gpu_memory_utilization = 0.90
-# Tryb produkcyjny: własny serwer olmOCR (--server). "" = spawn lokalny per-plik (wolny, ~90-150 s)
-olmocr_server_url = ""
 
 [paddleocr_vl]
 # Silnik-usługa: serwer OpenAI-compatible (vLLM). pdf2md jest tylko klientem HTTP.
@@ -121,12 +119,39 @@ def _toml_str(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def _warn_legacy_keys_once(keys: set[str]) -> None:
+    """Jedno ostrzeżenie na proces o ignorowanych kluczach usuniętego silnika — bez wartości."""
+    global _legacy_keys_warned
+    if not keys or _legacy_keys_warned:
+        return
+    _legacy_keys_warned = True
+    logger.warning(
+        "Config {} zawiera klucze usuniętego silnika {}: {}. Są ignorowane; plik nie jest "
+        "zmieniany. Usuń je ręcznie albo zapisz konfigurację (`pdf2md config set …`).",
+        _CONFIG_FILE,
+        RETIRED_ENGINE_NAME,
+        ", ".join(sorted(keys)),
+    )
+
+
 def _load_toml_flat() -> dict[str, Any]:
-    """Wczytuje TOML i spłaszcza sekcje do płaskiego słownika dla pydantic-settings."""
+    """Wczytuje TOML i spłaszcza sekcje do płaskiego słownika dla pydantic-settings.
+
+    Klucze usuniętego silnika (jego sekcja i jego klucze w dowolnej sekcji) są pomijane
+    z jednorazowym ostrzeżeniem; odczyt nigdy nie przepisuje pliku.
+    """
     data = _ensure_config_file()
     flat: dict[str, Any] = {}
+    legacy: set[str] = set()
     for section_name, section in data.items():
         if isinstance(section, dict):
+            if section_name == LEGACY_CONFIG_SECTION:
+                legacy.update(f"[{section_name}].{key}" for key in section)
+                continue
+            stale = {key for key in section if is_legacy_config_key(key)}
+            if stale:
+                legacy.update(f"[{section_name}].{key}" for key in stale)
+                section = {key: value for key, value in section.items() if key not in stale}
             if section_name == "llm":
                 section = {
                     ("llm_enabled" if key == "enabled" else key): value
@@ -140,6 +165,10 @@ def _load_toml_flat() -> dict[str, Any]:
                     ("llm_mode" if key == "mode" else key): value for key, value in section.items()
                 }
             flat.update(section)
+        elif is_legacy_config_key(section_name):
+            # Klucz usuniętego silnika poza sekcją (na górze pliku) — pomijany, z ostrzeżeniem.
+            legacy.add(section_name)
+    _warn_legacy_keys_once(legacy)
     return flat
 
 
@@ -196,13 +225,6 @@ class Settings(BaseSettings):
 
     # MinerU
     mineru_backend: str = "pipeline"
-
-    # olmOCR (izolowany venv, subprocess) — "" = auto ~/.venvs/olmocr/bin/python
-    olmocr_python: str = ""
-    olmocr_model: str = "allenai/olmOCR-2-7B-1025-FP8"
-    olmocr_max_model_len: int = 16384
-    olmocr_gpu_memory_utilization: float = 0.90
-    olmocr_server_url: str = ""  # "" = spawn lokalny; URL = własny serwer (--server)
 
     # PaddleOCR-VL (silnik-usługa: serwer OpenAI-compatible)
     paddleocr_vl_url: str = "http://localhost:8000/v1"
@@ -340,12 +362,6 @@ def save_settings(settings: Settings) -> None:
         f"docling_device = {_toml_str(settings.docling_device)}\n",
         "\n[mineru]\n",
         f"mineru_backend = {_toml_str(settings.mineru_backend)}\n",
-        "\n[olmocr]\n",
-        f"olmocr_python = {_toml_str(settings.olmocr_python)}\n",
-        f"olmocr_model = {_toml_str(settings.olmocr_model)}\n",
-        f"olmocr_max_model_len = {settings.olmocr_max_model_len}\n",
-        f"olmocr_gpu_memory_utilization = {settings.olmocr_gpu_memory_utilization}\n",
-        f"olmocr_server_url = {_toml_str(settings.olmocr_server_url)}\n",
         "\n[paddleocr_vl]\n",
         f"paddleocr_vl_url = {_toml_str(settings.paddleocr_vl_url)}\n",
         f"paddleocr_vl_model = {_toml_str(settings.paddleocr_vl_model)}\n",

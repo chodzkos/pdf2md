@@ -37,10 +37,10 @@ Aplikacja będąca **orkiestratorem** gotowych, sprawdzonych silników konwersji
 > **Uwaga o skanach w v1.0:** v1.0 obsługuje proste skany przez istniejące silniki (Marker/Docling z OCR), ale **bez gwarancji jakości książkowej**. Lepszą jakość daje MinerU (backend `vlm` na GPU), a wysokiej jakości pipeline do skanowanych książek to dopiero Faza 2 (premium scan pipeline).
 
 ### Zakres Fazy 2 (premium scan pipeline)
-Po ukończeniu v1.0 — dedykowany pipeline do skanowanych książek oparty na VLM-OCR (olmOCR / PaddleOCR-VL / Surya), z preprocessingiem obrazu, korektą LLM per-strona, walidacją jakości i składaniem książki do Markdown/EPUB. Szczegóły w ROADMAP (etapy 11–15). Materiał źródłowy: notatki z badań nad modelami OCR/LLM do skanów książek.
+Po ukończeniu v1.0 — dedykowany pipeline do skanowanych książek oparty na VLM-OCR (PaddleOCR-VL / Surya), z preprocessingiem obrazu, korektą LLM per-strona, walidacją jakości i składaniem książki do Markdown/EPUB. Szczegóły w ROADMAP (etapy 11–15). Materiał źródłowy: notatki z badań nad modelami OCR/LLM do skanów książek.
 
 > **⚠️ Dwa twarde ograniczenia Fazy 2 na sprzęcie 24 GB VRAM:**
-> 1. **VRAM — modele NIE współistnieją.** olmOCR-2-7B (~7–8 GB) i qwen3:14b (~9–10 GB) + narzut PyTorch + bufory obrazów 400–600 DPI przebiją 24 GB → OOM CUDA. Pipeline musi działać **sekwencyjnie**: najpierw cała faza VLM-OCR, potem **wyładowanie modelu wizyjnego** (Ollama: `keep_alive=0`; vLLM: zamknięcie procesu/`torch.cuda.empty_cache()`), dopiero potem faza korekty LLM. Nigdy oba modele załadowane naraz.
+> 1. **VRAM — modele NIE współistnieją.** Serwowany VLM-OCR (np. MinerU `vlm`, PaddleOCR-VL z dużym KV-cache) i qwen3:14b (~9–10 GB) + narzut PyTorch + bufory obrazów 400–600 DPI przebiją 24 GB → OOM CUDA. Pipeline musi działać **sekwencyjnie**: najpierw cała faza VLM-OCR, potem **wyładowanie modelu wizyjnego** (Ollama: `keep_alive=0`; vLLM: zamknięcie procesu/`torch.cuda.empty_cache()`), dopiero potem faza korekty LLM. Nigdy oba modele załadowane naraz.
 > 2. **Dysk — preprocessing strumieniowo.** 500 stron PNG przy 600 DPI to 15–25 GB plików tymczasowych. Pipeline przetwarza strony **paczkami** (np. po 20): preprocessing → OCR → zapis MD/JSON → natychmiastowe usunięcie PNG paczki. `work/` czyszczony automatycznie po udanym buildzie EPUB.
 
 ### Poziomy sprzętu — co realnie zadziała na danej maszynie
@@ -53,7 +53,7 @@ Projekt celuje docelowo w mocny sprzęt (RTX 5090 Laptop 24 GB / 128 GB RAM), al
 | Marker | ⚠️ tylko pojedyncze, małe pliki, multiprocessing OFF, 1 worker | ✅ |
 | LLM lokalny (Ollama) | ⚠️ tylko małe modele (~7B Q4, ~5 GB); 14B się nie zmieści | ✅ qwen3:14b (lub 27–32B przy 24 GB) |
 | LLM chmurowy (Claude/Gemini) | ✅ zalecany do post-processingu | ✅ |
-| Faza 2 — VLM-OCR (olmOCR FP8) | ❌ **niewykonalne** (Pascal nie ma FP8; 7B nie zmieści się w 8 GB) | ✅ |
+| Faza 2 — serwowane VLM-OCR (PaddleOCR-VL, MinerU `vlm`) | ❌ **niewykonalne** (Pascal < sm_75 — brak wsparcia stosu vLLM/cu130; za mało VRAM) | ✅ |
 
 **Wniosek dla słabego notebooka:** rozwijaj i używaj Fazy 1 z PyMuPDF4LLM jako głównym silnikiem, Markera tylko zachowawczo na małych plikach, a post-processing przez **chmurę** (nie lokalny 14B). Fazę 2 (VLM, skany książek) zostaw na maszynę z RTX 5090 — na GTX 1070 nie ruszy.
 
@@ -130,7 +130,6 @@ Te silniki wchodzą do gry dopiero w Fazie 2 (zob. ROADMAP, etapy 11–15). Są 
 
 | Silnik | Typ | Mocna strona | GPU |
 |---|---|---|---|
-| **olmOCR** (olmOCR-2-7B) | VLM 7B | Czysty Markdown, równania, tabele, kolejność czytania | ✅ wymagany |
 | **PaddleOCR-VL** | VLM lekki (0.9B) | Wydajny parser dokumentów, wielojęzyczny | ✅ **potwierdzony na Blackwellu** (zob. niżej) |
 | **Surya** | OCR + layout | Layout, reading order, detekcja + OCR per-strona | ✅ **działa in-process** (surya 0.17.x, predyktory — patrz niżej) |
 

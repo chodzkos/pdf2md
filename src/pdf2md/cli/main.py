@@ -38,6 +38,14 @@ from pdf2md.cli.json_output import (
 )
 from pdf2md.core import config as config_module
 from pdf2md.core import history as conversion_history
+from pdf2md.core.bench import (
+    Corpus,
+    EngineBench,
+    ItemResult,
+    bench_engine,
+    discover_corpus,
+    reference_score,
+)
 from pdf2md.core.compare import EngineComparison, compare_engines, make_llm_scorer
 from pdf2md.core.config import Settings, get_settings, save_settings
 from pdf2md.core.converter import (
@@ -58,6 +66,7 @@ from pdf2md.core.image_extraction import (
     image_output_dir,
 )
 from pdf2md.core.input_types import is_image_input, is_supported_input
+from pdf2md.core.quality import MissingDependencyError, require_rapidfuzz
 from pdf2md.core.registry import engine_registry, llm_registry
 from pdf2md.core.staging import StagedOutput, commit_output
 from pdf2md.detection.dependencies import check_all
@@ -91,8 +100,19 @@ LLM_CHOICES = ("none", "ollama", "claude", "openai", "gemini")
 LLM_MODES = ("none", "whole_document", "by_page", "by_chunk", "by_heading")
 
 
-def _startup(verbose: bool = False) -> Settings:
-    setup_logging(verbose=verbose)
+#: Komendy logujące tylko na stderr — bez pliku logs/pdf2md.log w katalogu roboczym.
+STDERR_LOG_COMMANDS = frozenset({"bench"})
+
+
+def _setup_command_logging(command: str | None, verbose: bool = False) -> None:
+    if command in STDERR_LOG_COMMANDS:
+        setup_logging(verbose=verbose, file_log=False)
+    else:
+        setup_logging(verbose=verbose)
+
+
+def _startup(verbose: bool = False, command: str | None = None) -> Settings:
+    _setup_command_logging(command, verbose)
     settings = get_settings()
     importlib.import_module("pdf2md.engines")
     importlib.import_module("pdf2md.llm")
@@ -840,7 +860,7 @@ def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[s
 def cli(ctx: click.Context) -> None:
     """Konwerter PDF do Markdown z obsługą wielu silników i modeli LLM."""
     ctx.ensure_object(dict)
-    settings = _startup(verbose=False)
+    settings = _startup(verbose=False, command=ctx.invoked_subcommand)
     ctx.obj["settings"] = settings
     # Klucze API nigdy nie mogą trafić do komunikatów dokumentu `--json` (np. z wyjątku SDK).
     register_secrets(
@@ -1399,6 +1419,217 @@ def compare(
             f"Nieudane silniki: {failed_count} z {len(results)} (udane wyniki zostały zapisane).",
             "conversion_failed",
         )
+
+
+#: Silnik `bench` bez `--engine`: lokalny, bez OCR i bez połączeń sieciowych. Celowo nie
+#: `default_engine` z configu — ten może wskazywać silnik serwerowy albo zdalny endpoint.
+BENCH_DEFAULT_ENGINE = "pymupdf4llm"
+
+
+def _rate(value: float | None) -> float | None:
+    return None if value is None else round(value, 6)
+
+
+def _percent(value: float | None) -> str:
+    return "—" if value is None else f"{value * 100:.1f}%".replace(".", ",")
+
+
+def _bench_result_row(result: ItemResult) -> dict[str, Any]:
+    ref_chars, polish_total = reference_score(result.item)
+    score = result.score
+    return {
+        "input": result.item.relative,
+        "input_type": result.item.input_type,
+        "status": result.status,
+        "reason": result.reason,
+        "pages": result.pages,
+        "duration_s": round(result.duration_s, 3),
+        "ref_chars": ref_chars,
+        "edit_distance": score.edit_distance if score else None,
+        "polish_total": polish_total,
+        "polish_correct": score.polish_correct if score else None,
+        "cer": _rate(score.cer) if score else None,
+        "polish_accuracy": _rate(score.polish_accuracy) if score else None,
+        "error": (
+            error_dict(result.error_code or "internal_error", redact_message(result.error or ""))
+            if result.status == "error"
+            else None
+        ),
+    }
+
+
+def _bench_engine_row(bench: EngineBench) -> dict[str, Any]:
+    error: dict[str, str] | None = None
+    if bench.status == "unavailable":
+        error = error_dict("engine_unavailable", f"Silnik nie jest dostępny: {bench.engine}")
+    elif bench.status == "failed":
+        error = _conversion_failed(len(bench.errors), len(bench.results), "dokumentów")
+    score = bench.score
+    seconds_per_page = bench.seconds_per_page
+    return {
+        "engine": bench.engine,
+        "status": bench.status,
+        "cer": _rate(score.cer),
+        "polish_accuracy": _rate(score.polish_accuracy),
+        "duration_s": round(bench.duration_s, 3),
+        "seconds_per_page": None if seconds_per_page is None else round(seconds_per_page, 3),
+        "pages": bench.pages,
+        "measured": len(bench.measured),
+        "errors": len(bench.errors),
+        "skipped": len(bench.skipped),
+        "error": error,
+        "results": [_bench_result_row(result) for result in bench.results],
+    }
+
+
+def _print_bench(corpus: Corpus, benches: list[EngineBench], out: Console) -> None:
+    table = Table(title=f"Pomiar jakości: {corpus.root} ({len(corpus.items)} dok.)")
+    table.add_column("Silnik", no_wrap=True)
+    for column in ("Błąd znakowy", "Polskie znaki", "Czas [s]", "s/stronę", "Strony", "Błędy"):
+        table.add_column(column, justify="right")
+    for bench in benches:
+        score = bench.score
+        per_page = bench.seconds_per_page
+        table.add_row(
+            bench.engine,
+            _percent(score.cer),
+            _percent(score.polish_accuracy),
+            f"{bench.duration_s:.2f}",
+            "—" if per_page is None else f"{per_page:.2f}",
+            str(bench.pages),
+            "[yellow]niedostępny[/]" if bench.status == "unavailable" else str(len(bench.errors)),
+        )
+    out.print(table)
+    for bench in benches:
+        if bench.skipped:
+            reasons = ", ".join(sorted({result.reason or "" for result in bench.skipped}))
+            out.print(f"[dim]{bench.engine}: pominięto {len(bench.skipped)} dok. ({reasons})[/]")
+    for skip in corpus.skipped:
+        out.print(f"[dim]Pominięto {skip.relative}: {skip.reason}[/]")
+
+
+@cli.command()
+@click.argument("corpus_dir", metavar="KATALOG", nargs=1, required=True)
+@click.option(
+    "--engine",
+    "-e",
+    "engine_names",
+    multiple=True,
+    help=(
+        f"Silnik do pomiaru (można powtarzać). Domyślnie tylko {BENCH_DEFAULT_ENGINE} — "
+        "lokalny, bez połączeń sieciowych."
+    ),
+)
+@click.option("--lang", default="pol+eng", show_default=True, help="Język OCR dla silników OCR.")
+@click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
+@click.help_option(callback=show_command_help)
+@click.option("--verbose", "-v", is_flag=True, help="Szczegółowy output.")
+def bench(
+    corpus_dir: str, engine_names: tuple[str, ...], lang: str, json_mode: bool, verbose: bool
+) -> None:
+    """Mierzy jakość silników na korpusie: dokument + wzorzec .txt o tej samej nazwie.
+
+    Wynik na silnik: błąd znakowy, trafność polskich znaków, czas, liczba stron i błędy.
+    Katalog jest przeszukiwany rekurencyjnie; nic nie jest w nim zapisywane. Kody wyjścia:
+    0 — wszystkie dokumenty zmierzone (pominięte nie są błędem), 1 — błąd dokumentu,
+    niedostępny silnik albo brak dodatku bench, 2 — błąd użycia.
+    """
+    out = _human_console(json_mode)
+    if verbose:
+        _setup_command_logging("bench", verbose=True)
+    root = Path(corpus_dir)
+    if not root.exists():
+        raise CliUsageError(f"Katalog nie istnieje: {corpus_dir}", "file_not_found")
+    if not root.is_dir():
+        raise CliUsageError(f"To nie jest katalog korpusu: {corpus_dir}", "usage_error")
+
+    engines: list[ConversionEngine] = []
+    for name in engine_names or (BENCH_DEFAULT_ENGINE,):
+        wanted = _normalize_name(name)
+        candidates = engine_registry.get_all()
+        engine = next((e for e in candidates if _normalize_name(e.name) == wanted), None)
+        if engine is None and wanted == "scanpipeline":
+            engine = next(
+                (e for e in candidates if getattr(e, "accepts_scan_profile", False)), None
+            )
+        if engine is None or not wanted:
+            names = ", ".join(e.name for e in candidates)
+            raise CliUsageError(
+                f"Nieznany silnik: {name!r}. Podaj pełną nazwę: {names}.", "unknown_engine"
+            )
+        if engine not in engines:
+            engines.append(engine)
+
+    corpus = discover_corpus(root)
+    if not corpus.items:
+        details = ", ".join(f"{skip.relative} ({skip.reason})" for skip in corpus.skipped)
+        raise CliUsageError(
+            f"Brak par dokument + wzorzec .txt w katalogu: {corpus_dir}"
+            + (f". Pominięte: {details}" if details else ""),
+            "empty_corpus",
+        )
+    try:
+        require_rapidfuzz()
+    except MissingDependencyError as exc:
+        raise CliError(str(exc), "missing_dependency") from exc
+
+    converter = Converter()
+    benches: list[EngineBench] = []
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        TimeElapsedColumn(),
+        console=out,
+    ) as progress:
+        for engine in engines:
+            if not _engine_runnable(engine):
+                benches.append(EngineBench(engine=engine.name, available=False))
+                continue
+            task_id = progress.add_task(f"Mierzę {engine.name}", total=None)
+            benches.append(bench_engine(engine, corpus, lang=lang, converter=converter))
+            progress.remove_task(task_id)
+
+    for engine_bench in benches:
+        for result in engine_bench.errors:
+            _report_file_error(
+                json_mode,
+                f"{engine_bench.engine}: {result.item.relative}",
+                redact_message(result.error or ""),
+            )
+        if engine_bench.status == "unavailable":
+            _report_file_error(json_mode, engine_bench.engine, "silnik nie jest dostępny")
+
+    failed = [item for item in benches if item.status == "failed"]
+    unavailable = [item for item in benches if item.status == "unavailable"]
+    error: dict[str, str] | None = None
+    if failed:
+        errors = sum(len(item.errors) for item in failed)
+        total = sum(len(item.results) for item in benches)
+        error = error_dict("conversion_failed", f"Nieudane pomiary: {errors} z {total}.")
+    elif unavailable:
+        names = ", ".join(item.engine for item in unavailable)
+        error = error_dict("engine_unavailable", f"Niedostępne silniki: {names}.")
+
+    if json_mode:
+        data = {
+            "corpus": str(root),
+            "lang": lang,
+            "items": len(corpus.items),
+            "skipped": [{"input": skip.relative, "reason": skip.reason} for skip in corpus.skipped],
+            "engines": [_bench_engine_row(item) for item in benches],
+            "summary": {
+                "engines": len(benches),
+                "ok": sum(1 for item in benches if item.status == "ok"),
+                "failed": len(failed),
+                "unavailable": len(unavailable),
+            },
+        }
+        emit_result(data, exit_code=EXIT_FAILED if error else 0, error=error)
+        return
+
+    _print_bench(corpus, benches, console)
+    if error is not None:
+        raise CliError(error["message"], error["code"])
 
 
 @cli.command()

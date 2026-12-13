@@ -40,9 +40,18 @@ EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
 
-#: Komendy z opcją ``--json`` (zakres E02).
+#: Komendy z opcją ``--json`` (zakres E02; ``bench`` od E04).
 JSON_COMMANDS = frozenset(
-    {"convert", "scan", "compare", "list-engines", "list-llm", "list-profiles", "doctor"}
+    {
+        "convert",
+        "scan",
+        "compare",
+        "bench",
+        "list-engines",
+        "list-llm",
+        "list-profiles",
+        "doctor",
+    }
 )
 
 _JSON_FLAG = "--json"

@@ -347,6 +347,9 @@ def test_bench_marker_measures_whole_document_despite_page_limit(
             outputs.append(markdown)
             return SimpleNamespace(markdown=markdown, metadata={})
 
+    # Adapter importuje PyMuPDF także wtedy, gdy page_count pochodzi z konwertera.
+    # Atrapa zwraca page_count; test nie potrzebuje opcjonalnego backendu zapasowego.
+    monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace())
     engine = MarkerEngine()
     monkeypatch.setattr(engine, "is_available", lambda: True)
     for hook in ("_configure_worker_env", "_configure_gpu_batches", "_configure_torch_device"):

@@ -17,16 +17,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6.QtWidgets", exc_type=ImportError)
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialogButtonBox
 
 import pdf2md.engines  # noqa: F401 - rejestruje silniki w engine_registry
 from pdf2md.core import config
 from pdf2md.core.retired_engines import (
+    LOCAL_REPLACEMENT_ENGINE_KEY,
     REPLACEMENT_ENGINE_KEY,
     RETIRED_ENGINE_KEY,
     RETIRED_ENGINE_NAME,
 )
 from pdf2md.gui import main_window as mw
+from pdf2md.gui import settings_dialog as sd
 from pdf2md.gui.main_window import MainWindow
 from pdf2md.gui.settings_dialog import SettingsDialog
 from pdf2md.gui.widgets.engine_selector import EngineSelectorWidget
@@ -99,6 +101,7 @@ class _SettingsDialogStub:
     result: ClassVar[int] = 0
     saved_default: ClassVar[str | None] = None
     current: ClassVar[SimpleNamespace]
+    saved = False  # atrapa nie modeluje Zastosuj — zapis tylko przez akceptację
 
     def __init__(self, _parent: object = None) -> None:
         return None
@@ -253,3 +256,106 @@ def test_settings_dialog_keeps_retired_default_until_user_changes_it(
         assert dialog._settings_from_fields().default_engine != RETIRED_ENGINE_KEY
     finally:
         dialog.deleteLater()
+
+
+# --- Prawdziwe okno Ustawień: Zastosuj, potem Anuluj ---------------------------------------
+
+
+@pytest.fixture()
+def retired_window_real_settings(
+    qapp: QApplication, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> Iterator[MainWindow]:
+    """Okno główne z prawdziwym SettingsDialog i izolowanym ``config.toml`` (usunięty silnik)."""
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_file = config_dir / "config.toml"
+    config_file.write_text(
+        f'[conversion]\ndefault_engine = "{RETIRED_ENGINE_KEY}"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(config, "_CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config, "_CONFIG_FILE", config_file)
+    monkeypatch.setattr(config, "_settings_cache", None)
+    monkeypatch.setattr(SettingsDialog, "_cuda_available", lambda self: False)
+    _WorkerStub.created = []
+    _BoxStub.shown = []
+    monkeypatch.setattr(mw, "ConversionWorker", _WorkerStub)
+    monkeypatch.setattr(mw, "themed_message_box", _BoxStub)
+    monkeypatch.setattr(sd, "themed_message_box", _BoxStub)
+    monkeypatch.setattr(MainWindow, "_start_epub_tools_probe", lambda self: None)
+    window = MainWindow(_ThemeManagerStub())
+    pdf = tmp_path / "plik.pdf"
+    pdf.write_bytes((FIXTURES / "test_text_1page.pdf").read_bytes())
+    window._file_list.add_files([str(pdf)])
+    yield window
+    window.deleteLater()
+
+
+def _drive_settings_dialog(
+    window: MainWindow, monkeypatch: pytest.MonkeyPatch, steps: list[str]
+) -> None:
+    """Otwiera prawdziwe Ustawienia i wykonuje kroki w otwartym oknie.
+
+    ``surya``/``retired`` wybiera domyślny silnik, ``apply`` klika Zastosuj, ``cancel`` Anuluj.
+    """
+
+    def drive(dialog: SettingsDialog) -> int:
+        combo = dialog._default_engine
+        for step in steps:
+            if step in ("apply", "cancel"):
+                button = dialog._buttons.button(
+                    QDialogButtonBox.StandardButton.Apply
+                    if step == "apply"
+                    else QDialogButtonBox.StandardButton.Cancel
+                )
+                assert button is not None
+                button.click()
+            else:
+                key = LOCAL_REPLACEMENT_ENGINE_KEY if step == "surya" else RETIRED_ENGINE_KEY
+                values = [str(combo.itemData(i)).lower() for i in range(combo.count())]
+                combo.setCurrentIndex(values.index(key))
+
+        return dialog.result()
+
+    monkeypatch.setattr(SettingsDialog, "exec", drive)
+    window._open_settings()
+
+
+def test_apply_replacement_then_cancel_converts_with_saved_engine(
+    retired_window_real_settings: MainWindow,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    window = retired_window_real_settings
+    surya = _name_for_key(window._engine_selector, LOCAL_REPLACEMENT_ENGINE_KEY)
+
+    started = []
+    monkeypatch.setattr(_WorkerStub, "start", lambda worker: started.append(worker))
+    _drive_settings_dialog(window, monkeypatch, ["surya", "apply", "cancel"])
+    assert config.get_settings().default_engine.lower() == LOCAL_REPLACEMENT_ENGINE_KEY
+    _BoxStub.shown = []
+    window._on_convert()
+
+    assert _BoxStub.shown == []
+    assert len(_WorkerStub.created) == 1
+    assert _WorkerStub.created[0]["engine_name"] == surya
+    assert started == [window._worker]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        ["surya", "cancel"],
+        ["surya", "apply", "retired", "apply", "cancel"],
+    ],
+    ids=["bez-zastosuj", "ostatni-zapis-usuniety"],
+)
+def test_cancel_without_saving_replacement_keeps_guard(
+    retired_window_real_settings: MainWindow, monkeypatch: pytest.MonkeyPatch, steps: list[str]
+) -> None:
+    window = retired_window_real_settings
+
+    _drive_settings_dialog(window, monkeypatch, steps)
+    window._on_convert()
+
+    assert _WorkerStub.created == []
+    assert any(RETIRED_ENGINE_NAME in shown for shown in _BoxStub.shown)
+    assert not window._engine_selector.user_selected()

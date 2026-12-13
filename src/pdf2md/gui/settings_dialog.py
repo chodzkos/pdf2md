@@ -69,6 +69,8 @@ class SettingsDialog(QDialog):
         self.setMinimumSize(560, 420)
         self._settings = get_settings()
         self._models_fetcher: _OllamaModelsFetcher | None = None
+        # True po udanym zapisie (OK albo Zastosuj) — Anuluj po Zastosuj nie cofa zapisu.
+        self.saved = False
         self._build_ui()
         self._load_settings()
         self._titlebar = follow_app_titlebar(self)
@@ -258,6 +260,7 @@ class SettingsDialog(QDialog):
             ).exec()
             return False
         save_settings(self._settings)
+        self.saved = True
         return True
 
     def _apply(self) -> None:

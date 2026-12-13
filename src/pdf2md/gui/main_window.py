@@ -422,7 +422,8 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self)
-        if dialog.exec():
+        # Zastosuj zapisuje od razu, więc po Zastosuj + Anuluj okno też odświeża się z zapisu.
+        if dialog.exec() or dialog.saved:
             settings = get_settings()
             if settings.default_output_dir:
                 self._output_entry.set(settings.default_output_dir)

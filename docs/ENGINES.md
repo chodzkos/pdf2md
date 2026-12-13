@@ -198,10 +198,18 @@ usuniety razem z wpisem katalogu, polami konfiguracji i ustawieniami. Powody:
 
 **Migracja:** stare klucze `config.toml` (sekcja silnika i jego klucze w innych sekcjach) sa
 ignorowane z jednym ostrzezeniem — bez logowania ich wartosci i bez przepisywania pliku przy
-odczycie. Stary `default_engine`, `--engine` (`convert`, `bench`) i silnik w profilu skanu koncza
-sie czytelnym bledem ze wskazaniem zamiennika (`retired_engine`, kod wyjscia 2); pdf2md nigdy
-nie podstawia po cichu innego silnika. Naprawa: `pdf2md config set default_engine paddleocr-vl`
-albo jawne `--engine <silnik>`; w GUI wystarczy recznie wybrac silnik z listy.
+odczycie. Uzycie usunietego silnika konczy sie czytelnym bledem ze wskazaniem zamiennika
+i kodem wyjscia 2; pdf2md nigdy nie podstawia po cichu innego silnika:
+
+| Wywolanie | Kod bledu w `--json` | Kod wyjscia |
+|---|---|---|
+| `pdf2md scan --json` z profilem `ocr.engine: olmocr` | `invalid_profile` | 2 |
+| `pdf2md convert` przy starym `default_engine = "olmocr"` | `retired_engine` | 2 |
+| `pdf2md bench -e olmocr` | `retired_engine` | 2 |
+
+Naprawa: `pdf2md config set default_engine paddleocr-vl` albo jawne `--engine <silnik>`;
+w profilu skanu zmien `ocr.engine`. W GUI wystarczy recznie wybrac silnik z listy albo zapisac
+inny silnik domyslny w Ustawieniach (OK albo Zastosuj).
 
 ## pdf-craft — WYKLUCZONY (trwale)
 

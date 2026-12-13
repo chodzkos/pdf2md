@@ -144,7 +144,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E02 | Tryb maszynowy CLI (`--json`), pusty wynik jako błąd | E01 | zrobione (PR #120) |
 | E03 | Profile skanu: lokalność i ścisłe nazwy | E00 | zrobione (PR #121) |
 | E04 | Pomiar jakości na polskim (`pdf2md bench`) | E02 | zrobione (PR #123) |
-| E05 | Usunięcie olmOCR | E03 | do zrobienia |
+| E05 | Usunięcie olmOCR | E03 | zrobione (PR #124) |
 | E06 | PyMuPDF 2.2 i lekki OCR | E04 | do zrobienia |
 | E07 | Dostawca LLM zgodny z OpenAI (własny adres) | E03 | do zrobienia |
 | E08 | Silnik „VLM-OCR przez endpoint” | E04 | do zrobienia |
@@ -241,7 +241,10 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 - **Zakres:** usuń adapter, wpis katalogu, pola konfiguracji, ustawienia w GUI, testy i opisy. Stare
   klucze w `config.toml` są ignorowane z jednorazowym ostrzeżeniem. `default_engine = olmocr` →
   czytelny błąd ze wskazaniem zamiennika. `docs/ENGINES.md`: krótka notka, dlaczego usunięto.
-- **Definicja ukończenia:** `git grep -i olmocr` zwraca tylko CHANGELOG, notkę w ENGINES i kod aliasu.
+- **Definicja ukończenia:** `git grep -il olmocr` wskazuje dokładnie cztery pliki: `CHANGELOG.md`,
+  `docs/ENGINES.md`, `src/pdf2md/core/retired_engines.py` i `docs/ROADMAP_V2.md`. Jedyny wyjątek
+  poza changelogiem, notką migracyjną i kodem aliasu dotyczy samego planu: nazwa olmOCR może w nim
+  występować również w poleceniu kontrolnym.
 
 #### E06 — PyMuPDF 2.2 i lekki OCR
 

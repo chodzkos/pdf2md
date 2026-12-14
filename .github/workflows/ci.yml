@@ -98,6 +98,123 @@ jobs:
           assert row['cer'] is not None and row['polish_accuracy'] is not None
           PY
 
+  # PyMuPDF4LLM przed i po zmianie (E06; od E04 każdy PR zmieniający silnik pokazuje bench
+  # przed i po). „Przed” = baza PR-a (przy pushu do main: poprzedni commit), „po” = ten commit,
+  # bez RapidOCR i z dodatkiem ocr-lite. Na tych samych plikach z bieżącego checkoutu. Do
+  # dziennika trafiają tylko liczby — nigdy treść rozpoznanych stron. Testy integracyjne
+  # dobrane do stanu środowiska; PDF2MD_EXPECT_OCR_LITE zamienia ich pominięcie w błąd.
+  pymupdf-before-after:
+    name: PyMuPDF4LLM — przed/po, bench i OCR-lite (CPU)
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+      IT: tests/integration/test_pymupdf4llm.py
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Checkout bazy („przed”)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: .baseline
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      - name: Przed — instalacja z uv.lock bazy
+        working-directory: .baseline
+        run: uv sync --locked --extra bench --extra pymupdf --python 3.12
+
+      - name: Przed — Markdown z test_text*.pdf i bench
+        working-directory: .baseline
+        run: |
+          uv run --no-sync python -c "import importlib.metadata as m; print('przed: pymupdf', m.version('pymupdf'))"
+          for pdf in "$GITHUB_WORKSPACE"/tests/fixtures/test_text*.pdf; do
+            uv run --no-sync pdf2md convert "$pdf" --engine pymupdf4llm \
+              -o "$RUNNER_TEMP/przed-$(basename "$pdf" .pdf).md"
+          done
+          uv run --no-sync pdf2md bench "$GITHUB_WORKSPACE/tests/fixtures/bench" \
+            --engine pymupdf4llm --json > "$RUNNER_TEMP/bench-przed.json"
+          python -m json.tool --compact "$RUNNER_TEMP/bench-przed.json"
+
+      - name: Po — instalacja (bez ocr-lite)
+        run: uv sync --locked --extra bench --extra pymupdf --python 3.12
+
+      - name: Po — Markdown z test_text*.pdf i bench (bez ocr-lite)
+        run: |
+          uv run --no-sync python -c "import importlib.metadata as m; print('po: pymupdf', m.version('pymupdf'))"
+          for pdf in tests/fixtures/test_text*.pdf; do
+            uv run --no-sync pdf2md convert "$pdf" --engine pymupdf4llm \
+              -o "$RUNNER_TEMP/po-$(basename "$pdf" .pdf).md"
+          done
+          uv run --no-sync pdf2md bench tests/fixtures/bench --engine pymupdf4llm --json \
+            > "$RUNNER_TEMP/bench-po.json"
+          python -m json.tool --compact "$RUNNER_TEMP/bench-po.json"
+
+      - name: Integracja bez ocr-lite (skan bez rozpoznanego tekstu)
+        env:
+          PDF2MD_EXPECT_OCR_LITE: '0'
+        run: uv run --no-sync pytest -m integration -s "$IT::test_text_pdf_keeps_native_text[bez-ocr]" "$IT::test_scan_without_ocr_lite_adds_no_ocr_text"
+
+      - name: Po — instalacja z ocr-lite
+        run: uv sync --locked --extra bench --extra pymupdf --extra ocr-lite --python 3.12
+
+      - name: Po — Markdown z test_text*.pdf i bench (z ocr-lite)
+        run: |
+          for pdf in tests/fixtures/test_text*.pdf; do
+            uv run --no-sync pdf2md convert "$pdf" --engine pymupdf4llm \
+              -o "$RUNNER_TEMP/ocr-$(basename "$pdf" .pdf).md"
+          done
+          uv run --no-sync pdf2md bench tests/fixtures/bench --engine pymupdf4llm --json \
+            > "$RUNNER_TEMP/bench-ocr.json"
+          python -m json.tool --compact "$RUNNER_TEMP/bench-ocr.json"
+
+      - name: Integracja z ocr-lite (test_scan.pdf → niepusty tekst przez RapidOCR)
+        env:
+          PDF2MD_EXPECT_OCR_LITE: '1'
+        run: uv run --no-sync pytest -m integration -s "$IT::test_text_pdf_keeps_native_text[ocr-lite]" "$IT::test_ocr_lite_reads_scan"
+
+      - name: Porównanie przed/po (długość wyniku −1% najwyżej) i bench
+        run: |
+          python - "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, sys
+          tmp = pathlib.Path(sys.argv[1])
+          before = sorted(tmp.glob("przed-*.md"))
+          if not before:
+              sys.exit("brak wyników „przed”")
+          too_short = []
+          for path in before:
+              name = path.name.removeprefix("przed-")
+              b = len(path.read_text(encoding="utf-8"))
+              a = len((tmp / f"po-{name}").read_text(encoding="utf-8"))
+              o = len((tmp / f"ocr-{name}").read_text(encoding="utf-8"))
+              assert b > 0, name
+              print(f"{name}: przed {b}, po {a} ({a / b:.2%}), po z ocr-lite {o} ({o / b:.2%}) znaków")
+              if min(a, o) < 0.99 * b:
+                  too_short.append(name)
+          for variant in ("przed", "po", "ocr"):
+              result = json.loads((tmp / f"bench-{variant}.json").read_text())
+              print(f"bench {variant}:", json.dumps(result, ensure_ascii=True))
+              row, = result["data"]["engines"]
+              assert result["ok"] and row["engine"].lower() == "pymupdf4llm", variant
+              assert row["errors"] == 0 and row["cer"] is not None, variant
+          po = json.loads((tmp / "bench-po.json").read_text())["data"]["engines"][0]
+          ocr = json.loads((tmp / "bench-ocr.json").read_text())["data"]["engines"][0]
+          # Bez ocr-lite strony-obrazy są pomijane; z ocr-lite silnik je mierzy.
+          assert po["skipped"] == 2 and po["measured"] == 1, po
+          assert ocr["skipped"] == 0 and ocr["measured"] == 3, ocr
+          for old, new in zip(sorted(po['results'], key=lambda x: x['input']), sorted(ocr['results'], key=lambda x: x['input']), strict=True):
+              assert old['input'] == new['input'] and new['status'] == 'ok', new
+              if old['input_type'] == 'image':
+                  assert old['reason'] == 'ocr_required' and new['cer'] < 0.5, (old, new)
+              else:
+                  assert old['status'] == 'ok', old
+          sys.exit(f"wynik krótszy o ponad 1%: {too_short}" if too_short else 0)
+          PY
+
+      - name: Audyt zależności — pip-audit (pymupdf + ocr-lite)
+        run: |
+          uv export --locked --format requirements-txt --no-emit-project \
+            --extra pymupdf --extra ocr-lite --no-emit-package chodzkos-detection > req-ocr-lite.txt
+          uvx pip-audit -r req-ocr-lite.txt
+
   # Instalacja serwerowa: bez dodatków i bez grupy dev. CLI ma działać, a Qt (PySide6)
   # i gui-kit nie mogą zostać zainstalowane; pdf2md-gui kończy się komunikatem instalacji.
   headless:

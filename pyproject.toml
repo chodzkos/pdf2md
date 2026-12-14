@@ -46,8 +46,20 @@ gui = [
     "PySide6>=6.7",
     "chodzkos-gui-kit[qt]",
 ]
+# PyMuPDF 2.2+: kod 4LLM (Document.to_markdown) jest w kole pymupdf; pymupdf4llm 2.x to nakładka
+# wymagająca pymupdf w tej samej wersji. Licencja AGPL-3.0 albo komercyjna (Artifex).
 pymupdf = [
-    "pymupdf4llm>=1.28.0",
+    "pymupdf4llm>=2.2",
+    "pymupdf>=2.2",
+]
+# Lekki OCR na CPU dla silnika pymupdf4llm (E06): RapidOCR na onnxruntime, bez Tesseracta.
+# Samowystarczalny (zawiera też PyMuPDF). RapidOCR 3.9+ obsługuje backend w PyMuPDF 2.2
+# (pymupdf4llm/ocr/rapidocr_universal_backend.py). Minimalne wersje = OCR_LITE_MIN w adapterze.
+ocr-lite = [
+    "pymupdf4llm>=2.2",
+    "pymupdf>=2.2",
+    "rapidocr>=3.9",
+    "onnxruntime>=1.20",
 ]
 images = [
     "pymupdf>=1.27",
@@ -59,7 +71,8 @@ docling = [
     "docling>=2.0",
 ]
 engines-core = [
-    "pymupdf4llm>=1.28.0",
+    "pymupdf4llm>=2.2",
+    "pymupdf>=2.2",
     "marker-pdf>=1.10,<2",
     "docling>=2.0",
     "ebooklib>=0.18",

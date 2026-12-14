@@ -2,7 +2,7 @@
 
 | Silnik | Typ dokumentu | OCR | Grupa |
 | --- | --- | --- | --- |
-| PyMuPDF4LLM | Natywne PDF z warstwą tekstową (raporty, instrukcje) — najszybszy | Nie | główne |
+| PyMuPDF4LLM | Natywne PDF; z dodatkiem `ocr-lite` również skany na CPU (RapidOCR) | Tylko z `ocr-lite` | główne |
 | Marker | Skany, dokumenty mieszane, trudniejszy layout; opcjonalny LLM | Tak (CPU) | główne |
 | Docling | Tabele, dokumenty biznesowe, struktura, RAG | Tak | główne |
 | Surya | Layout + OCR + reading order, GPU, in-process | Tak | GPU (też Windows) |

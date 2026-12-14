@@ -204,6 +204,16 @@ def _engine_available(item: dict[str, object]) -> bool:
     return _package_installed(str(item["package"]))
 
 
+def _engine_ocr(item: dict[str, object]) -> bool:
+    """Efektywna zdolność OCR (np. PyMuPDF4LLM z ``ocr-lite``); bez obiektu silnika — katalog.
+
+    ``supports_ocr`` silników czyta tylko metadane pakietów, niczego ciężkiego nie importuje.
+    Katalogowe ``ocr`` zostaje stałe: od niego zależy walidacja profilu skanu.
+    """
+    engine = _find_engine(str(item["key"]))
+    return bool(engine.supports_ocr) if engine is not None else bool(item["ocr"])
+
+
 def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
@@ -552,7 +562,7 @@ def _engine_rows(hw: HardwareInfo) -> list[dict[str, Any]]:
                 "status": status,
                 "feasibility": _engine_feasibility(item, hw),
                 "scope": str(item["scope"]),
-                "ocr": bool(item["ocr"]),
+                "ocr": _engine_ocr(item),
                 "gpu": bool(item.get("gpu")),
                 "llm": bool(item["llm"]),
                 "license": str(item["license"]),

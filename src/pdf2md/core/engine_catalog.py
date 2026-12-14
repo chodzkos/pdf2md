@@ -12,12 +12,17 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "name": "PyMuPDF4LLM",
         "package": "pymupdf4llm",
         "scope": "Core",
+        # Stałe: nie jest silnikiem OCR profilu skanu. Efektywne OCR (RapidOCR, gdy są
+        # rapidocr i onnxruntime) pokazują list-engines/doctor z PyMuPDF4LLMEngine.supports_ocr.
         "ocr": False,
         "llm": False,
         "license": "AGPL/kom.",
-        "hint": "uv pip install pymupdf4llm",
+        "hint": "uv sync --extra pymupdf (skany: --extra ocr-lite)",
         "min_vram_gb": 0,  # CPU — zawsze wykonalny
-        "description": "Szybki ekstraktor tekstu z natywnych PDF-ów.",
+        "description": (
+            "Szybki ekstraktor tekstu z natywnych PDF-ów. Z ocr-lite skany przez RapidOCR "
+            "(wagi PaddleOCR: Apache-2.0)."
+        ),
     },
     {
         "key": "marker",

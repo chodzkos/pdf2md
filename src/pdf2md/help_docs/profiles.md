@@ -16,8 +16,8 @@ EPUB); trafia do `~/.config/pdf2md/profiles/`. Użycie z CLI: `pdf2md scan skan.
 
 - **Profile wbudowane są w całości lokalne**: lokalne silniki OCR i korekta przez Ollamę.
 - Silnik OCR w profilu podajesz **kluczem katalogu** (`paddleocr-vl`, `surya`, `marker`,
-  `docling`, `mineru`, `olmocr`). Nieznana nazwa to błąd z listą poprawnych kluczy; stara nazwa
-  `paddleocr` działa jako alias z ostrzeżeniem. Gdy silnik z profilu jest niedostępny, pipeline
+  `docling`, `mineru`). Nieznana nazwa to błąd z listą poprawnych kluczy, a silnik usunięty
+  z pdf2md — błąd z nazwą zamiennika; stara nazwa `paddleocr` działa jako alias z ostrzeżeniem. Gdy silnik z profilu jest niedostępny, pipeline
   używa zapasowego Surya i zgłasza to ostrzeżeniem.
 - Korektą LLM steruje sekcja `llm_cleanup` profilu: wyłączona → brak korekty; dostawca
   niedostępny → brak korekty z ostrzeżeniem, **nigdy inny dostawca**.

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 from pdf2md.cli.main import _engine_feasibility, _hardware_summary
@@ -44,16 +42,16 @@ def test_thresholds_at_8_16_24_gb() -> None:
     """Te same karty 8/16/24 GB dają różną wykonalność per silnik."""
     surya = _gpu_engine(6)
     paddle = _gpu_engine(12)
-    olmocr = _gpu_engine(24)
+    big_vlm = _gpu_engine(24)
 
     assert _engine_feasibility(surya, _hw("ok", 8)).startswith("✅")
     assert _engine_feasibility(paddle, _hw("ok", 8)).startswith("❌")
-    assert _engine_feasibility(olmocr, _hw("ok", 8)).startswith("❌")
+    assert _engine_feasibility(big_vlm, _hw("ok", 8)).startswith("❌")
 
     assert _engine_feasibility(paddle, _hw("ok", 16)).startswith("✅")
-    assert _engine_feasibility(olmocr, _hw("ok", 16)).startswith("❌")
+    assert _engine_feasibility(big_vlm, _hw("ok", 16)).startswith("❌")
 
-    assert _engine_feasibility(olmocr, _hw("ok", 24)).startswith("✅")
+    assert _engine_feasibility(big_vlm, _hw("ok", 24)).startswith("✅")
 
 
 def test_gpu_engine_hint_matches_cause() -> None:
@@ -123,43 +121,6 @@ def test_server_backed_engine_unreachable_on_windows(monkeypatch: pytest.MonkeyP
     assert result.startswith("⚠️")
     assert "serwer" in result
     assert "CUDA" not in result
-
-
-def test_olmocr_server_backed_when_url_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    """olmOCR z olmocr_server_url pod Windows → silnik-usługa: ✅ gdy serwer stoi, mimo braku GPU."""
-    monkeypatch.setattr("pdf2md.cli.main.platform.system", lambda: "Windows")
-    monkeypatch.setattr("pdf2md.cli.main._find_engine", lambda _key: _FakeEngine(True))
-    monkeypatch.setattr(
-        "pdf2md.cli.main.get_settings",
-        lambda: SimpleNamespace(olmocr_server_url="http://wsl:30000/v1"),
-    )
-    item = {
-        "key": "olmocr",
-        "name": "olmOCR",
-        "linux_only_local": True,
-        "server_url_setting": "olmocr_server_url",
-        "gpu": True,
-        "min_vram_gb": 24,
-    }
-    assert _engine_feasibility(item, _hw("no_gpu")) == "✅ serwer osiągalny"
-
-
-def test_olmocr_spawn_mode_on_windows_is_linux_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """olmOCR bez server_url (tryb spawn) pod Windows → ❌ wymaga Linux/WSL."""
-    monkeypatch.setattr("pdf2md.cli.main.platform.system", lambda: "Windows")
-    monkeypatch.setattr(
-        "pdf2md.cli.main.get_settings",
-        lambda: SimpleNamespace(olmocr_server_url=""),
-    )
-    item = {
-        "key": "olmocr",
-        "name": "olmOCR",
-        "linux_only_local": True,
-        "server_url_setting": "olmocr_server_url",
-        "gpu": True,
-        "min_vram_gb": 24,
-    }
-    assert _engine_feasibility(item, _hw("ok", 48)) == "❌ wymaga Linux/WSL"
 
 
 def test_hardware_summary_driver_too_old_mentions_update() -> None:

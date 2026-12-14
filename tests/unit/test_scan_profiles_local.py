@@ -19,6 +19,7 @@ from pdf2md.cli.main import cli
 from pdf2md.core import config
 from pdf2md.core.converter import Converter
 from pdf2md.core.registry import engine_registry, llm_registry
+from pdf2md.core.retired_engines import is_retired_engine
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
 from pdf2md.llm.base import LLMProvider, LLMResult
@@ -569,7 +570,7 @@ def test_builtin_profiles_point_only_at_local_engines_and_providers(name: str) -
         names.append(profile.layout.engine)
     for engine_name in filter(None, names):
         assert engine_name in valid_keys, f"{name}: {engine_name} nie jest kluczem katalogu"
-        assert engine_name != "olmocr"
+        assert not is_retired_engine(engine_name)
 
 
 def test_builtin_profile_set_is_complete() -> None:

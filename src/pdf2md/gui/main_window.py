@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 from pdf2md.core.config import get_settings
 from pdf2md.core.encryption import is_pdf_encrypted, verify_pdf_password
 from pdf2md.core.input_types import SUPPORTED_INPUT_EXTENSIONS, is_image_input
+from pdf2md.core.retired_engines import retired_engine_notice
 from pdf2md.detection.dependencies import check_calibre
 from pdf2md.exporters import build_epub_exporter
 from pdf2md.gui.help_window import build_help_window
@@ -77,9 +78,13 @@ _FILE_LIST_TEXTS = FileListTexts(
 )
 
 _EXTRACT_IMAGES_TOOLTIP = (
-    "Dla silników OCR (Surya, olmOCR, PaddleOCR). Marker i Docling osadzają obrazy automatycznie."
+    "Dla silników OCR (Surya, PaddleOCR-VL). Marker i Docling osadzają obrazy automatycznie."
 )
 _EXTRACT_IMAGES_IN_PLACE_TOOLTIP = "Marker/Docling osadzają obrazy in-place — ekstrakcja zbędna."
+_RETIRED_DEFAULT_HINT = (
+    "Wybierz silnik z listy przed konwersją, a domyślny zmień w Ustawieniach (⚙) albo poleceniem "
+    "`pdf2md config set default_engine <silnik>`."
+)
 
 
 def _files_count_label(count: int) -> str:
@@ -201,7 +206,11 @@ class MainWindow(QMainWindow):
         self._epub_tools: tuple[bool, bool] | None = None
         self._epub_tools_bridge: _EpubToolsBridge | None = None
         self._initial_files = initial_files or []
+        # Domyślny silnik z configu usunięty z pdf2md → konwersja dopiero po jawnym wyborze.
+        self._retired_default_notice = retired_engine_notice(get_settings().default_engine)
         self._build_ui()
+        if self._retired_default_notice is not None:
+            self._log_panel.log_warning(f"{self._retired_default_notice} {_RETIRED_DEFAULT_HINT}")
 
         # Ciemny pasek tytułu (DWM = motyw app); re-render logu po zmianie motywu.
         self._theme_manager.attach_titlebar(self)
@@ -413,10 +422,29 @@ class MainWindow(QMainWindow):
 
     def _open_settings(self) -> None:
         dialog = SettingsDialog(self)
-        if dialog.exec():
+        # Zastosuj zapisuje od razu, więc po Zastosuj + Anuluj okno też odświeża się z zapisu.
+        if dialog.exec() or dialog.saved:
             settings = get_settings()
             if settings.default_output_dir:
                 self._output_entry.set(settings.default_output_dir)
+            self._recover_from_retired_default(settings.default_engine)
+
+    def _recover_from_retired_default(self, default_engine: str) -> None:
+        """Po zapisaniu w Ustawieniach istniejącego silnika zdejmuje blokadę usuniętego domyślnego.
+
+        Zapisany silnik to jawny wybór użytkownika: trafia do selektora jako wybór ręczny, więc
+        późniejsza sonda dostępności nie podmieni go po cichu. Ręczny wybór z listy zrobiony
+        wcześniej ma pierwszeństwo. Zapis z dalej usuniętym (albo nieznanym) silnikiem blokady
+        nie zdejmuje.
+        """
+        if self._retired_default_notice is None or retired_engine_notice(default_engine):
+            return
+        if not self._engine_selector.user_selected() and not (
+            self._engine_selector.set_engine_name(default_engine, explicit=True)
+        ):
+            return
+        self._retired_default_notice = None
+        self._log_panel.log_info(f"Domyślny silnik ustawiony na '{default_engine}'.")
 
     def _show_about(self) -> None:
         # themed_message_box → ciemna belka za motywem aplikacji. Meta-akcje (Pomoc,
@@ -445,6 +473,17 @@ class MainWindow(QMainWindow):
             self._log_panel.log_warning("Konwersja już trwa — poczekaj na zakończenie.")
             return
         self._worker = None
+
+        if self._retired_default_notice is not None and not self._engine_selector.user_selected():
+            # Nigdy cicha konwersja innym silnikiem niż ten, który wskazuje config.
+            self._log_panel.log_error(self._retired_default_notice)
+            themed_message_box(
+                self,
+                QMessageBox.Icon.Warning,
+                "Wybierz silnik",
+                f"{self._retired_default_notice}\n\n{_RETIRED_DEFAULT_HINT}",
+            ).exec()
+            return
 
         # kit FileList.files() zwraca list[Path]; worker oczekuje str.
         files = [str(path) for path in self._file_list.files()]

@@ -269,8 +269,8 @@ def test_no_accidental_engine_selection(
 def test_counts_pdf_pages_not_markdown_files(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     corpus = _corpus(env / "korpus", {"a.pdf": PANGRAM})
     (corpus / "a.pdf").write_bytes((FIXTURES / "test_text_3pages.pdf").read_bytes())
-    _use(monkeypatch, MapEngine("olmOCR", default=PANGRAM))  # jeden plik Markdown
-    (row,) = _payload(_run("bench", str(corpus), "-e", "olmocr", "--json"))["data"]["engines"]
+    _use(monkeypatch, MapEngine("Surya", default=PANGRAM))  # jeden plik Markdown
+    (row,) = _payload(_run("bench", str(corpus), "-e", "surya", "--json"))["data"]["engines"]
     assert row["pages"] == row["results"][0]["pages"] == 3
 
 

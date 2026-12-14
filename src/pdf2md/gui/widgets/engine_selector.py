@@ -128,12 +128,24 @@ class EngineSelectorWidget(QWidget):
         """Zwraca nazwę aktualnie wybranego silnika."""
         return self._combo.currentText()
 
-    def set_engine_name(self, name: str) -> None:
-        """Ustawia aktywny silnik po nazwie (wybór z configu — nie liczony jako wybór użytkownika)."""
+    def user_selected(self) -> bool:
+        """Czy użytkownik RĘCZNIE wybrał silnik z listy (a nie tylko domyślny z configu/sondy)."""
+        return self._user_changed
+
+    def set_engine_name(self, name: str, *, explicit: bool = False) -> bool:
+        """Ustawia aktywny silnik po nazwie; zwraca False, gdy nazwy nie ma na liście.
+
+        Domyślnie to wybór automatyczny (z configu): sonda dostępności może go jeszcze zmienić.
+        ``explicit=True`` — użytkownik sam wskazał silnik (np. zapisując domyślny w Ustawieniach),
+        więc liczy się jak ręczny wybór i sonda nie podmienia go po cichu.
+        """
         for idx in range(self._combo.count()):
             if self._combo.itemText(idx).lower() == name.lower():
                 self._combo.setCurrentIndex(idx)
-                return
+                if explicit:
+                    self._user_changed = True
+                return True
+        return False
 
     def _on_user_activated(self, _index: int) -> None:
         self._user_changed = True

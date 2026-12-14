@@ -57,22 +57,6 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "description": "Dokumenty naukowe, layout, CJK. Backend pipeline (lekki) lub vlm (~12 GB).",
     },
     {
-        "key": "olmocr",
-        "name": "olmOCR",
-        "package": "olmocr",
-        "scope": "Opc.",
-        "ocr": True,
-        "llm": False,
-        "gpu": True,
-        "linux_only_local": True,  # tryb spawn: lokalny proces vLLM — tylko Linux/WSL
-        # Gdy olmocr_server_url ustawiony → silnik-usługa (klient serwera, bez lokalnego GPU).
-        "server_url_setting": "olmocr_server_url",
-        "license": "Apache-2.0",
-        "hint": "pip install olmocr (osobne środowisko + CUDA)",
-        "min_vram_gb": 24,  # zmierzone: 9.5 GB model + 9.3 GB KV-cache + grafy CUDA
-        "description": "VLM 7B do skanów: czysty Markdown, równania, tabele.",
-    },
-    {
         "key": "paddleocr-vl",
         "name": "PaddleOCR-VL",
         "package": "paddleocr",

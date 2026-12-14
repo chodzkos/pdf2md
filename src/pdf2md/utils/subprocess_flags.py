@@ -1,7 +1,7 @@
 """Flaga `creationflags` tłumiąca mignięcia okna konsoli na Windows.
 
 Każde wywołanie `subprocess.run`/`Popen` do zewnętrznego narzędzia (nvidia-smi,
-pandoc, ebook-convert, MinerU, olmOCR) domyślnie miga oknem konsoli na Windows —
+pandoc, ebook-convert, MinerU) domyślnie miga oknem konsoli na Windows —
 szczególnie widoczne, gdy GUI jest gui-scriptem (bez własnej konsoli). Przekazanie
 `creationflags=NO_WINDOW_FLAGS` uruchamia proces bez okna. Poza Windows flaga = 0
 (bez efektu), więc można ją przekazywać bezwarunkowo.

@@ -32,7 +32,7 @@ toolkit. Do pracy na GPU potrzebny jest **aktualny sterownik NVIDIA wspierający
 aktualnego sterownika aplikacja działa na CPU (nie schodzimy z `+cu130`).
 
 **VRAM decyduje, które silniki ruszą:** skromna karta (np. 8 GB) → Marker / Surya / Docling na
-GPU, ale bez ciężkich serwowanych VLM-ów; pełna Faza 2 (z olmOCR) dopiero przy ~24 GB.
+GPU, ale bez ciężkich serwowanych VLM-ów; serwowane VLM-y (PaddleOCR-VL, MinerU `vlm`) od ~12 GB.
 
 Sprawdź `pdf2md doctor` — pokaże, co Twój konkretny sprzęt uciągnie (✅ / ⚠️ / ❌ per silnik) i
 czy sterownik jest wystarczająco nowy (karta wykryta, ale za stary sterownik → komunikat o
@@ -47,7 +47,7 @@ uv sync --extra engines-core --extra gui
 
 ## Silniki-usługi (zaawansowane)
 
-MinerU, PaddleOCR-VL i olmOCR (zaparkowany) są izolowane w osobnych środowiskach i działają
+MinerU i PaddleOCR-VL są izolowane w osobnych środowiskach i działają
 **tylko w WSL** — vLLM nie wspiera natywnego Windows. Szczegóły w INSTALL.md.
 
 Pełna instrukcja krok po kroku: **INSTALL.md** w repozytorium (przycisk „Strona projektu” w

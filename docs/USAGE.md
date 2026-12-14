@@ -516,6 +516,7 @@ Kody w `error.code` na poziomie koperty:
 | `no_input_files` | 2 | Wzorzec plikow nie pasuje do zadnego pliku. |
 | `unsupported_input` | 2 | Format wejscia inny niz PDF/JPG/PNG/TIFF. |
 | `unknown_engine` | 2 | Nieznany silnik (`--engine` albo z profilu/configu). |
+| `retired_engine` | 2 | Wskazany silnik (`--engine` albo `default_engine` z configu; `convert`, `bench`) zostal usuniety z pdf2md. Komunikat podaje zamiennik oraz naprawe: jawne `--engine <silnik>` albo `pdf2md config set default_engine <silnik>`. Nic nie jest konwertowane — inny silnik nigdy nie jest podstawiany po cichu. |
 | `invalid_profile` | 2 | Profil nie istnieje albo jego YAML jest bledny. |
 | `unknown_llm` | 2 | Nieznany dostawca LLM (np. z profilu). |
 | `password_required` | 2 | PDF zaszyfrowany, a nie podano `--password`. |

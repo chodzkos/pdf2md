@@ -33,19 +33,18 @@ izolowane silniki VLM-OCR Fazy 2 i przeniesienie projektu na nową maszynę.
 | **Poppler** (`pdftoppm`) | PDF → obrazy (preprocessing, niektóre silniki) | pakiet systemowy | system |
 | **Pandoc** | eksport EPUB | pakiet systemowy | system |
 | **Ollama** | lokalny LLM (post-processing, korekta) | osobny instalator | usługa lokalna |
-| **build-essential** (gcc) | kompilacja JIT kerneli (MinerU/olmOCR vLLM) | pakiet systemowy | system (WSL) |
+| **build-essential** (gcc) | kompilacja JIT kerneli (MinerU vLLM) | pakiet systemowy | system (WSL) |
 | **Sterownik NVIDIA + CUDA** | GPU dla silników VLM/Surya/Marker | sterownik Windows → WSL | system |
 | **PyMuPDF4LLM, Marker, Docling, Surya** | silniki konwersji (in-process) | `uv`/pip w venv projektu | venv projektu |
 | **MinerU** | OCR (izolowany, subprocess) | `uv tool install` | osobne środowisko |
-| **olmOCR** *(zaparkowany)* | VLM-OCR do skanów (izolowany) | osobny venv | `~/.venvs/olmocr` |
 | **PaddleOCR-VL** | VLM-OCR, usługa HTTP (izolowany) | osobny venv + serwer | `~/.venvs/paddleocr` |
 
 Zasada: **silniki rdzeniowe** (PyMuPDF4LLM, Marker, Docling, Surya) idą do venv projektu.
-**Ciężkie silniki-usługi** (MinerU, olmOCR, PaddleOCR-VL) są izolowane w osobnych środowiskach, bo
+**Ciężkie silniki-usługi** (MinerU, PaddleOCR-VL) są izolowane w osobnych środowiskach, bo
 ich zależności (vLLM, PaddlePaddle, transformers) konfliktują ze sobą i z projektem. Serwer vLLM
 działa tylko pod Linux/WSL. Rozróżnij jednak dwa tryby (zob. ENGINES.md):
-**proces lokalny** (MinerU, olmOCR bez `olmocr_server_url`) uruchamia vLLM u siebie i pod natywnym
-Windows nie ruszy; **silnik-usługa/klient HTTP** (PaddleOCR-VL zawsze, olmOCR z `olmocr_server_url`)
+**proces lokalny** (MinerU) uruchamia vLLM u siebie i pod natywnym
+Windows nie ruszy; **silnik-usługa/klient HTTP** (PaddleOCR-VL)
 działa też spod Windows, gdy serwer stoi w WSL2/Linux. Marker/Surya na GPU pod Windows działają.
 
 > **Inna karta niż RTX 5090, mniej VRAM albo starszy sterownik?** Patrz **sekcja 12** — co działa na
@@ -106,7 +105,7 @@ i `mypy` dla `pdf2md.gui` wymagają `--extra gui`.
 
 `engines-core` ciągnie też `torch`/`torchvision` z indeksu `cu130` (źródło w `pyproject.toml`),
 więc na maszynie z kartą NVIDIA dostajesz `torch …+cu130` (GPU), nie `+cpu`. Silniki-usługi
-(MinerU/olmOCR/PaddleOCR-VL) instaluje się osobno — sekcja 7.
+(MinerU/PaddleOCR-VL) instaluje się osobno — sekcja 7.
 
 ---
 
@@ -128,7 +127,7 @@ tesseract --version           # OK: wersja, np. "tesseract 5.x"
 tesseract --list-langs        # OK: na liście "pol" i "eng"
 pdftoppm -v                   # OK: "pdftoppm version x.y" (Poppler)
 pandoc --version              # OK: "pandoc x.y"
-gcc --version                 # OK (WSL): potrzebny dla MinerU/olmOCR
+gcc --version                 # OK (WSL): potrzebny dla MinerU
 
 # --- GPU ---
 nvidia-smi                    # OK: tabela z kartą i wersją CUDA (w WSL ze sterownika Windows)
@@ -144,7 +143,6 @@ uv run python -c "import pymupdf4llm, marker, docling, surya; print('rdzeniowe O
 
 # --- silniki izolowane (jeśli zainstalowane) ---
 mineru --version                                            # MinerU
-~/.venvs/olmocr/bin/python -c "import olmocr; print('olmOCR OK')"   # olmOCR (zaparkowany)
 ~/.venvs/paddleocr/bin/python -c "import vllm; print('paddle env OK')"  # serwer PaddleOCR-VL
 ```
 
@@ -154,7 +152,7 @@ mineru --version                                            # MinerU
 
 Na Windowsie **natywnie** działają: GUI, silniki Fazy 1 (PyMuPDF4LLM, Marker, Docling) **oraz
 Surya — na GPU (CUDA)**. Torch z CUDA wchodzi automatycznie przy `uv sync` (źródło `cu130` w
-`pyproject.toml`). **Tylko silniki-usługi przez vLLM (MinerU/olmOCR/PaddleOCR-VL) wymagają WSL** —
+`pyproject.toml`). **Tylko silniki-usługi przez vLLM (MinerU/PaddleOCR-VL) wymagają WSL** —
 vLLM nie wspiera natywnego Windows.
 
 ### 5.1 — narzędzia (winget w PowerShell)
@@ -204,7 +202,7 @@ uv run pdf2md-gui          # GUI działa natywnie na Windows
 
 ### 5.6 — ciężkie silniki → w WSL
 
-MinerU/olmOCR/PaddleOCR-VL nie instaluj natywnie. Wejdź do WSL (`wsl` w PowerShell) i zrób
+MinerU/PaddleOCR-VL nie instaluj natywnie. Wejdź do WSL (`wsl` w PowerShell) i zrób
 sekcje 6–7. GUI na Windows + silniki-usługi w WSL to normalny, działający układ.
 
 ---
@@ -220,7 +218,7 @@ sudo apt update
 sudo apt install -y tesseract-ocr tesseract-ocr-pol tesseract-ocr-eng \
                     poppler-utils pandoc build-essential libgl1 libglib2.0-0
 ```
-`build-essential` (gcc) jest **konieczny** dla MinerU/olmOCR (kompilacja kerneli vLLM/Triton).
+`build-essential` (gcc) jest **konieczny** dla MinerU (kompilacja kerneli vLLM/Triton).
 
 ### 6.2 — GPU w WSL
 
@@ -265,27 +263,9 @@ mineru --version
 Pierwsze uruchomienie pobierze modele. Tryb domyślny to `pipeline` (pewny). Tryb `vlm` wymaga
 `VLLM_USE_FLASHINFER_SAMPLER=0` przy uruchomieniu (adapter ustawia to sam).
 
-### 7.2 — olmOCR (ZAPARKOWANY — adapter gotowy)
-
-Silnik jest **zaparkowany**: serwuje na 24 GB, ale zajmuje ~całą kartę (nie współistnieje z modelem
-korekty LLM), start serwera 90–150 s/wywołanie, anglocentryczny. Dla dokumentów PL używaj
-PaddleOCR-VL/Surya. Instaluj tylko, jeśli naprawdę potrzebujesz — i wtedy w trybie external-server.
-
-```bash
-uv venv ~/.venvs/olmocr --python 3.12
-source ~/.venvs/olmocr/bin/activate
-uv pip install olmocr
-# olmocr NIE ciągnie torch/vllm — dołóż stabilny vLLM jak dla Paddle (zob. ostrzeżenie w 7.3a):
-uv pip install "vllm==0.24.0" --torch-backend=auto
-# uruchomienie (na 24 GB; przy OOM zejdź do 0.80):
-VLLM_USE_FLASHINFER_SAMPLER=0 python -m olmocr.pipeline <workspace> --pdfs <plik> \
-  --model allenai/olmOCR-2-7B-1025-FP8 --markdown \
-  --gpu_memory_utilization 0.90 --max_model_len 16384
-deactivate
-```
-> Gołe `vllm serve` z tymi flagami wstaje poprawnie. W trybie spawn-per-plik serwer-dziecko olmocr
-> potrafi nie wstać pod zmiennym stosem vLLM/transformers — dlatego produkcyjnie używaj trybu
-> `--server <url>` (pole `olmocr_server_url`): własny, raz wystartowany serwer.
+> Numer 7.2 jest wolny: opisywany tu dawniej silnik został usunięty z pdf2md (zob. ENGINES.md,
+> „Silniki usunięte”). Jego osobne środowisko możesz skasować; numeracja 7.3+ zostaje bez zmian,
+> bo odwołują się do niej komunikaty programu.
 
 ### 7.3 — PaddleOCR-VL (izolowany venv + usługa HTTP)
 
@@ -407,8 +387,7 @@ uv run pdf2md list-engines    # dostępne silniki + wymóg GPU
 uv run pdf2md convert tests/fixtures/test_text_1page.pdf --engine pymupdf4llm   # próbna konwersja
 ```
 Dobry stan na RTX 5090: GPU → `CUDA ✅` (urządzenie = karta); widoczne PyMuPDF4LLM, Marker, Docling,
-Surya (na Windows i WSL); MinerU/PaddleOCR-VL dostępne, gdy ich środowiska/usługa są gotowe; olmOCR
-zaparkowany (czerwony, jeśli nie masz jego venv — to OK).
+Surya (na Windows i WSL); MinerU/PaddleOCR-VL dostępne, gdy ich środowiska/usługa są gotowe.
 
 ---
 
@@ -508,8 +487,8 @@ skopiuj cache `~/.cache/huggingface/`, ale to opcjonalne).
   PATH. `doctor` podpowie.
 - **MinerU nie instaluje się na Pythonie 3.13** → zależność `ray` nie wspiera 3.13; instaluj na
   3.12: `uv tool install mineru --with mineru[all] --python 3.12`.
-- **MinerU/olmOCR: „Failed to find C compiler"** → brak `build-essential` (sekcja 6.1).
-- **MinerU/olmOCR: „Could not find nvcc"** → uruchom z `VLLM_USE_FLASHINFER_SAMPLER=0`.
+- **MinerU: „Failed to find C compiler"** → brak `build-essential` (sekcja 6.1).
+- **MinerU: „Could not find nvcc"** → uruchom z `VLLM_USE_FLASHINFER_SAMPLER=0`.
 
 ### LLM
 
@@ -576,16 +555,15 @@ wyłącznie w trybie CPU. `pdf2md doctor` powie wprost, jeśli wykryta karta jes
 ### Co działa na ilu VRAM (orientacyjnie)
 
 Architektura decyduje „czy GPU w ogóle", a **VRAM decyduje, które silniki**. Progi są przybliżone
-(poza olmOCR) — `pdf2md doctor` poda konkret dla Twojej karty (✅ zmieści się / ⚠️ na granicy / ❌ za mało).
+— `pdf2md doctor` poda konkret dla Twojej karty (✅ zmieści się / ⚠️ na granicy / ❌ za mało).
 
 | VRAM | Co realnie ruszy |
 |---|---|
 | CPU / brak CUDA | PyMuPDF4LLM (pełna prędkość); Marker/Docling na CPU (wolno). Bez Suryi i VLM-ów |
 | ~6–10 GB | + Marker / Surya / Docling na GPU (ostrożnie z batch-size). Serwowane VLM-y: nie |
-| ~10–16 GB | + PaddleOCR-VL / MinerU-vlm z dostrajaniem (`--gpu_memory_utilization`, `--max_model_len`). olmOCR: nie |
-| ~≥20 GB | pełna Faza 2, w tym olmOCR (~24 GB) |
+| ~10–16 GB | + PaddleOCR-VL / MinerU-vlm z dostrajaniem (`--gpu_memory_utilization`, `--max_model_len`) |
+| ~≥20 GB | pełna Faza 2 bez dostrajania |
 
-Tylko **olmOCR** ma twardy próg (~24 GB — zmierzony: 9.5 GB model + 9.3 GB KV-cache + grafy). Reszta
-to szacunki — na granicy próbuj z niższym `--gpu_memory_utilization` i mniejszym `--max_model_len`.
+Progi to szacunki — na granicy próbuj z niższym `--gpu_memory_utilization` i mniejszym `--max_model_len`.
 **MinerU** ma dwa backendy: `pipeline` (lekki, działa na skromnym VRAM) i `vlm` (ciężki, jak inne
 serwowane VLM-y) — na mniejszej karcie trzymaj się `pipeline`.

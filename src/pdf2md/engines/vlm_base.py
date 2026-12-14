@@ -4,7 +4,7 @@ Wszystkie silniki VLM wymagają GPU. `is_available()` MUSI zwracać False bez rz
 wyjątku, gdy brakuje GPU albo pakietu silnika — dzięki temu CLI/GUI listują je jako
 niedostępne zamiast wywalać się przy starcie.
 
-Zarządzanie VRAM jest krytyczne na 24 GB: model VLM (np. olmOCR-2-7B ~7-8 GB) i model
+Zarządzanie VRAM jest krytyczne na 24 GB: model VLM (np. serwowany VLM 7B ~7-8 GB) i model
 korekty LLM (np. qwen3:14b ~9-10 GB) NIE zmieszczą się jednocześnie. Dlatego pipeline
 ładuje VLM → przetwarza WSZYSTKIE strony → `unload_model()` (realne zwolnienie VRAM)
 → dopiero potem faza korekty LLM (Etap 13). Nigdy oba modele naraz.
@@ -29,7 +29,7 @@ from pdf2md.scan.preprocessing import DPI_OLD_BOOKS, iter_page_batches
 
 
 class VLMEngine(ConversionEngine):
-    """Wspólna baza dla silników OCR opartych na VLM (olmOCR, PaddleOCR-VL, Surya)."""
+    """Wspólna baza dla silników OCR opartych na VLM (PaddleOCR-VL, Surya)."""
 
     requires_gpu = True
     supports_ocr = True

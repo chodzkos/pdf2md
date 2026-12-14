@@ -28,10 +28,12 @@ docelowy przebieg, ale silnik ich jeszcze nie czyta — zob.
 ## Wybór silnika OCR
 
 - Nazwa silnika w `ocr.engine` / `ocr.primary` / `ocr.secondary` to **klucz katalogu silników**:
-  `marker`, `docling`, `mineru`, `olmocr`, `paddleocr-vl`, `surya`. Dopasowanie jest ścisłe —
+  `marker`, `docling`, `mineru`, `paddleocr-vl`, `surya`. Dopasowanie jest ścisłe —
   bez prefiksów i nazw wyświetlanych.
 - Nieznana nazwa to błąd z listą poprawnych kluczy (`pdf2md scan`/`convert`: kod wyjścia 2,
-  `invalid_profile`); nic nie jest uruchamiane ani zapisywane.
+  `invalid_profile`); nic nie jest uruchamiane ani zapisywane. Silnik usunięty z pdf2md daje ten
+  sam błąd z nazwą zamiennika (zob. [ENGINES.md](ENGINES.md#silniki-usuniete)) — profil nie
+  przełącza się po cichu na inny silnik.
 - Stara nazwa `paddleocr` działa jako alias `paddleocr-vl` z ostrzeżeniem — do wydania 2.0
   włącznie.
 - Kolejność prób: `ocr.engine` (albo `ocr.primary`) → `ocr.secondary` → silnik zapasowy

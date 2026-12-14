@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from pdf2md.engines import vlm_base
-from pdf2md.engines.olmocr_engine import OlmOCREngine
 from pdf2md.engines.paddleocr_vl_engine import PaddleOCRVLEngine
 from pdf2md.engines.surya_engine import SuryaEngine
 from pdf2md.engines.vlm_base import VLMEngine
@@ -126,7 +125,6 @@ def test_unload_model_clears_reference() -> None:
 @pytest.mark.parametrize(
     ("engine_cls", "expected_name", "expected_pkg", "requires_gpu"),
     [
-        (OlmOCREngine, "olmOCR", "olmocr", True),
         (PaddleOCRVLEngine, "PaddleOCR-VL", "paddleocr", True),
         (SuryaEngine, "Surya", "surya-ocr", True),
     ],
@@ -147,11 +145,10 @@ def test_engine_metadata(
 
 
 def test_gpu_gated_engines_not_available_without_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Bez GPU silniki bramkowane GPU (olmOCR, Surya) nie są dostępne.
+    """Bez GPU silnik bramkowany GPU (Surya) nie jest dostępny.
 
     PaddleOCR-VL jest bramkowane dostępnością serwera (nie GPU) — testowane osobno
     w test_paddleocr_vl_engine.py.
     """
     monkeypatch.setattr(VLMEngine, "has_gpu", staticmethod(lambda: False))
-    for engine_cls in (OlmOCREngine, SuryaEngine):
-        assert engine_cls().is_available() is False
+    assert SuryaEngine().is_available() is False

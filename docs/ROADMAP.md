@@ -12,7 +12,7 @@ Etapy E00–E20 i ich stan: [plan rozwoju v2](ROADMAP_V2.md).
 STATUS (czerwiec 2026): Faza 1 (v1.0) i Faza 2 — UKOŃCZONE.
 Działa: Marker (wszystkie strony, GPU), Surya (GPU), PaddleOCR-VL, pipeline skanów,
 korekta LLM, anulowanie + zwalnianie VRAM, natywny Windows z CUDA (torch cu130).
-olmOCR-2-7B FP8 — adapter gotowy, silnik ZAPARKOWANY (ekonomia VRAM 24 GB; szczegóły w Etapie 12).
+Zaparkowany wcześniej silnik VLM 7B usunięto w v2 (E05) — powód w ENGINES.md, „Silniki usunięte”.
 
 FAZA 1 — v1.0 (orkiestrator gotowych silników)            [UKOŃCZONA]
 Etap 0  Init projektu          █████  ~2h
@@ -31,7 +31,7 @@ Faza 1 łącznie                       ~35h + packaging
 
 FAZA 2 — premium scan pipeline (lokalny VLM-OCR, wymaga GPU)  [UKOŃCZONA]
 Etap 11 Preprocessing obrazu   █████  ~4h
-Etap 12 Silniki VLM-OCR        █████  ~6h   (Surya, PaddleOCR-VL; olmOCR zaparkowany)
+Etap 12 Silniki VLM-OCR        █████  ~6h   (Surya, PaddleOCR-VL)
 Etap 13 Korekta LLM + walidacja █████  ~6h
 Etap 14 Składanie książki + EPUB █████  ~5h
 Etap 15 Profile skanowania     █████  ~3h
@@ -591,14 +591,13 @@ Rozbicie PDF na obrazy stron i ich obróbka przed OCR. Tu nie ma żadnego LLM �
 **Czas:** ~6 godzin
 
 ### Cel
-Cztery silniki OCR oparte na modelach wizyjno-językowych, jako adaptery `ConversionEngine`. To serce jakości w Fazie 2. **Dwie kategorie** (wynik debugowania zależności w praktyce): Surya działa **in-process** w głównym venv (torch, transformers≥4.48, zgodny z Markerem), a olmOCR i PaddleOCR-VL są **izolowane** (osobne środowiska, wołane przez subprocess/HTTP) — bo ich stosy (vLLM / PaddlePaddle) konfliktują z projektem.
+Silniki OCR oparte na modelach wizyjno-językowych, jako adaptery `ConversionEngine`. To serce jakości w Fazie 2. **Dwie kategorie** (wynik debugowania zależności w praktyce): Surya działa **in-process** w głównym venv (torch, transformers≥4.48, zgodny z Markerem), a PaddleOCR-VL (i MinerU) są **izolowane** (osobne środowiska, wołane przez subprocess/HTTP) — bo ich stosy (vLLM / PaddlePaddle) konfliktują z projektem.
 
 ### Zadania dla Claude Code
 - [ ] `engines/vlm_base.py` — baza z `has_gpu()`; rozdziel na `InProcessVLMEngine` i `ExternalVLMEngine` (subprocess/usługa), bo logika is_available()/load/unload się różni
 - [ ] `engines/surya_engine.py` — **in-process** (główny venv); zrób jako pierwszy, domyka „≥1 silnik VLM działa"
-- [ ] `engines/olmocr_engine.py` — **izolowany subprocess**: osobny venv (`~/.venvs/olmocr`), ścieżka do jego pythona w configu, uruchomienie przez `python -m olmocr.pipeline` z env `VLLM_USE_FLASHINFER_SAMPLER=0`
 - [ ] `engines/paddleocr_vl_engine.py` — **izolowana usługa HTTP**: model chodzi jako `paddleocr genai_server --backend vllm`, adapter rozmawia po HTTP (API OpenAI, jak Ollama) lub przez `paddleocr doc_parser`; config: `paddleocr_vl_url`
-- [ ] **Zarządzanie VRAM**: `load_model()`/`unload_model()`. In-process (Surya) → `gc.collect()`+`torch.cuda.empty_cache()`. Izolowane (olmOCR/PaddleOCR-VL) → **unload = zamknięcie procesu/serwera** (VRAM zwalnia OS; prościej i pewniej). olmOCR (~7-8 GB) i qwen3:14b (~9-10 GB) NIE zmieszczą się naraz w 24 GB
+- [ ] **Zarządzanie VRAM**: `load_model()`/`unload_model()`. In-process (Surya) → `gc.collect()`+`torch.cuda.empty_cache()`. Izolowane (PaddleOCR-VL) → **unload = zamknięcie procesu/serwera** (VRAM zwalnia OS; prościej i pewniej). Serwowany VLM-OCR i qwen3:14b (~9-10 GB) NIE zmieszczą się naraz w 24 GB
 - [ ] Każdy silnik: `requires_gpu = True`; `is_available()` bez importu modelu (in-process → `importlib.metadata.version()`+`has_gpu()`; izolowany → obecność venv/usługi+`has_gpu()`)
 - [ ] Output per strona do `work/ocr_json/` i `work/md_pages/`, przetwarzanie paczkowe (iter_page_batches)
 - [ ] Aktualizacja Registry
@@ -606,7 +605,7 @@ Cztery silniki OCR oparte na modelach wizyjno-językowych, jako adaptery `Conver
 
 ### Co robisz Ty
 - [ ] `git checkout -b etap-12-vlm-ocr`
-- [ ] **Instalacja zewnętrznych silników wg `INSTALL.md`** (Surya w głównym venv; olmOCR i PaddleOCR-VL w osobnych środowiskach; PaddleOCR-VL na Blackwellu → vLLM nightly cu129 + prekompilowany flash-attn)
+- [ ] **Instalacja zewnętrznych silników wg `INSTALL.md`** (Surya w głównym venv; PaddleOCR-VL w osobnym środowisku; PaddleOCR-VL na Blackwellu → vLLM nightly cu129 + prekompilowany flash-attn)
 - [ ] Sprawdzasz że GPU jest wykrywane (`nvidia-smi`, `torch.cuda.is_available()`)
 - [ ] Testujesz każdy silnik na 2-3 stronach skanu — porównujesz z Markerem z Fazy 1
 - [ ] Po teście sprawdzasz `nvidia-smi` — czy `unload_model()` (kill procesu) faktycznie zwolnił VRAM
@@ -724,7 +723,7 @@ Trzy gotowe profile konfiguracji całego pipeline'u, dostępne z CLI i GUI.
 ### Profile (pliki YAML w `profiles/`)
 - **fast** — DPI 300, deskew, PaddleOCR/Tesseract, korekta Qwen3 14B, bez dewarp. Do beletrystyki i dobrych skanów.
 - **balanced** (domyślny) — DPI 400, deskew+denoise+dewarp auto, Surya/PaddleOCR-VL, korekta Qwen3 14B, walidacja. Do książek popularnonaukowych, przypisów, tabel.
-- **premium** — DPI 400, pełny preprocessing, olmOCR + Surya jako kontrola, porównanie wyników, korekta konserwatywna page→chapter, rerun trudnych stron, raport HTML. Do trudnych i starych skanów.
+- **premium** — DPI 400, pełny preprocessing, PaddleOCR-VL + Surya jako kontrola, porównanie wyników, korekta konserwatywna page→chapter, rerun trudnych stron, raport HTML. Do trudnych i starych skanów.
 
 ### Zadania dla Claude Code
 - [ ] `profiles/fast.yaml`, `balanced.yaml`, `premium.yaml` (struktura jak w notatkach źródłowych)
@@ -750,7 +749,7 @@ Trzy gotowe profile konfiguracji całego pipeline'u, dostępne z CLI i GUI.
 ## Definicja "Done" dla Fazy 2
 
 - [ ] Pełny pipeline skan → EPUB działa z profilem premium
-- [ ] olmOCR (lub inny VLM) działa lokalnie na GPU
+- [ ] Silnik VLM-OCR (PaddleOCR-VL lub Surya) działa lokalnie na GPU
 - [ ] Korekta LLM nie zmienia treści (tylko poprawia OCR)
 - [ ] Walidacja wykrywa i ponawia trudne strony
 - [ ] Trzy profile dostępne z CLI i GUI

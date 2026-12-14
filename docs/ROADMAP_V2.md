@@ -145,7 +145,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E03 | Profile skanu: lokalność i ścisłe nazwy | E00 | zrobione (PR #121) |
 | E04 | Pomiar jakości na polskim (`pdf2md bench`) | E02 | zrobione (PR #123) |
 | E05 | Usunięcie olmOCR | E03 | zrobione (PR #124) |
-| E06 | PyMuPDF 2.2 i lekki OCR | E04 | do zrobienia |
+| E06 | PyMuPDF 2.2 i lekki OCR | E04 | zrobione (PR #125) |
 | E07 | Dostawca LLM zgodny z OpenAI (własny adres) | E03 | do zrobienia |
 | E08 | Silnik „VLM-OCR przez endpoint” | E04 | do zrobienia |
 | E09 | MinerU 4.x | E04 | do zrobienia |

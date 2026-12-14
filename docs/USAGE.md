@@ -342,7 +342,8 @@ silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-proces
   `GET http://localhost:11434/api/tags`; stad wiersz `Ollama` / pole `plan.tools.ollama`
   (czy lokalna Ollama odpowiada). Gdy wskazanym dostawca jest Ollama, zapytanie trafia wiec do
   tego samego lokalnego serwera, ale pozostaje diagnostyka narzedzi: nie przesyla stron i nie
-  decyduje o tym, czy korekta sie odbedzie;
+  decyduje o tym, czy korekta sie odbedzie. Dla profilu `balanced` podglad sprawdza tez
+  dostepnosc silnika PaddleOCR-VL przez `GET /v1/models`. Oba zapytania sa bez tresci dokumentu;
 - wynik `--json` zwyklej konwersji podaje w `llm` dostawce **faktycznie uzytego**, czyli tego,
   u ktorego korekta choc jednej strony zostala rzeczywiscie wywolana, a `null`, gdy zadna
   strona nie zostala wyslana (korekta wylaczona, dostawca niedostepny, same puste strony albo
@@ -563,11 +564,11 @@ Wpis pliku (`files[]`, ten sam ksztalt ma `scan.file`):
 `plan` (tylko `--dry-run`): `engine_available` (bool), `tools` (`tesseract`, `pandoc`, `calibre`,
 `ollama` — bool). W `--dry-run` `summary.ok` i `summary.failed` wynosza `0`. `tools.ollama`
 pochodzi z lokalnego zapytania diagnostycznego `GET http://localhost:11434/api/tags`,
-wykonywanego w obu formatach planu (tekst i `--json`); plan nie wysyla zadnej tresci dokumentu.
+wykonywanego w obu formatach planu (tekst i `--json`). Dla profilu `balanced` sprawdzenie
+`engine_available` obejmuje tez `GET /v1/models` do PaddleOCR-VL. Zadna z sond nie przesyla tresci dokumentu.
 
 Dla silnika Scan Pipeline `llm` oznacza dostawce korekty: w `--dry-run` wskazanego przez
-profil/flage (bez wysylania stron; jedyne zapytanie planu to powyzsza lokalna diagnostyka
-Ollamy), w wyniku konwersji — faktycznie uzytego, takze gdy plik zakonczyl sie bledem po
+profil/flage (bez wysylania stron), w wyniku konwersji — faktycznie uzytego, takze gdy plik zakonczyl sie bledem po
 rozpoczeciu korekty (`null`, gdy zadna strona nie zostala wyslana), a `plan.engine_available` jest liczone dla profilu tego wywolania. Dla
 pozostalych silnikow `llm` w `--dry-run` jest `null`.
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Dokumentacja `--dry-run`: dla profilu `balanced` podgląd tekstowy i JSON sprawdzają dostępność Ollamy (`GET /api/tags`) i PaddleOCR-VL (`GET /v1/models`) bez wysyłania treści dokumentu.
+
 ### Usunięte
 
 - **Silnik olmOCR (E05).** Usunięte: adapter, wpis katalogu silników, pola konfiguracji (sekcja `[olmocr]`: `olmocr_python`, `olmocr_model`, `olmocr_max_model_len`, `olmocr_gpu_memory_utilization`, `olmocr_server_url`), martwy mechanizm `server_url_setting` w ocenie wykonalności `doctor`, testy i opisy w dokumentacji, pomocy i starych promptach. Powód (zajmował ~całą kartę 24 GB, start 90–150 s, anglocentryczny) i zamiennik — w [docs/ENGINES.md](docs/ENGINES.md#silniki-usuniete). Migracja bez cichej podmiany silnika:

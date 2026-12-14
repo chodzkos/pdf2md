@@ -81,7 +81,9 @@ Korektą steruje wyłącznie sekcja `llm_cleanup` profilu albo jawna flaga:
   diagnostyczne `GET http://localhost:11434/api/tags`; z niego pochodzi wiersz `Ollama` /
   `plan.tools.ollama` (czy lokalna Ollama odpowiada). Gdy wskazanym dostawcą jest Ollama,
   zapytanie to trafia więc do tego samego lokalnego serwera, ale pozostaje diagnostyką
-  narzędzi: nie przesyła stron i nie decyduje o tym, czy korekta się odbędzie.
+  narzędzi: nie przesyła stron i nie decyduje o tym, czy korekta się odbędzie. Dla profilu
+  `balanced` podgląd sprawdza też dostępność PaddleOCR-VL przez `GET /v1/models`. Żadne z tych
+  dwóch zapytań nie zawiera treści dokumentu.
 - **Wynik konwersji.** `--json` podaje w `llm` dostawcę *faktycznie użytego*, czyli tego,
   u którego korekta choć jednej strony została rzeczywiście wywołana. `null` oznacza, że
   żadna strona nie została wysłana: korekta wyłączona, dostawca niedostępny, same puste strony

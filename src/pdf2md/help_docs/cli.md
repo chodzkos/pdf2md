@@ -67,7 +67,9 @@ To samo dotyczy `pdf2md convert -e scan-pipeline -p <profil>`. Jego `--dry-run` 
 korekty wskazanego przez profil albo flagę oraz dostępność liczoną dla tego profilu. Plan (tekst
 i `--json`) nie wysyła stron do żadnego dostawcy i nie łączy się z dostawcami chmurowymi;
 niezależnie od wskazanego dostawcy wykonuje ogólne lokalne zapytanie diagnostyczne
-`GET /api/tags` do Ollamy (wiersz `Ollama` / `plan.tools.ollama`). Wynik `--json` podaje w `llm`
+`GET /api/tags` do Ollamy (wiersz `Ollama` / `plan.tools.ollama`). Dla profilu `balanced` sprawdza
+też dostępność PaddleOCR-VL przez `GET /v1/models`. Oba zapytania są bez treści dokumentu.
+Wynik `--json` podaje w `llm`
 dostawcę faktycznie użytego, czyli takiego, u którego korekta strony została rzeczywiście
 wywołana — także gdy plik skończył się potem błędem (`null`, gdy żadna strona nie została
 wysłana, np. korekta pominięta albo błąd przed pierwszym wywołaniem). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Surya, konwersja nie

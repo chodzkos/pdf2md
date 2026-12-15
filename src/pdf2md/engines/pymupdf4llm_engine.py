@@ -16,9 +16,13 @@ gdy przyszły jako zależności innego silnika (Docling wymaga ``rapidocr``, PyM
   RapidOCR + Tesseract. Dlatego adapter podaje wprost
   ``ocr_function=pymupdf4llm.ocr.rapidocr_api.exec_ocr`` i tryb ``OCRMode.SELECT_KEEP_OLD``
   (OCR tylko stron, które go potrzebują).
-- O OCR decyduje adapter: opcje ``use_ocr``/``force_ocr``/``ocr_function`` od wywołującego są
-  pomijane z ostrzeżeniem. ``lang`` (kody Tesseracta) nie wybiera modelu RapidOCR — działa
-  z modelami domyślnymi, bez osobnego modelu dla polskiego.
+- Jawne ``use_ocr=False`` (dokładnie ``bool``) od wywołującego wyłącza OCR także przy obecnym
+  RapidOCR — bez importu wykonawcy. Pominięcie ``use_ocr`` zostawia wybór automatyczny.
+- Poza tym o OCR decyduje adapter: inne wartości ``use_ocr`` oraz ``force_ocr``/``ocr_function``
+  od wywołującego są pomijane z ostrzeżeniem. ``lang`` (kody Tesseracta) nie wybiera modelu
+  RapidOCR — działa z modelami domyślnymi, bez osobnego modelu dla polskiego.
+- Wersje porównuje ``packaging.version.Version`` (PEP 440): wydanie próbne (``2.2rc1``) jest
+  starsze od minimum, a brak pakietu albo nieczytelne metadane wyłączają silnik/OCR.
 
 Komunikaty ``print`` z PyMuPDF/RapidOCR adapter zostawia: w trybie ``--json`` CLI kieruje stdout
 całego procesu na stderr (``cli/json_output.py``), a lokalne ``redirect_stdout`` podmieniałoby
@@ -29,11 +33,11 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
-import re
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
+from packaging.version import InvalidVersion, Version
 
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 
@@ -55,21 +59,18 @@ def _installed_version(package: str) -> str | None:
         return None
 
 
-def _release(version: str) -> tuple[int, ...]:
-    """Liczbowe człony wersji (``"2.2.1"`` → ``(2, 2, 1)``, ``"2.3rc1"`` → ``(2, 3)``)."""
-    parts: list[int] = []
-    for part in version.split("."):
-        match = re.match(r"\d+", part)
-        if match is None:
-            break
-        parts.append(int(match.group()))
-        if match.end() != len(part):
-            break
-    return tuple(parts)
-
-
 def _at_least(version: str | None, minimum: tuple[int, ...]) -> bool:
-    return version is not None and _release(version) >= minimum
+    """Czy wersja z metadanych spełnia minimum (PEP 440, ``packaging.version.Version``).
+
+    Zachowawczo: brak pakietu i nieczytelne metadane to ``False``; wydanie próbne poprzedza
+    wydanie końcowe (``2.2rc1 < 2.2``).
+    """
+    if version is None:
+        return False
+    try:
+        return Version(version) >= Version(".".join(map(str, minimum)))
+    except InvalidVersion:
+        return False
 
 
 class PyMuPDF4LLMEngine(ConversionEngine):
@@ -115,10 +116,14 @@ class PyMuPDF4LLMEngine(ConversionEngine):
 
         options = dict(kwargs)
         options.pop("lang", None)
+        # Jawne use_ocr=False (dokładnie bool) wyłącza OCR; pominięcie = wybór automatyczny.
+        ocr_disabled = options.get("use_ocr") is False
+        if ocr_disabled:
+            options.pop("use_ocr")
         ignored = [key for key in _OCR_SWITCHES if options.pop(key, None) is not None]
         if ignored:
             logger.warning(f"PyMuPDF4LLM: pomijam {', '.join(ignored)} — OCR ustawia adapter")
-        ocr = self.supports_ocr
+        ocr = not ocr_disabled and self.supports_ocr
         if ocr:
             ocr_modes: Any = importlib.import_module("pymupdf4llm.ocr")
             rapidocr_api: Any = importlib.import_module("pymupdf4llm.ocr.rapidocr_api")

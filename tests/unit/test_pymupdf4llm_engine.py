@@ -134,6 +134,38 @@ def test_is_unavailable_without_pymupdf_2_2(
     assert PyMuPDF4LLMEngine().is_available() is False
 
 
+@pytest.mark.parametrize(
+    "version",
+    [
+        "2.2rc1",  # wydanie próbne przed 2.2 — nie ma jeszcze gwarancji API 2.2
+        "2.2.0b1",
+        "2.2.dev0",
+        "",  # uszkodzone metadane
+        "nieznana",
+        "2.2-niepoprawna+",
+    ],
+)
+def test_is_unavailable_with_prerelease_or_invalid_pymupdf_version(
+    monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    _installed(monkeypatch, {"pymupdf": version, "pymupdf4llm": "2.2"})
+
+    assert PyMuPDF4LLMEngine().is_available() is False
+
+
+def test_convert_with_prerelease_pymupdf_names_required_version(
+    monkeypatch: pytest.MonkeyPatch, pdf: Path
+) -> None:
+    _installed(monkeypatch, {**OCR_LITE_22, "pymupdf": "2.2rc1"})
+    captured: dict[str, object] = {}
+    _fake_pymupdf(monkeypatch, captured)
+
+    with pytest.raises(RuntimeError, match=r">= 2\.2 \(jest 2\.2rc1\)"):
+        PyMuPDF4LLMEngine().convert(str(pdf))
+
+    assert "imported" not in captured
+
+
 def test_convert_with_old_pymupdf_names_required_version(
     monkeypatch: pytest.MonkeyPatch, pdf: Path
 ) -> None:
@@ -182,6 +214,10 @@ def test_supports_ocr_follows_environment_after_construction(
         # Za stare wersje: backend RapidOCR w PyMuPDF 2.2 wymaga rapidocr 3.9+.
         {**BASE_22, "rapidocr": "3.8.2"},
         {**OCR_LITE_22, "onnxruntime": "1.19.2"},
+        # Wydania próbne przed wymaganym minimum i uszkodzone metadane — zachowawczo bez OCR.
+        {**BASE_22, "rapidocr": "3.9.0rc1"},
+        {**OCR_LITE_22, "onnxruntime": "1.20.0b1"},
+        {**OCR_LITE_22, "rapidocr": "nieznana"},
         # Pakiety OCR przy starym PyMuPDF: 1.x nie ma ścieżki OCR przez RapidOCR.
         {"pymupdf": "1.28.0", "pymupdf4llm": "1.28.0", "rapidocr": "3.9.0", "onnxruntime": "1.25"},
     ],
@@ -236,9 +272,25 @@ def test_convert_with_ocr_lite_selects_rapidocr_explicitly(
 
 
 @pytest.mark.parametrize("versions", [BASE_22, OCR_LITE_22])
+def test_convert_explicit_use_ocr_false_disables_ocr(
+    monkeypatch: pytest.MonkeyPatch, pdf: Path, versions: dict[str, str]
+) -> None:
+    """Jawne ``use_ocr=False`` wyłącza OCR także przy RapidOCR: bez wykonawcy i jego importu."""
+    _installed(monkeypatch, versions)
+    captured: dict[str, object] = {}
+    _fake_pymupdf(monkeypatch, captured)
+
+    PyMuPDF4LLMEngine().convert(str(pdf), use_ocr=False, pages=[0])
+
+    assert captured["to_markdown"] == {"pages": [0], "use_ocr": False}
+    assert captured["imported"] == ["pymupdf"]
+
+
+@pytest.mark.parametrize("versions", [BASE_22, OCR_LITE_22])
 @pytest.mark.parametrize(
     "requested",
-    [{"use_ocr": True}, {"use_ocr": False}, {"force_ocr": True}, {"ocr_function": print}],
+    # Jawne ``use_ocr=False`` jest respektowane (test wyżej); inne wartości nie wybierają OCR.
+    [{"use_ocr": True}, {"use_ocr": 0}, {"force_ocr": True}, {"ocr_function": print}],
 )
 def test_convert_ignores_caller_ocr_switches(
     monkeypatch: pytest.MonkeyPatch,
@@ -392,6 +444,13 @@ def test_pymupdf_extras_require_2_2(extra: str) -> None:
 
     assert _spec(deps, "pymupdf4llm") == "pymupdf4llm>=2.2"
     assert _spec(deps, "pymupdf") == "pymupdf>=2.2"
+
+
+def test_packaging_is_direct_runtime_dependency() -> None:
+    """Adapter porównuje wersje przez ``packaging`` — nie może polegać na zależności przechodniej."""
+    data = tomllib.loads((_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+    assert _spec(data["project"]["dependencies"], "packaging") is not None
 
 
 def test_ocr_lite_extra_matches_adapter_minimums() -> None:

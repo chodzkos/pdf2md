@@ -21,7 +21,7 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 
 | Silnik | Typ dokumentu | OCR | Czym doinstalować |
 |---|---|---:|---|
-| PyMuPDF4LLM | Natywne PDF-y z warstwa tekstowa | Nie | `uv pip install pymupdf4llm` |
+| PyMuPDF4LLM | Natywne PDF-y z warstwa tekstowa; skany z dodatkiem `ocr-lite` | Opcjonalnie (RapidOCR) | `uv sync --extra pymupdf` (z OCR: `uv sync --extra ocr-lite`) |
 | Marker | Skanowane i mieszane PDF-y, OCR, layout | Tak | `uv pip install marker-pdf` |
 | Docling | Tabele, dokumenty biznesowe, RAG | Tak | `uv pip install docling` |
 | MinerU | Artykuly naukowe, CJK, wielokolumnowe uklady | Tak | `uv tool install mineru --with mineru[all]` |

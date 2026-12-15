@@ -35,6 +35,8 @@ dependencies = [
     "Pillow>=12.3",
     "pypdf>=6.21.4",
     "pyyaml>=6.0",
+    # Porównywanie wersji PEP 440 (silnik PyMuPDF4LLM: minimum PyMuPDF 2.2 i dodatku ocr-lite).
+    "packaging>=24.0",
     # Sondy narzędzi CLI i usług HTTP używane przez doctor; bez Qt.
     "chodzkos-detection",
 ]

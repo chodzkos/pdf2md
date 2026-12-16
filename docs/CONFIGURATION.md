@@ -58,8 +58,13 @@ mode = "none"
 anthropic_model = ""
 openai_model = ""
 gemini_model = ""
-ollama_model = "qwen2.5:14b"
+ollama_model = "qwen3:14b"
 ollama_url = "http://localhost:11434"
+
+[local_llm]
+local_llm_url = ""
+local_llm_model = ""
+local_llm_timeout = 120.0
 
 [conversion]
 default_engine = "pymupdf4llm"
@@ -87,6 +92,7 @@ mineru_backend = "pipeline"
 anthropic_api_key = ""
 openai_api_key = ""
 gemini_api_key = ""
+local_llm_api_key = ""
 ```
 
 ---
@@ -96,13 +102,53 @@ gemini_api_key = ""
 | Klucz | Typ | Domyślnie | Opis |
 |---|---|---|---|
 | `enabled` | bool | `false` | Włącza post-processing LLM. |
-| `provider` | str | `"none"` | Dostawca: `none`, `ollama`, `claude`, `openai`, `gemini`. |
+| `provider` | str | `"none"` | Dostawca: `none`, `ollama`, `local`, `claude`, `openai`, `gemini`. |
 | `mode` | str | `"none"` | Tryb chunkowania: `none`, `whole_document`, `by_page`, `by_chunk`, `by_heading`. |
 | `anthropic_model` | str | `""` | Model Claude, np. `claude-sonnet-4-6`. Puste = fallback providera. |
 | `openai_model` | str | `""` | Model OpenAI, np. `gpt-4.1-mini`. Puste = fallback providera. |
 | `gemini_model` | str | `""` | Model Gemini, np. `gemini-2.5-flash`. Puste = fallback providera. |
-| `ollama_model` | str | `"qwen2.5:14b"` | Model Ollama. |
+| `ollama_model` | str | `"qwen3:14b"` | Model Ollama — **sugestia, nie gwarancja**: wartość domyślna nie oznacza, że model jest pobrany. `pdf2md doctor` pokazuje, czy model jest na serwerze (`ollama pull <model>`, gdy go brak). |
 | `ollama_url` | str | `"http://localhost:11434"` | Adres usługi Ollama. |
+
+---
+
+## Sekcja `[local_llm]`
+
+Dostawca `local`: własny serwer zgodny z API OpenAI (`/v1/chat/completions`), np. llama.cpp
+(`llama-server`), llama-swap albo vLLM. Klient działa na bibliotece standardowej — nie wymaga
+pakietu `openai`.
+
+| Klucz | Typ | Domyślnie | Opis |
+|---|---|---|---|
+| `local_llm_url` | str | `""` | Adres API, np. `http://localhost:8080/v1` (brakujące `/v1` jest dopisywane). Pusty = dostawca wyłączony, żadnych połączeń. Tylko `http`/`https`; adres z danymi logowania (`user:hasło@`) jest odrzucany — klucz podaj w `local_llm_api_key`. |
+| `local_llm_model` | str | `""` | Nazwa modelu wysyłana w żądaniu. Brak wartości wbudowanej — ustaw tu albo podaj `--llm-model` / `llm_cleanup.model` w profilu. |
+| `local_llm_timeout` | float | `120.0` | Limit czasu odpowiedzi modelu w sekundach (> 0). Sonda dostępności (`GET /v1/models`) ma limit min(5 s, ta wartość). |
+| `local_llm_api_key` | str | `""` | Sekcja `[api_keys]`. Opcjonalny klucz wysyłany jako `Authorization: Bearer …`. Osobny — **nigdy** nie jest brany z `openai_api_key`. |
+
+Zasady:
+
+- dostawca jest używany tylko wskazany wprost (`--llm local`, `conversion.llm: local`,
+  `llm_cleanup.provider: local`) — nigdy jako zapasowy ani „pierwszy dostępny”;
+- dostępność = odpowiedź na `GET /v1/models`; model spoza tej listy nie blokuje użycia
+  (llama.cpp przyjmuje dowolną nazwę), ale `doctor` pokazuje rozbieżność;
+- `doctor` i `list-llm` same sondują tylko adres tego komputera (`localhost`, `127.0.0.0/8`,
+  `::1`); adres w sieci — dopiero `pdf2md doctor --probe-remote` albo przy faktycznym użyciu;
+- przekierowania HTTP nie są wykonywane (klucz nie trafi pod inny adres), a zmienne `HTTP(S)_PROXY`
+  są ignorowane — treść idzie wprost pod wskazany adres;
+- pusta odpowiedź modelu jest błędem (tekst nie jest zastępowany pustym), a klucz jest maskowany
+  w komunikatach, `--json` i dziennikach.
+
+```toml
+[local_llm]
+local_llm_url = "http://localhost:8080/v1"
+local_llm_model = "bielik-11b-v2.6-instruct"
+local_llm_timeout = 300
+```
+
+```bash
+pdf2md convert dokument.pdf --llm local --llm-mode by_heading
+pdf2md scan skan.pdf --llm local --llm-model qwen3-14b
+```
 
 ### Tryby chunkowania LLM
 
@@ -182,6 +228,7 @@ Backend `pipeline` działa na GPU przez PyTorch bez potrzeby kompilatora CUDA (n
 | `anthropic_api_key` | str | `""` | Klucz API Anthropic. Można też ustawić przez `ANTHROPIC_API_KEY`. |
 | `openai_api_key` | str | `""` | Klucz API OpenAI. Można też ustawić przez `OPENAI_API_KEY`. |
 | `gemini_api_key` | str | `""` | Klucz API Google Gemini. Można też ustawić przez `GEMINI_API_KEY`. |
+| `local_llm_api_key` | str | `""` | Opcjonalny klucz serwera `local` (`LOCAL_LLM_API_KEY`). Niezależny od `openai_api_key`. |
 
 Klucze przechowywane w `config.toml` są plaintext. Bezpieczniej trzymać je w `.env` lub zmiennych środowiskowych.
 
@@ -201,6 +248,10 @@ Wszystkie pola konfiguracji można nadpisać zmienną środowiskową o nazwie od
 | `GEMINI_MODEL` | `llm.gemini_model` |
 | `OLLAMA_MODEL` | `llm.ollama_model` |
 | `OLLAMA_URL` | `llm.ollama_url` |
+| `LOCAL_LLM_URL` | `local_llm.local_llm_url` |
+| `LOCAL_LLM_MODEL` | `local_llm.local_llm_model` |
+| `LOCAL_LLM_TIMEOUT` | `local_llm.local_llm_timeout` |
+| `LOCAL_LLM_API_KEY` | `api_keys.local_llm_api_key` |
 | `LLM_PROVIDER` | `llm.provider` |
 | `LLM_MODE` | `llm.mode` |
 | `DEFAULT_ENGINE` | `conversion.default_engine` |

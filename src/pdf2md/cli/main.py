@@ -81,8 +81,9 @@ from pdf2md.detection.hardware import HardwareInfo, detect_hardware, is_compute_
 from pdf2md.detection.pdf_type import detect_pdf_type
 from pdf2md.engines.base import ConversionEngine
 from pdf2md.exporters import EPUB_BACKENDS, MarkdownExporter, build_epub_exporter
-from pdf2md.llm import PROVIDER_ALIASES, normalize_provider_key
+from pdf2md.llm import PROVIDER_ALIASES, normalize_provider_key, provider_key_of
 from pdf2md.llm.base import LLMProvider
+from pdf2md.llm.local_provider import LocalOpenAIProvider
 from pdf2md.scan.correction import CorrectionUsage
 from pdf2md.utils.logging import setup_logging
 
@@ -106,7 +107,7 @@ ALLOW_EMPTY_HINT = "Opcja --allow-empty dopuszcza pusty wynik."
 #: Kod błędu (`--json`, wyjście 2): wskazano silnik usunięty z pdf2md (`--engine`/`default_engine`).
 RETIRED_ENGINE_CODE = "retired_engine"
 
-LLM_CHOICES = ("none", "ollama", "claude", "openai", "gemini")
+LLM_CHOICES = ("none", "ollama", "local", "claude", "openai", "gemini")
 LLM_MODES = ("none", "whole_document", "by_page", "by_chunk", "by_heading")
 
 
@@ -145,7 +146,8 @@ def _find_engine(name: str) -> ConversionEngine | None:
 
 
 def _provider_key(provider: LLMProvider) -> str:
-    return normalize_provider_key(provider.name)
+    # Jawny `key` wygrywa z nazwą: „…zgodne z OpenAI” to dostawca `local`, nie `openai`.
+    return provider_key_of(provider)
 
 
 def _find_provider(name: str) -> LLMProvider | None:
@@ -336,11 +338,32 @@ def _select_llm(llm_name: str, llm_model: str | None) -> LLMProvider | None:
             f"Nieznany dostawca LLM: {llm_name}. Znane: none, {known}.", "unknown_llm"
         )
 
+    # Override modelu per-uruchomienie: jawnie związany z providerem (bind_model),
+    # bez utrwalania w Settings/config.toml (spójna ścieżka z GUI). Wiązanie PRZED sprawdzeniem
+    # dostępności — `local` bez modelu w configu jest gotowy dopiero z `--llm-model`.
+    if isinstance(provider, LocalOpenAIProvider):
+        bound = provider.bind_model(llm_model)
+        reason = bound.availability_error()  # jedna sonda, od razu z powodem
+        if reason is not None:
+            raise CliError(
+                redact_message(f"Dostawca LLM nie jest gotowy: {bound.name} — {reason}"),
+                "llm_unavailable",
+            )
+        return bound
     if not provider.is_available():
         raise CliError(f"Dostawca LLM nie jest gotowy: {provider.name}", "llm_unavailable")
-    # Override modelu per-uruchomienie: jawnie związany z providerem (bind_model),
-    # bez utrwalania w Settings/config.toml (spójna ścieżka z GUI).
     return provider.bind_model(llm_model)
+
+
+def _invalid_config_message(exc: ValidationError) -> str:
+    """Błąd wczytania config.toml: pole i powód, NIGDY wartość (może być sekretem)."""
+    first = exc.errors()[0]
+    loc = first.get("loc")
+    field = str(loc[0]) if loc else "?"
+    return (
+        f"Nieprawidłowa konfiguracja w {config_module._CONFIG_FILE}: {field}: {first['msg']}. "
+        "Popraw ten plik w edytorze tekstu."
+    )
 
 
 def _mask_secret(secret: str) -> str:
@@ -624,13 +647,25 @@ def _print_engine_table(hw: HardwareInfo | None = None, out: Console | None = No
 
 _LLM_STATUS_LABELS = {
     "missing_api_key": "⚠️ Brak klucza API",
+    "not_configured": "⚪ Nieskonfigurowany",
+    "not_checked": "⚪ Niesprawdzony (adres w sieci)",
     "ready": "✅ Gotowy",
     "unavailable": "❌ Niedostępny",
 }
 
 
 def _llm_status_code(provider: LLMProvider, settings: Settings) -> str:
-    """Status dostawcy LLM jako stabilny kod: ready / missing_api_key / unavailable."""
+    """Status dostawcy LLM jako stabilny kod.
+
+    ``ready`` / ``missing_api_key`` / ``unavailable``; dla dostawcy ``local`` także
+    ``not_configured`` (brak adresu albo modelu — bez połączenia) i ``not_checked`` (adres
+    spoza tego komputera — bez domyślnej sondy; sprawdzi go ``doctor --probe-remote``).
+    """
+    if isinstance(provider, LocalOpenAIProvider):
+        if provider.config_problem() is not None:
+            return "not_configured"
+        if not provider.probe_allowed_by_default():
+            return "not_checked"
     key = _provider_key(provider)
     api_key = {
         "anthropic": settings.anthropic_api_key,
@@ -649,6 +684,7 @@ def _llm_rows(settings: Settings) -> list[dict[str, Any]]:
         "anthropic": settings.anthropic_model,
         "openai": settings.openai_model,
         "gemini": settings.gemini_model,
+        "local": settings.local_llm_model,
     }
     rows: list[dict[str, Any]] = []
     for provider in llm_registry.get_all():
@@ -786,12 +822,88 @@ def _detect_os_label() -> str:
     return system
 
 
-def _doctor_data(deps: dict[str, Any], hw: HardwareInfo, settings: Settings) -> dict[str, Any]:
+def _ollama_model_report(ollama: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    """Model Ollamy z configu i czy jest na serwerze — z listy już pobranej przez `check_all`.
+
+    ``model_present`` = ``None``, gdy serwer nie odpowiedział (nie wiadomo); bez nowego połączenia.
+    """
+    models = sorted(str(model) for model in ollama.get("models", []))
+    configured = settings.ollama_model.strip() or None
+    present: bool | None = None
+    if configured is not None and ollama.get("available"):
+        # Ollama dopisuje `:latest` do nazwy bez tagu — `qwen3` i `qwen3:latest` to ten sam model.
+        wanted = configured if ":" in configured else f"{configured}:latest"
+        present = configured in models or wanted in models
+    return {
+        "available": bool(ollama.get("available")),
+        "models": models,
+        "model": configured,
+        "model_present": present,
+    }
+
+
+def _local_llm_report(probe_remote: bool) -> dict[str, Any]:
+    """Stan dostawcy `local` dla `doctor`: sonda tylko dla adresu lokalnego albo na żądanie."""
+    provider = next(
+        (p for p in llm_registry.get_all() if isinstance(p, LocalOpenAIProvider)),
+        LocalOpenAIProvider(),
+    )
+    probe = provider.configured() and (probe_remote or provider.probe_allowed_by_default())
+    data = provider.report(probe=probe)
+    if isinstance(data.get("error"), str):
+        data["error"] = redact_message(data["error"])
+    return data
+
+
+def _model_presence_label(report: dict[str, Any]) -> str:
+    """„model — ✅ jest na serwerze / ❌ brak / ❔ nie sprawdzono” dla tekstowego `doctor`."""
+    model = report.get("model")
+    if not model:
+        return "nie ustawiono"
+    present = report.get("model_present")
+    if present is True:
+        return f"{model} — ✅ jest na serwerze"
+    if present is False:
+        return f"{model} — ❌ brak na serwerze"
+    return f"{model} — ❔ nie sprawdzono (serwer nie odpowiada)"
+
+
+def _local_llm_panel_text(report: dict[str, Any]) -> str:
+    """Treść panelu dostawcy `local` w tekstowym `doctor` (bez sekretów)."""
+    if not report["configured"]:
+        return "Status: ⚪ wyłączony (pusty local_llm_url — żadnych połączeń)"
+    lines = [f"Adres: {report['endpoint']}"]
+    if not report["checked"] and report["error"] is None:
+        lines.append(
+            "Status: ⚪ nie sprawdzono — adres spoza tego komputera "
+            "(użyj `pdf2md doctor --probe-remote`)"
+        )
+    elif report["available"]:
+        lines.append("Status: ✅ odpowiada na /v1/models")
+        lines.append(f"Modele: {', '.join(report['models']) or 'brak'}")
+    else:
+        lines.append(f"Status: ❌ {report['error']}")
+    if report["checked"] and report["available"]:
+        lines.append(f"Model z configu: {_model_presence_label(report)}")
+    else:
+        lines.append(f"Model z configu: {report['model'] or 'nie ustawiono'}")
+    lines.append(f"Klucz API: {'ustawiony' if report['api_key'] else 'brak'}")
+    return "\n".join(lines)
+
+
+def _doctor_data(
+    deps: dict[str, Any],
+    hw: HardwareInfo,
+    settings: Settings,
+    local_llm: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Dane `doctor --json`. Klucze API: wyłącznie informacja „ustawiony" (bez maski sekretu)."""
     gpu = deps["gpu"]
     tesseract = deps["tesseract"]
     ollama = deps["ollama"]
     system = deps.get("system", {})
+    if local_llm is None:
+        local_llm = _local_llm_report(probe_remote=False)
     return {
         "system": {
             "os": _detect_os_label(),
@@ -818,15 +930,14 @@ def _doctor_data(deps: dict[str, Any], hw: HardwareInfo, settings: Settings) -> 
             "pandoc": bool(deps["pandoc"]),
             "calibre": bool(deps["calibre"]),
         },
-        "ollama": {
-            "available": bool(ollama["available"]),
-            "models": sorted(str(model) for model in ollama.get("models", [])),
-        },
+        "ollama": _ollama_model_report(ollama, settings),
+        "local_llm": local_llm,
         "engines": _engine_rows(hw),
         "api_keys": {
             "anthropic": bool(settings.anthropic_api_key),
             "openai": bool(settings.openai_api_key),
             "gemini": bool(settings.gemini_api_key),
+            "local_llm": bool(settings.local_llm_api_key),
         },
     }
 
@@ -882,11 +993,22 @@ def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[s
 def cli(ctx: click.Context) -> None:
     """Konwerter PDF do Markdown z obsługą wielu silników i modeli LLM."""
     ctx.ensure_object(dict)
-    settings = _startup(verbose=False, command=ctx.invoked_subcommand)
+    try:
+        settings = _startup(verbose=False, command=ctx.invoked_subcommand)
+    except ValidationError as exc:
+        # Bez śladu wyjątku: tekst ValidationError zawiera `input_value`, czyli np. adres
+        # local_llm_url z danymi logowania — pokazujemy tylko pole i powód.
+        raise CliError(_invalid_config_message(exc), "invalid_config") from None
     ctx.obj["settings"] = settings
     # Klucze API nigdy nie mogą trafić do komunikatów dokumentu `--json` (np. z wyjątku SDK).
     register_secrets(
-        ctx, [settings.anthropic_api_key, settings.openai_api_key, settings.gemini_api_key]
+        ctx,
+        [
+            settings.anthropic_api_key,
+            settings.openai_api_key,
+            settings.gemini_api_key,
+            settings.local_llm_api_key,
+        ],
     )
 
 
@@ -1355,7 +1477,13 @@ def compare(
         if llm_name and llm_name != "none":
             provider: LLMProvider | None = _select_llm(llm_name, llm_model)
         else:
-            candidates = llm_registry.get_available()
+            # Automatycznie tylko dostawcy z `auto_select` — `local` (i jego adres) wyłącznie
+            # wskazany wprost; jego is_available() nie jest tu nawet wołane.
+            candidates = [
+                candidate
+                for candidate in llm_registry.get_all()
+                if candidate.auto_select and candidate.is_available()
+            ]
             provider = candidates[0].bind_model(llm_model) if candidates else None
         if provider is None:
             out.print("[yellow]Uwaga:[/] --llm-score pominięte — brak dostępnego dostawcy LLM.")
@@ -2059,16 +2187,23 @@ def scan(
     help="Deterministyczne wyjście pod snapshoty: bez kolorów ANSI i ze stałą szerokością "
     "(można też ustawić zmienną środowiskową DOCTOR_PLAIN=1).",
 )
+@click.option(
+    "--probe-remote",
+    is_flag=True,
+    help="Sprawdź też serwer local_llm_url spoza tego komputera (GET /v1/models). "
+    "Domyślnie sondowany jest tylko adres lokalny (localhost/127.0.0.1/::1).",
+)
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.help_option(callback=show_command_help)
 @click.pass_context
-def doctor(ctx: click.Context, plain: bool, json_mode: bool) -> None:
+def doctor(ctx: click.Context, plain: bool, probe_remote: bool, json_mode: bool) -> None:
     """Diagnozuje środowisko uruchomieniowe."""
     settings: Settings = ctx.obj["settings"]
     deps = check_all()
+    local_llm = _local_llm_report(probe_remote)
 
     if json_mode:
-        emit_result(_doctor_data(deps, detect_hardware(), settings))
+        emit_result(_doctor_data(deps, detect_hardware(), settings, local_llm))
         return
 
     plain = plain or _env_flag("DOCTOR_PLAIN")
@@ -2131,13 +2266,16 @@ def doctor(ctx: click.Context, plain: bool, json_mode: bool) -> None:
     if plain:
         models = sorted(models)
     ollama_models = ", ".join(models) or "brak"
+    ollama_report = _ollama_model_report(ollama, settings)
     out.print(
         Panel(
             f"Status: {'✅ działa' if ollama['available'] else '❌ niedostępna'}\n"
-            f"Modele: {ollama_models}",
+            f"Modele: {ollama_models}\n"
+            f"Model z configu: {_model_presence_label(ollama_report)}",
             title="Ollama",
         )
     )
+    out.print(Panel(_local_llm_panel_text(local_llm), title="Lokalny endpoint LLM (local)"))
 
     _print_engine_table(hw, out)
 
@@ -2147,6 +2285,7 @@ def doctor(ctx: click.Context, plain: bool, json_mode: bool) -> None:
     keys_table.add_row("Anthropic", _mask_secret(settings.anthropic_api_key))
     keys_table.add_row("OpenAI", _mask_secret(settings.openai_api_key))
     keys_table.add_row("Gemini", _mask_secret(settings.gemini_api_key))
+    keys_table.add_row("Lokalny endpoint (local)", _mask_secret(settings.local_llm_api_key))
     out.print(keys_table)
 
 
@@ -2208,7 +2347,12 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
         field = str(loc[0]) if loc else field_name
         raise click.ClickException(f"Nieprawidłowa wartość dla {field}: {first['msg']}") from exc
     save_settings(updated)
-    console.print(f"[green]Zapisano:[/] {field_name} = {data[field_name]}")
+    shown = data[field_name]
+    if field_name.endswith("_api_key"):
+        # Sekret nie trafia na ekran ani w całości, ani jako maska z fragmentami (historia
+        # terminala, logi CI) — wystarczy potwierdzenie, że został zapisany albo wyczyszczony.
+        shown = "(ustawiony — wartość ukryta)" if str(shown).strip() else "(wyczyszczony)"
+    console.print(f"[green]Zapisano:[/] {field_name} = {shown}")
 
 
 @config_group.command("edit")

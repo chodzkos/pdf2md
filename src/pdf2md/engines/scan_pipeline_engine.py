@@ -339,15 +339,15 @@ class ScanPipelineEngine(ConversionEngine):
         )
 
     def _provider_for_key(self, key: str) -> Any:
-        """Zarejestrowany dostawca LLM dla klucza (``ollama``/``anthropic``/``openai``/``gemini``)."""
+        """Zarejestrowany dostawca LLM dla klucza (``ollama``/``local``/``openai``/…)."""
         # Import rejestru dostawców (populuje llm_registry) — gdy silnik użyty standalone,
         # poza CLI/GUI, które robią to w _startup.
         import pdf2md.llm  # noqa: F401
         from pdf2md.core.registry import llm_registry
-        from pdf2md.llm._metadata import normalize_provider_key
+        from pdf2md.llm._metadata import provider_key_of
 
         for candidate in llm_registry.get_all():
-            if normalize_provider_key(candidate.name) == key:
+            if provider_key_of(candidate) == key:
                 return candidate
         return None
 
@@ -416,17 +416,28 @@ class ScanPipelineEngine(ConversionEngine):
             ):
                 bound_model = str(cleanup.get("model") or "")
 
-        is_available = getattr(provider, "is_available", None)
-        if callable(is_available) and not is_available():
-            self._warn(
-                warnings,
-                f"dostawca LLM '{label}' jest niedostępny — pomijam korektę (surowy OCR); "
-                "inny dostawca nie jest używany.",
-            )
-            return None
+        # Najpierw model, potem dostępność: dostawca `local` bez modelu w configu jest gotowy
+        # dopiero z modelem z profilu/flagi (bind_model zwraca kopię — singleton nietknięty).
         bind_model = getattr(provider, "bind_model", None)
         if bound_model and callable(bind_model):
             provider = bind_model(bound_model)
+        # Jedna sonda: dostawca z `availability_error()` podaje od razu powód niedostępności.
+        # Metoda szukana na KLASIE: atrapy (MagicMock) i dostawcy bez niej → is_available().
+        reason: str | None = None
+        if callable(getattr(type(provider), "availability_error", None)):
+            reason = provider.availability_error()
+            unavailable = reason is not None
+        else:
+            is_available = getattr(provider, "is_available", None)
+            unavailable = callable(is_available) and not is_available()
+        if unavailable:
+            detail = f" ({reason})" if isinstance(reason, str) and reason else ""
+            self._warn(
+                warnings,
+                f"dostawca LLM '{label}' jest niedostępny{detail} — pomijam korektę "
+                "(surowy OCR); inny dostawca nie jest używany.",
+            )
+            return None
         return provider
 
     def _read_pages(self, md_pages_dir: Path) -> list[str]:

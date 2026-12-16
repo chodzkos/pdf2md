@@ -12,7 +12,11 @@ tekst→tekst — obraz strony NIE jest podawany do modelu).
 
 ## Dostawcy
 
-- **Ollama** — lokalny, domyślny (bez kluczy, bez wysyłania danych)
+- **Ollama** — lokalny, domyślny (bez kluczy, bez wysyłania danych). Model z ustawień to
+  sugestia — `pdf2md doctor` pokaże, czy jest pobrany na serwer.
+- **Lokalny endpoint (`local`)** — własny serwer zgodny z API OpenAI (llama.cpp, llama-swap,
+  vLLM): adres, model i opcjonalny klucz w sekcji `[local_llm]` configu. Używany tylko wskazany
+  wprost (`--llm local`, profil); pusty adres = wyłączony, bez połączeń.
 - **Claude (Anthropic), OpenAI, Gemini** — chmurowe (wymagają klucza API)
 
 Klucze API ustawisz w oknie **Ustawienia** albo w pliku `~/.config/pdf2md/config.toml`.

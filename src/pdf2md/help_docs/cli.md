@@ -29,7 +29,8 @@ Najważniejsze flagi:
 
 - `--engine` / `-e` — silnik (bez opcji: `conversion.default_engine`).
 - `--output` / `-o`, `--output-dir` — plik `.md`/`.epub` albo katalog batcha.
-- `--llm`, `--llm-model`, `--llm-mode` — post-processing LLM (patrz zakładka LLM).
+- `--llm`, `--llm-model`, `--llm-mode` — post-processing LLM (patrz zakładka LLM). `--llm local`
+  = własny serwer zgodny z OpenAI z sekcji `[local_llm]` configu.
 - `--lang` — język OCR (domyślnie `pol+eng`).
 - `--profile` / `-p` — **preset konwersji** (YAML): nazwany zestaw silnik/język/LLM.
 - `--epub-backend` — backend EPUB `pandoc` | `native` | `calibre` (patrz „Profile skanowania”).

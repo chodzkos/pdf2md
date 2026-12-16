@@ -28,6 +28,15 @@ class LLMProvider(ABC):
     requires_api_key: bool
     default_model: str  # bezpieczny fallback, nadpisywany przez Settings
 
+    #: Jawny klucz dostawcy (``--llm``, profile, ``--json``). Pusty → wyprowadzany z ``name``
+    #: (``pdf2md.llm._metadata.provider_key_of``).
+    key: str = ""
+
+    #: Czy dostawca może być wybrany automatycznie („pierwszy dostępny”, np. ``compare
+    #: --llm-score`` bez ``--llm``). ``False`` → wyłącznie wskazany wprost, a jego
+    #: ``is_available()`` (połączenie sieciowe) nie jest wołane przy automatycznym wyborze.
+    auto_select: bool = True
+
     #: Model wymuszony na czas jednego uruchomienia (override). Ustawiany WYŁĄCZNIE przez
     #: ``bind_model`` na płytkiej kopii — nigdy nie mutujemy współdzielonego singletona z
     #: rejestru ani globalnego ``Settings``. ``None`` → model bierzemy z konfiguracji/fallbacku.

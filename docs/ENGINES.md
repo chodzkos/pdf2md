@@ -38,7 +38,8 @@ faktury bez potrzeby OCR.
 **Instalacja:**
 
 ```bash
-uv pip install pymupdf4llm
+uv sync --extra pymupdf                    # natywne PDF-y, OCR wyłączony
+uv sync --extra pymupdf --extra ocr-lite   # także skany, na CPU
 ```
 
 Dla instalacji developerskiej z repozytorium:
@@ -47,8 +48,15 @@ Dla instalacji developerskiej z repozytorium:
 uv sync --extra engines-core --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
 ```
 
-**Znane ograniczenia:** nie rozpoznaje skanow bez warstwy tekstowej. Przy bardzo zlozonym
-layoucie tabele i kolumny moga wymagac silnika OCR/layout.
+PyMuPDF 2.2 udostępnia `Document.to_markdown()`. Adapter używa OCR tylko wtedy, gdy
+w środowisku są zgodne wersje RapidOCR i ONNX Runtime, również gdy zainstalował je
+Docling z `engines-core`. Sam Tesseract nie włącza OCR. Strony są przetwarzane lokalnie;
+`pol+eng` nie oznacza wyboru osobnego polskiego modelu.
+
+PyMuPDF oraz dołączone modele Artifex do analizy układu i wyboru stron do OCR pozostają
+opcjonalne (AGPLv3 lub licencja komercyjna). RapidOCR zawiera domyślne wagi PaddleOCR
+(Apache-2.0; osobne informacje o autorstwie, fontach i słownikach w `MODEL_LICENSES.md`
+pakietu RapidOCR). ONNX Runtime jest na licencji MIT.
 
 ---
 

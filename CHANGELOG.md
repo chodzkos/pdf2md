@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- PyMuPDF4LLM korzysta z `Document.to_markdown()` w PyMuPDF 2.2. Opcjonalny dodatek `ocr-lite` uruchamia lokalny OCR skanów przez RapidOCR i ONNX Runtime; bez dodatku OCR jest wyłączony. Jawne `use_ocr=False` w `convert()` wyłącza OCR także przy zainstalowanym RapidOCR; bez tej opcji wybór pozostaje automatyczny. Wersje PyMuPDF, RapidOCR i ONNX Runtime są porównywane przez `packaging` (nowa bezpośrednia zależność, Apache-2.0/BSD): wydanie próbne, np. `2.2rc1`, nie spełnia minimum `2.2`, a brakujące lub nieczytelne metadane wyłączają silnik albo OCR.
+
 - Dokumentacja `--dry-run`: dla profilu `balanced` podgląd tekstowy i JSON sprawdzają dostępność Ollamy (`GET /api/tags`) i PaddleOCR-VL (`GET /v1/models`) bez wysyłania treści dokumentu.
 
 ### Usunięte

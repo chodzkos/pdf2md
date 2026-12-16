@@ -459,13 +459,81 @@ def test_empty_response_is_rejected_not_silently_used(
         LocalOpenAIProvider().correct("tekst do zachowania", system_prompt="s")
 
 
-def test_truncated_response_is_kept_with_warning(
-    stub: StubServer, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "content",
+    ["część", [{"type": "text", "text": "część"}]],
+    ids=["text", "parts"],
+)
+def test_truncated_response_is_rejected_not_partial(
+    stub: StubServer, monkeypatch: pytest.MonkeyPatch, content: Any
+) -> None:
+    """``finish_reason: length`` = odpowiedź ucięta limitem tokenów → błąd, nie część tekstu."""
+    _use_settings(monkeypatch, local_llm_url=stub.url, local_llm_model="m")
+    stub.routes[("POST", "/v1/chat/completions")] = Reply(body=_completion(content, "length"))
+
+    with pytest.raises(LocalLLMError, match="ucięta limitem tokenów"):
+        LocalOpenAIProvider().correct("x", system_prompt="s")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [{"type": "text", "text": None}],
+        [{"type": "text", "text": "dobre"}, {"type": "text", "text": None}],
+        [{"type": "text", "text": 123}],
+        [{"type": "text", "text": "dobre"}, {"type": "text", "text": ["x"]}],
+        [{"type": "text"}],
+        [{"type": "text", "text": "dobre"}, None],
+        [{"type": "text", "text": "dobre"}, "luźny napis"],
+    ],
+    ids=["null", "null-after-text", "int", "list", "missing", "none-part", "str-part"],
+)
+def test_malformed_text_parts_are_rejected(
+    stub: StubServer, monkeypatch: pytest.MonkeyPatch, parts: list[Any]
+) -> None:
+    """Część tekstowa bez napisu nigdy nie trafia do wyniku jako ``None``/``123``/``['x']``."""
+    _use_settings(monkeypatch, local_llm_url=stub.url, local_llm_model="m")
+    stub.routes[("POST", "/v1/chat/completions")] = Reply(body=_completion(parts))
+
+    with pytest.raises(LocalLLMError, match="niepoprawną część treści"):
+        LocalOpenAIProvider().correct("x", system_prompt="s")
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [{"type": "image_url", "image_url": {"url": "data:,"}}],
+        [{"type": "text", "text": "  \n"}, {"type": "text", "text": ""}],
+    ],
+    ids=["no-text-parts", "blank-text"],
+)
+def test_parts_without_usable_text_are_rejected(
+    stub: StubServer, monkeypatch: pytest.MonkeyPatch, parts: list[Any]
 ) -> None:
     _use_settings(monkeypatch, local_llm_url=stub.url, local_llm_model="m")
-    stub.routes[("POST", "/v1/chat/completions")] = Reply(body=_completion("część", "length"))
+    stub.routes[("POST", "/v1/chat/completions")] = Reply(body=_completion(parts))
 
-    assert LocalOpenAIProvider().correct("x", system_prompt="s") == "część"
+    with pytest.raises(LocalLLMError, match="pustą odpowiedź"):
+        LocalOpenAIProvider().correct("x", system_prompt="s")
+
+
+def test_valid_multipart_text_is_preserved(
+    stub: StubServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Poprawne części tekstowe są sklejane bez zmian; części nietekstowe są pomijane."""
+    _use_settings(monkeypatch, local_llm_url=stub.url, local_llm_model="m")
+    parts = [
+        {"type": "text", "text": "Pierwsza linia.\n"},
+        {"type": "image_url", "image_url": {"url": "data:,"}},
+        {"type": "text", "text": ""},
+        {"type": "text", "text": "Druga — zażółć."},
+    ]
+    stub.routes[("POST", "/v1/chat/completions")] = Reply(body=_completion(parts))
+
+    result = LocalOpenAIProvider().correct("x", system_prompt="s")
+
+    assert result == "Pierwsza linia.\nDruga — zażółć."
+    assert "None" not in result
 
 
 # ── report (doctor) ──────────────────────────────────────────────────────────
@@ -679,18 +747,22 @@ def text_engine(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> _TextLayerEng
 def test_cli_convert_llm_local_unreachable_port_is_llm_unavailable(
     cli_env: Path, text_engine: _TextLayerEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Port zajęty (bind), ale bez listen(): odmowa połączenia → `llm_unavailable`, bez konwersji."""
+    """Port zajęty (bind) bez listen(): sonda `GET /v1/models` zawodzi → `llm_unavailable`.
+
+    Gniazdo jest trzymane do końca wywołania CLI. System może odmówić połączenia albo
+    nie odpowiedzieć przed upływem limitu sondy. W obu przypadkach konwersja nie rusza.
+    """
     import socket
 
     pdf = cli_env / "tekst.pdf"
     pdf.write_bytes(TEXT_PDF.read_bytes())
     output = cli_env / "tekst.md"
 
-    with socket.socket() as sock:  # trzymany przez cały test — nikt inny nie zajmie portu
-        sock.bind(("127.0.0.1", 0))
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))  # bez listen(): nikt nie przyjmie połączenia
         port = sock.getsockname()[1]
         url = f"http://127.0.0.1:{port}/v1"
-        _use_settings(monkeypatch, local_llm_url=url, local_llm_model="m")
+        _use_settings(monkeypatch, local_llm_url=url, local_llm_model="m", local_llm_timeout=1)
 
         result = _run("convert", str(pdf), "--engine", "textlayer", "--llm", "local", "--json")
 
@@ -701,13 +773,17 @@ def test_cli_convert_llm_local_unreachable_port_is_llm_unavailable(
     assert payload["data"] is None
     assert payload["error"]["code"] == "llm_unavailable"
     message = payload["error"]["message"]
-    assert message.startswith(
-        f"Dostawca LLM nie jest gotowy: {LocalOpenAIProvider.name} — "
-        f"serwer {url}/models jest nieosiągalny: "
-    )
+    prefix = f"Dostawca LLM nie jest gotowy: {LocalOpenAIProvider.name} — serwer {url}/models "
+
+    assert message.startswith(prefix), message
+    reason = message[len(prefix) :]
+    refused = reason.startswith("jest nieosiągalny: ")
+    timed_out = reason == "nie odpowiedział w limicie czasu 1 s"
+    assert refused or timed_out, message
     assert "Traceback" not in result.stdout + result.stderr
-    assert text_engine.calls == []  # odmowa przed konwersją
-    assert not output.exists()  # żadnego nowego wyniku
+    assert text_engine.calls == []  # silnik nie został uruchomiony
+    assert not output.exists()  # żadnego Markdownu
+    assert list(cli_env.glob("**/*.md")) == []
 
 
 def test_cli_convert_llm_local_chat_503_fails_file_and_keeps_existing_output(
@@ -763,6 +839,59 @@ def test_cli_convert_llm_local_chat_503_fails_file_and_keeps_existing_output(
     assert existing.read_text(encoding="utf-8") == "STARY WYNIK\n"  # istniejący przetrwał
     assert fresh_result.exit_code == 1, fresh_result.output
     assert not fresh.exists()  # nowy wynik nie powstał
+    assert list(cli_env.glob("*.md")) == [existing]
+
+
+@pytest.mark.parametrize(
+    ("body", "fragment"),
+    [
+        (_completion("ucięta poło", "length"), "ucięta limitem tokenów"),
+        (_completion([{"type": "text", "text": None}]), "niepoprawną część treści"),
+        (
+            _completion([{"type": "text", "text": "częś"}, {"type": "text", "text": 7}]),
+            "niepoprawną część treści",
+        ),
+        (_completion([{"type": "image_url", "image_url": {"url": "data:,"}}]), "pustą odpowiedź"),
+    ],
+    ids=["length", "null-text", "int-text", "no-text"],
+)
+def test_cli_convert_llm_local_invalid_reply_keeps_existing_output(
+    stub: StubServer,
+    cli_env: Path,
+    text_engine: _TextLayerEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    body: dict[str, Any],
+    fragment: str,
+) -> None:
+    """Ucięta/zniekształcona odpowiedź czatu nie nadpisuje istniejącego wyniku konwersji."""
+    _use_settings(monkeypatch, local_llm_url=stub.url, local_llm_model="m")
+    stub.routes[("GET", "/v1/models")] = Reply(body=_models("m"))
+    stub.routes[("POST", "/v1/chat/completions")] = Reply(body=body)
+    pdf = cli_env / "tekst.pdf"
+    pdf.write_bytes(TEXT_PDF.read_bytes())
+    existing = cli_env / "tekst.md"
+    existing.write_text("STARY WYNIK\n", encoding="utf-8")
+
+    result = _run(
+        "convert", str(pdf), "--engine", "textlayer", "--llm", "local", "--json",
+        "-o", str(existing),
+    )  # fmt: skip
+
+    assert result.exit_code == 1, result.output
+    payload = _json(result)
+    assert payload["ok"] is False
+    assert payload["error"]["code"] == "conversion_failed"
+    [entry] = payload["data"]["files"]
+    assert entry["status"] == "error"
+    assert entry["output"] is None
+    assert fragment in entry["error"]["message"]
+    assert "None" not in entry["error"]["message"]
+    assert [(r["method"], r["path"]) for r in stub.requests] == [
+        ("GET", "/v1/models"),
+        ("POST", "/v1/chat/completions"),
+    ]
+    assert text_engine.calls == [str(pdf)]
+    assert existing.read_text(encoding="utf-8") == "STARY WYNIK\n"
     assert list(cli_env.glob("*.md")) == [existing]
 
 

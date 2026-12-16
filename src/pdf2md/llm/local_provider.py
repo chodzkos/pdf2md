@@ -322,23 +322,46 @@ class LocalOpenAIProvider(PostprocessMixin, LLMProvider):
 
     @staticmethod
     def _content(data: Any, model: str) -> str:
-        """Treść pierwszej odpowiedzi; brak albo pusta treść → ``LocalLLMError``.
+        """Treść pierwszej odpowiedzi; każda niepewna odpowiedź → ``LocalLLMError``.
 
-        Pusta odpowiedź nigdy nie zastępuje tekstu po cichu — wynik konwersji nie może zniknąć.
+        Odrzucane są: odpowiedź ucięta limitem tokenów (``finish_reason: length``), część
+        tekstowa bez napisu (``text: null``, liczba, brak pola, część niebędąca obiektem) oraz
+        odpowiedź bez użytecznego tekstu. Błąd sprawia, że plik jest nieudany, a istniejący
+        wynik konwersji nie zostaje nadpisany częściowym, zniekształconym ani pustym tekstem.
         """
         choices = data.get("choices") if isinstance(data, dict) else None
         first = choices[0] if isinstance(choices, list) and choices else None
+        if isinstance(first, dict) and first.get("finish_reason") == "length":
+            raise LocalLLMError(
+                f"odpowiedź modelu {model} ucięta limitem tokenów "
+                "(odrzucona — zwiększ limit odpowiedzi serwera)"
+            )
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
         if isinstance(content, list):  # treść jako lista części {"type": "text", "text": …}
-            content = "".join(
-                str(part.get("text", "")) for part in content if isinstance(part, dict)
-            )
+            content = LocalOpenAIProvider._join_text_parts(content, model)
         if not isinstance(content, str) or not content.strip():
             raise LocalLLMError(f"model {model} zwrócił pustą odpowiedź (odrzucona)")
-        if isinstance(first, dict) and first.get("finish_reason") == "length":
-            logger.warning(f"Lokalny LLM: odpowiedź modelu {model} ucięta limitem tokenów")
         return content
+
+    @staticmethod
+    def _join_text_parts(parts: list[Any], model: str) -> str:
+        """Skleja części ``{"type": "text", "text": "…"}``; nietekstowe (np. obraz) pomija.
+
+        Część tekstowa (``type`` równe ``text`` albo brak ``type``) musi mieć ``text`` typu
+        ``str`` — inaczej cała odpowiedź jest odrzucana (nigdy ``str(None)`` w wyniku).
+        """
+        texts: list[str] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                raise LocalLLMError(f"model {model} zwrócił niepoprawną część treści (odrzucona)")
+            if part.get("type", "text") != "text":
+                continue
+            text = part.get("text")
+            if not isinstance(text, str):
+                raise LocalLLMError(f"model {model} zwrócił niepoprawną część treści (odrzucona)")
+            texts.append(text)
+        return "".join(texts)
 
     def _call_llm(self, text: str, instructions: str) -> str:
         user_content = f"{instructions}\n\n{text}" if instructions else text

@@ -67,7 +67,7 @@ images = [
     "pymupdf>=1.27",
 ]
 marker = [
-    "marker-pdf>=1.10,<2",
+    "marker-pdf>=1.10,<3",
 ]
 docling = [
     "docling>=2.0",
@@ -75,7 +75,7 @@ docling = [
 engines-core = [
     "pymupdf4llm>=2.2",
     "pymupdf>=2.2",
-    "marker-pdf>=1.10,<2",
+    "marker-pdf>=1.10,<3",
     "docling>=2.0",
     "ebooklib>=0.18",
     "markdown-it-py>=4.2",

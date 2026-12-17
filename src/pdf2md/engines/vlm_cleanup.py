@@ -1,0 +1,303 @@
+"""Czyszczenie surowego wyniku strony VLM-OCR — czyste funkcje, bez sieci i modeli.
+
+- `strip_grounding()` — usuwa znaczniki ugruntowania `<|det|>…<|/det|>` (współrzędne bloków)
+  wraz z poprzedzającą je etykietą `<|ref|>…<|/ref|>`.
+- `strip_empty_think()` — usuwa PUSTY blok `<think></think>` (modele z wyłączonym rozumowaniem).
+- `html_to_markdown()` — zamienia blokowy HTML (np. Chandra) na Markdown.
+
+Bezpieczeństwo `html_to_markdown()`: HTML z modelu jest niezaufany. Wynik zawiera wyłącznie
+tekst i składnię Markdown — nigdy tagów ani atrybutów. Treść `<script>`, `<style>` i podobnych
+jest odrzucana, adresy (`href`, `src`) i obrazy pomijane, a każdy `<` mogący otworzyć tag
+w tekście jest zapisywany jako `&lt;`. LIMIT: tekst nie jest ucieczkowany pod kątem składni
+Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły tekst stron.
+"""
+
+from __future__ import annotations
+
+import re
+from html.parser import HTMLParser
+
+# ── znaczniki ugruntowania i rozumowania ──────────────────────────────────────
+
+# Zawartość ograniczona długością i bez `<`, żeby niedomknięte znaczniki nie dawały
+# kwadratowego czasu wyszukiwania.
+_REF_DET_RE = re.compile(r"<\|ref\|>[^<]{0,200}<\|/ref\|>\s*<\|det\|>[^<]{0,4096}<\|/det\|>")
+_DET_RE = re.compile(r"<\|det\|>[^<]{0,4096}<\|/det\|>")
+_STRAY_TAG_RE = re.compile(r"<\|/?(?:ref|det)\|>")
+_EMPTY_THINK_RE = re.compile(r"<think>\s*</think>\s*")
+
+
+def strip_grounding(text: str) -> str:
+    """Usuń `<|det|>` z etykietą `<|ref|>`; `<|ref|>` bez `<|det|>` zostawia sam tekst."""
+    text = _REF_DET_RE.sub("", text)
+    text = _DET_RE.sub("", text)
+    return _STRAY_TAG_RE.sub("", text)
+
+
+def strip_empty_think(text: str) -> str:
+    """Usuń tylko puste bloki `<think>…</think>`; niepusty zostaje nietknięty."""
+    if not _EMPTY_THINK_RE.search(text):
+        return text
+    return _EMPTY_THINK_RE.sub("", text).strip()
+
+
+# ── HTML → Markdown ──────────────────────────────────────────────────────────
+
+#: Tagi, których CAŁA zawartość jest odrzucana.
+_SKIP_TAGS = frozenset(
+    {"script", "style", "template", "iframe", "object", "noscript", "svg", "head", "select"}
+)
+_HEADINGS = {f"h{i}": i for i in range(1, 7)}
+_BLOCK_TAGS = frozenset(
+    {
+        "p", "div", "section", "article", "blockquote", "figure", "figcaption",
+        "header", "footer", "main", "aside", "nav", "address", "pre", "dl", "dt", "dd",
+        "body", "html",
+    }
+)  # fmt: skip
+_CELL_TAGS = frozenset({"td", "th"})
+_MAX_COLSPAN = 50
+_WS_RE = re.compile(r"\s+")
+_TAG_OPEN_RE = re.compile(r"<(?=[A-Za-z/!?])")
+_ENTITY_LIKE_RE = re.compile(r"&(?=#?[A-Za-z0-9]+;)")
+
+
+def _neutralize(text: str) -> str:
+    """Tekst nie może otworzyć tagu HTML ani utworzyć encji w renderze Markdown."""
+    text = _ENTITY_LIKE_RE.sub("&amp;", text)
+    return _TAG_OPEN_RE.sub("&lt;", text)
+
+
+def _finish_inline(parts: list[str]) -> str:
+    lines = (re.sub(r" {2,}", " ", line).strip() for line in "".join(parts).split("\n"))
+    return _neutralize("\n".join(line for line in lines if line))
+
+
+class _MarkdownBuilder(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[str] = []
+        self._buf: list[str] = []
+        self._skip_depth = 0
+        self._pre_depth = 0
+        self._heading: int | None = None
+        # listy
+        self._lists: list[list[object]] = []  # [rodzaj, licznik]
+        self._list_lines: list[str] = []
+        self._li_prefix: str | None = None
+        # tabele (tylko najbardziej zewnętrzna ma strukturę; zagnieżdżone → tekst)
+        self._table_depth = 0
+        self._rows: list[list[str]] = []
+        self._cell: list[str] | None = None
+        self._cell_span = 1
+        self._saved_buf: list[str] = []
+
+    # ── pomocnicze ──
+    def _emit(self, block: str) -> None:
+        if block:
+            self.blocks.append(block)
+
+    def _flush(self) -> None:
+        """Zakończ akapit (poza listą/komórką — tam granica bloku to tylko odstęp)."""
+        if self._cell is not None or self._lists:
+            self._buf.append(" ")
+            return
+        text = _finish_inline(self._buf)
+        self._buf = []
+        if self._heading is not None:
+            text = "#" * self._heading + " " + text.replace("\n", " ") if text else ""
+        self._emit(text)
+
+    def _commit_li(self) -> None:
+        if self._li_prefix is None:
+            return
+        text = _finish_inline(self._buf).replace("\n", " ")
+        self._buf = []
+        indent = "  " * (len(self._lists) - 1)
+        self._list_lines.append(f"{indent}{self._li_prefix}{text}".rstrip())
+        self._li_prefix = None
+
+    def _end_cell(self) -> None:
+        if self._cell is None:
+            return
+        text = _finish_inline(self._cell).replace("\n", " ").replace("|", "\\|")
+        if self._rows:
+            self._rows[-1].extend([text] + [""] * (self._cell_span - 1))
+        self._cell = None
+        self._buf = self._saved_buf
+
+    def _end_table(self) -> None:
+        self._end_cell()
+        rows = [r for r in self._rows if r]
+        self._rows = []
+        if not rows:
+            return
+        width = max(len(r) for r in rows)
+        lines = []
+        for idx, row in enumerate(rows):
+            row = row + [""] * (width - len(row))
+            lines.append("| " + " | ".join(row) + " |")
+            if idx == 0:
+                lines.append("| " + " | ".join(["---"] * width) + " |")
+        self._emit("\n".join(lines))
+
+    # ── HTMLParser ──
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._skip_depth:
+            if tag in _SKIP_TAGS:
+                self._skip_depth += 1
+            return
+        if tag in _SKIP_TAGS:
+            self._skip_depth = 1
+            return
+        if self._table_depth > 1 or (self._table_depth == 1 and tag == "table"):
+            if tag == "table":
+                self._table_depth += 1
+            self._buf.append(" ")
+            return
+        if tag == "br":
+            self._buf.append("\n")
+        elif tag == "hr":
+            self._flush()
+            if self._cell is None and not self._lists:
+                self._emit("---")
+        elif tag in _HEADINGS:
+            self._flush()
+            if self._cell is None and not self._lists:
+                self._heading = _HEADINGS[tag]
+        elif tag in _BLOCK_TAGS:
+            if tag == "pre":
+                self._pre_depth += 1
+            self._flush()
+        elif tag in ("ul", "ol"):
+            if self._cell is not None:
+                self._buf.append(" ")
+                return
+            if not self._lists:
+                self._flush()
+            self._commit_li()
+            start = 1
+            if tag == "ol":
+                raw = dict(attrs).get("start") or ""
+                if raw.isdigit() and len(raw) < 7:
+                    start = int(raw)
+            self._lists.append([tag, start])
+        elif tag == "li":
+            if not self._lists or self._cell is not None:
+                self._buf.append(" ")
+                return
+            self._commit_li()
+            kind, counter = self._lists[-1]
+            if kind == "ol":
+                self._li_prefix = f"{counter}. "
+                self._lists[-1][1] = int(counter) + 1  # type: ignore[call-overload]
+            else:
+                self._li_prefix = "- "
+        elif tag == "table":
+            self._flush()
+            self._table_depth = 1
+            self._rows = []
+        elif self._table_depth == 1 and tag == "tr":
+            self._end_cell()
+            self._rows.append([])
+        elif self._table_depth == 1 and tag in _CELL_TAGS:
+            self._end_cell()
+            if not self._rows:
+                self._rows.append([])
+            span = dict(attrs).get("colspan") or "1"
+            self._cell_span = min(int(span), _MAX_COLSPAN) if span.isdigit() and span != "0" else 1
+            self._saved_buf = self._buf
+            self._cell = []
+            self._buf = self._cell
+        elif self._table_depth == 1 and tag == "caption":
+            self._buf.append(" ")
+        # pozostałe tagi (b, i, span, a, img, sup, …) są przezroczyste: tylko ich tekst,
+        # bez atrybutów — `href`/`src`/`on*` nigdy nie trafiają do wyniku.
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        if tag not in ("br", "hr"):
+            self.handle_endtag(tag)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skip_depth:
+            if tag in _SKIP_TAGS:
+                self._skip_depth -= 1
+            return
+        if self._table_depth > 1:
+            if tag == "table":
+                self._table_depth -= 1
+            self._buf.append(" ")
+            return
+        if tag in _HEADINGS:
+            self._flush()
+            self._heading = None
+        elif tag in _BLOCK_TAGS:
+            self._flush()
+            if tag == "pre" and self._pre_depth:
+                self._pre_depth -= 1
+        elif tag == "li":
+            self._commit_li()
+        elif tag in ("ul", "ol"):
+            if not self._lists or self._cell is not None:
+                return
+            self._commit_li()
+            self._lists.pop()
+            if not self._lists:
+                self._emit("\n".join(self._list_lines))
+                self._list_lines = []
+        elif tag == "table" and self._table_depth == 1:
+            self._end_table()
+            self._table_depth = 0
+        elif self._table_depth == 1 and tag in _CELL_TAGS:
+            self._end_cell()
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth:
+            return
+        if self._pre_depth:
+            self._buf.append(data.replace("\r\n", "\n"))
+        else:
+            self._buf.append(_WS_RE.sub(" ", data))
+
+    def finish(self) -> str:
+        self.close()
+        if self._table_depth:
+            self._end_table()
+            self._table_depth = 0
+        while self._lists:
+            self.handle_endtag(str(self._lists[-1][0]))
+        self._skip_depth = 0
+        self._flush()
+        return "\n\n".join(self.blocks).strip()
+
+
+def html_to_markdown(html: str) -> str:
+    """Zamień blokowy HTML strony na Markdown bez aktywnych znaczników (zob. docstring modułu)."""
+    builder = _MarkdownBuilder()
+    builder.feed(html)
+    return builder.finish()
+
+
+# ── całość ───────────────────────────────────────────────────────────────────
+
+CLEAN_MODES = ("none", "text", "html")
+
+
+def clean_page(raw: str, mode: str) -> str:
+    """Wyczyść surowy tekst strony.
+
+    - `none` — bez zmian,
+    - `text` — usuń pusty `<think>` i znaczniki ugruntowania,
+    - `html` — jak `text`, potem HTML → Markdown.
+    """
+    if mode == "none":
+        return raw
+    if mode not in CLEAN_MODES:
+        raise ValueError(
+            f"nieznany tryb czyszczenia: {mode!r} (dozwolone: {', '.join(CLEAN_MODES)})"
+        )
+    text = strip_grounding(strip_empty_think(raw)).strip()
+    if mode == "html":
+        text = html_to_markdown(text)
+    return text

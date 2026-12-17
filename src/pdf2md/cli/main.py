@@ -161,6 +161,9 @@ def _find_provider(name: str) -> LLMProvider | None:
 
 
 def _package_installed(package_name: str) -> bool:
+    if not package_name:
+        # Silnik-usługa bez pakietu (vlm-endpoint) — dostępność zna tylko obiekt silnika.
+        return False
     try:
         importlib.metadata.version(package_name)
     except importlib.metadata.PackageNotFoundError:
@@ -506,6 +509,10 @@ def _engine_feasibility(item: dict[str, object], hw: HardwareInfo) -> str:
     # Silnik-usługa: pytamy realny silnik o osiągalność serwera (klient działa też z Windows).
     if _engine_is_server_backed(item):
         engine = _find_engine(str(item["key"]))
+        is_configured = getattr(engine, "is_configured", None)
+        if callable(is_configured) and not is_configured():
+            # Pusty adres serwera = silnik wyłączony; bez pingu (żadnych połączeń).
+            return "⚠️ nieskonfigurowany — ustaw adres serwera, zob. docs/ENGINES.md"
         if engine is not None and engine.is_available():
             return "✅ serwer osiągalny"
         # Serwer nieosiągalny — to klient, więc podpowiedź o SERWERZE, nie o lokalnym CUDA/VRAM.

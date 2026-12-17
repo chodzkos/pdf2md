@@ -852,8 +852,9 @@ def test_cli_convert_llm_local_chat_503_fails_file_and_keeps_existing_output(
             "niepoprawną część treści",
         ),
         (_completion([{"type": "image_url", "image_url": {"url": "data:,"}}]), "pustą odpowiedź"),
+        (_completion("tekst mimo filtra", "content_filter"), "content_filter"),
     ],
-    ids=["length", "null-text", "int-text", "no-text"],
+    ids=["length", "null-text", "int-text", "no-text", "content-filter"],
 )
 def test_cli_convert_llm_local_invalid_reply_keeps_existing_output(
     stub: StubServer,
@@ -863,35 +864,39 @@ def test_cli_convert_llm_local_invalid_reply_keeps_existing_output(
     body: dict[str, Any],
     fragment: str,
 ) -> None:
-    """Ucięta/zniekształcona odpowiedź czatu nie nadpisuje istniejącego wyniku konwersji."""
+    """Ucięta/zniekształcona/odfiltrowana odpowiedź: plik nieudany dla starego i nowego ``-o``.
+
+    Istniejący wynik zachowuje bajty, nowy wynik nie powstaje.
+    """
     _use_settings(monkeypatch, local_llm_url=stub.url, local_llm_model="m")
     stub.routes[("GET", "/v1/models")] = Reply(body=_models("m"))
     stub.routes[("POST", "/v1/chat/completions")] = Reply(body=body)
     pdf = cli_env / "tekst.pdf"
     pdf.write_bytes(TEXT_PDF.read_bytes())
     existing = cli_env / "tekst.md"
-    existing.write_text("STARY WYNIK\n", encoding="utf-8")
+    existing.write_bytes(b"STARY WYNIK\n")
+    fresh = cli_env / "nowy.md"
 
-    result = _run(
-        "convert", str(pdf), "--engine", "textlayer", "--llm", "local", "--json",
-        "-o", str(existing),
-    )  # fmt: skip
+    args = ("convert", str(pdf), "--engine", "textlayer", "--llm", "local", "--json", "-o")
+    for target in (existing, fresh):
+        result = _run(*args, str(target))
 
-    assert result.exit_code == 1, result.output
-    payload = _json(result)
-    assert payload["ok"] is False
-    assert payload["error"]["code"] == "conversion_failed"
-    [entry] = payload["data"]["files"]
-    assert entry["status"] == "error"
-    assert entry["output"] is None
-    assert fragment in entry["error"]["message"]
-    assert "None" not in entry["error"]["message"]
+        assert result.exit_code == 1, result.output
+        payload = _json(result)
+        assert payload["ok"] is False
+        assert payload["error"]["code"] == "conversion_failed"
+        [entry] = payload["data"]["files"]
+        assert entry["status"] == "error"
+        assert entry["output"] is None
+        assert fragment in entry["error"]["message"]
+        assert "None" not in entry["error"]["message"]
     assert [(r["method"], r["path"]) for r in stub.requests] == [
         ("GET", "/v1/models"),
         ("POST", "/v1/chat/completions"),
-    ]
-    assert text_engine.calls == [str(pdf)]
-    assert existing.read_text(encoding="utf-8") == "STARY WYNIK\n"
+    ] * 2
+    assert text_engine.calls == [str(pdf)] * 2
+    assert existing.read_bytes() == b"STARY WYNIK\n"
+    assert not fresh.exists()
     assert list(cli_env.glob("*.md")) == [existing]
 
 

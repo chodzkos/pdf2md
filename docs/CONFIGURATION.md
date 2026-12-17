@@ -135,9 +135,10 @@ Zasady:
   `::1`); adres w sieci — dopiero `pdf2md doctor --probe-remote` albo przy faktycznym użyciu;
 - przekierowania HTTP nie są wykonywane (klucz nie trafi pod inny adres), a zmienne `HTTP(S)_PROXY`
   są ignorowane — treść idzie wprost pod wskazany adres;
-- pusta, ucięta limitem tokenów (`finish_reason: length`) albo zniekształcona odpowiedź modelu
-  (część tekstowa z `text: null` lub innym typem niż napis) jest błędem — plik jest nieudany,
-  a istniejący wynik nie jest nadpisywany tekstem pustym ani częściowym; poprawna treść
+- pusta, ucięta limitem tokenów (`finish_reason: length`), przerwana filtrem treści
+  (`finish_reason: content_filter`, nawet z niepustym tekstem) albo zniekształcona odpowiedź
+  modelu (część tekstowa z `text: null` lub innym typem niż napis) jest błędem — plik jest
+  nieudany, a istniejący wynik nie jest nadpisywany ani nowy nie powstaje; poprawna treść
   wieloczęściowa (lista części `{"type": "text", "text": …}`) jest sklejana bez zmian;
 - klucz jest maskowany w komunikatach, `--json` i dziennikach.
 

@@ -324,7 +324,8 @@ class LocalOpenAIProvider(PostprocessMixin, LLMProvider):
     def _content(data: Any, model: str) -> str:
         """Treść pierwszej odpowiedzi; każda niepewna odpowiedź → ``LocalLLMError``.
 
-        Odrzucane są: odpowiedź ucięta limitem tokenów (``finish_reason: length``), część
+        Odrzucane są: odpowiedź ucięta limitem tokenów (``finish_reason: length``) albo
+        przerwana filtrem treści (``finish_reason: content_filter``), część
         tekstowa bez napisu (``text: null``, liczba, brak pola, część niebędąca obiektem) oraz
         odpowiedź bez użytecznego tekstu. Błąd sprawia, że plik jest nieudany, a istniejący
         wynik konwersji nie zostaje nadpisany częściowym, zniekształconym ani pustym tekstem.
@@ -335,6 +336,11 @@ class LocalOpenAIProvider(PostprocessMixin, LLMProvider):
             raise LocalLLMError(
                 f"odpowiedź modelu {model} ucięta limitem tokenów "
                 "(odrzucona — zwiększ limit odpowiedzi serwera)"
+            )
+        if isinstance(first, dict) and first.get("finish_reason") == "content_filter":
+            raise LocalLLMError(
+                f"odpowiedź modelu {model} przerwana filtrem treści "
+                "(finish_reason: content_filter, odrzucona)"
             )
         message = first.get("message") if isinstance(first, dict) else None
         content = message.get("content") if isinstance(message, dict) else None

@@ -85,9 +85,9 @@ LLM_ROW_KEYS = {
     "requires_api_key",
     "description",
 }
-LLM_STATUSES = {"ready", "missing_api_key", "unavailable"}
+LLM_STATUSES = {"ready", "missing_api_key", "unavailable", "not_configured", "not_checked"}
 PROFILE_ROW_KEYS = {"name", "valid", "engine", "lang", "llm", "dpi", "ocr", "epub", "error"}
-DOCTOR_KEYS = {"system", "gpu", "tools", "ollama", "engines", "api_keys"}
+DOCTOR_KEYS = {"system", "gpu", "tools", "ollama", "local_llm", "engines", "api_keys"}
 DOCTOR_SYSTEM_KEYS = {"os", "python", "platform"}
 DOCTOR_GPU_KEYS = {
     "torch_available",
@@ -101,8 +101,19 @@ DOCTOR_GPU_KEYS = {
 }
 DOCTOR_TOOLS_KEYS = {"tesseract", "poppler", "pandoc", "calibre"}
 DOCTOR_TESSERACT_KEYS = {"available", "version", "languages"}
-DOCTOR_OLLAMA_KEYS = {"available", "models"}
-DOCTOR_API_KEYS = {"anthropic", "openai", "gemini"}
+DOCTOR_OLLAMA_KEYS = {"available", "models", "model", "model_present"}
+DOCTOR_LOCAL_LLM_KEYS = {
+    "configured",
+    "endpoint",
+    "model",
+    "api_key",
+    "checked",
+    "available",
+    "models",
+    "model_present",
+    "error",
+}
+DOCTOR_API_KEYS = {"anthropic", "openai", "gemini", "local_llm"}
 
 
 class FakeEngine(ConversionEngine):
@@ -1302,7 +1313,7 @@ def test_list_llm_json_schema(env: Path) -> None:
     assert payload["command"] == "list-llm"
     assert set(payload["data"]) == {"providers"}
     providers = payload["data"]["providers"]
-    assert {row["key"] for row in providers} == {"ollama", "anthropic", "openai", "gemini"}
+    assert {row["key"] for row in providers} == {"ollama", "anthropic", "openai", "gemini", "local"}
     for row in providers:
         assert set(row) == LLM_ROW_KEYS
         assert row["status"] in LLM_STATUSES
@@ -1312,6 +1323,8 @@ def test_list_llm_json_schema(env: Path) -> None:
     by_key = {row["key"]: row for row in providers}
     assert by_key["ollama"]["status"] == "unavailable"
     assert by_key["anthropic"]["status"] == "missing_api_key"
+    # Pusty local_llm_url (domyślnie) → nieskonfigurowany, bez połączenia.
+    assert by_key["local"]["status"] == "not_configured"
 
 
 def test_list_profiles_json_schema(env: Path) -> None:
@@ -1371,7 +1384,15 @@ def test_doctor_json_schema(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "pandoc": False,
         "calibre": False,
     }
-    assert data["ollama"] == {"available": True, "models": ["gemma3:4b", "qwen3:14b"]}
+    assert set(data["local_llm"]) == DOCTOR_LOCAL_LLM_KEYS
+    assert data["ollama"] == {
+        "available": True,
+        "models": ["gemma3:4b", "qwen3:14b"],
+        "model": "qwen3:14b",
+        "model_present": True,
+    }
+    assert data["local_llm"]["configured"] is False
+    assert data["local_llm"]["checked"] is False
     assert data["api_keys"]["anthropic"] is True
     assert data["api_keys"]["openai"] is False
     _assert_engine_rows(data["engines"])
@@ -1436,6 +1457,7 @@ ALL_SCHEMA_KEYS = (
     | DOCTOR_TOOLS_KEYS
     | DOCTOR_TESSERACT_KEYS
     | DOCTOR_OLLAMA_KEYS
+    | DOCTOR_LOCAL_LLM_KEYS
     | DOCTOR_API_KEYS
 )
 

@@ -202,7 +202,7 @@ Najwazniejsze ustawienia:
 | `marker.marker_recognition_batch_size` | Rozmiar batcha GPU surya (0 = auto) |
 | `docling.docling_device` | `auto`, `cpu` albo `cuda`; `auto` uzywa smoke testu CUDA |
 | `mineru.mineru_backend` | `pipeline` (domyslny) albo `vlm` (max jakosc, wymaga vLLM) |
-| `llm.provider` | `none`, `ollama`, `claude`, `openai`, `gemini` |
+| `llm.provider` | `none`, `ollama`, `local`, `claude`, `openai`, `gemini` |
 | `llm.mode` | `none`, `whole_document`, `by_page`, `by_chunk`, `by_heading` |
 
 Zmienne i klucze LLM:

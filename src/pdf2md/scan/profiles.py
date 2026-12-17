@@ -101,8 +101,10 @@ class ConversionPreset(_Strict):
         if value is None:
             return None
         normalized = value.lower().strip()
-        if normalized not in {"none", "ollama", "claude", "openai", "gemini"}:
-            raise ValueError("llm musi mieć wartość: none, ollama, claude, openai albo gemini")
+        if normalized not in {"none", "ollama", "local", "claude", "openai", "gemini"}:
+            raise ValueError(
+                "llm musi mieć wartość: none, ollama, local, claude, openai albo gemini"
+            )
         return normalized
 
     @field_validator("llm_mode")

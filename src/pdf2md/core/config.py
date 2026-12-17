@@ -46,6 +46,14 @@ gemini_model = ""
 ollama_model = "qwen3:14b"
 ollama_url = "http://localhost:11434"
 
+[local_llm]
+# Dostawca `local`: własny serwer zgodny z OpenAI (/v1/chat/completions), np. llama.cpp,
+# llama-swap, vLLM. Pusty adres = dostawca wyłączony (żadnych połączeń).
+# Przykład: local_llm_url = "http://localhost:8080/v1"
+local_llm_url = ""
+local_llm_model = ""
+local_llm_timeout = 120.0
+
 [conversion]
 default_engine = "pymupdf4llm"
 default_output_dir = ""
@@ -89,6 +97,8 @@ theme = "auto"
 anthropic_api_key = ""
 openai_api_key = ""
 gemini_api_key = ""
+# Opcjonalny klucz serwera `local` — osobny, nigdy nie jest brany z openai_api_key
+local_llm_api_key = ""
 """
 
 
@@ -205,8 +215,15 @@ class Settings(BaseSettings):
     anthropic_model: str = ""
     openai_model: str = ""
     gemini_model: str = ""
+    # Sugerowany model Ollamy — NIE oznacza, że jest pobrany; `doctor` sprawdza go na serwerze.
     ollama_model: str = "qwen3:14b"
     ollama_url: str = "http://localhost:11434"
+
+    # Dostawca `local` (serwer zgodny z OpenAI). Pusty adres = wyłączony, bez połączeń.
+    local_llm_url: str = ""
+    local_llm_model: str = ""
+    local_llm_api_key: str = ""  # opcjonalny, osobny od openai_api_key
+    local_llm_timeout: float = 120.0
 
     # Konwersja
     default_engine: str = "pymupdf4llm"
@@ -283,6 +300,47 @@ class Settings(BaseSettings):
             raise ValueError("epub_backend musi mieć wartość: pandoc, native albo calibre")
         return normalized
 
+    @field_validator("local_llm_url")
+    @classmethod
+    def validate_local_llm_url(cls, value: str) -> str:
+        """Pusty (dostawca wyłączony) albo adres http(s) z nazwą hosta."""
+        from urllib.parse import urlsplit
+
+        normalized = value.strip()
+        if not normalized:
+            return ""
+        try:
+            parts = urlsplit(normalized)
+            _ = parts.port  # niepoprawny port → ValueError
+        except ValueError as exc:
+            raise ValueError(
+                "local_llm_url musi być pusty albo mieć postać http(s)://host[:port]/v1"
+            ) from exc
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            raise ValueError(
+                "local_llm_url musi być pusty albo mieć postać http(s)://host[:port]/v1"
+            )
+        if parts.username is not None or parts.password is not None:
+            # Dane logowania w adresie trafiłyby do komunikatów i dzienników — klucz osobno.
+            raise ValueError(
+                "local_llm_url nie może zawierać danych logowania — użyj local_llm_api_key"
+            )
+        if "?" in normalized or "#" in normalized:
+            # Parametr (np. ?api_key=…) byłby pokazywany w `config show` i psułby ścieżki /v1/….
+            raise ValueError(
+                "local_llm_url nie może zawierać parametrów (?…) ani fragmentu (#…) — "
+                "klucz ustaw w local_llm_api_key"
+            )
+        return normalized
+
+    @field_validator("local_llm_timeout")
+    @classmethod
+    def validate_local_llm_timeout(cls, value: float) -> float:
+        """Limit czasu odpowiedzi serwera `local` w sekundach."""
+        if value <= 0:
+            raise ValueError("local_llm_timeout musi być większe od 0")
+        return value
+
     @field_validator("theme")
     @classmethod
     def validate_theme(cls, value: str) -> str:
@@ -344,6 +402,10 @@ def save_settings(settings: Settings) -> None:
         f"gemini_model = {_toml_str(settings.gemini_model)}\n",
         f"ollama_model = {_toml_str(settings.ollama_model)}\n",
         f"ollama_url = {_toml_str(settings.ollama_url)}\n",
+        "\n[local_llm]\n",
+        f"local_llm_url = {_toml_str(settings.local_llm_url)}\n",
+        f"local_llm_model = {_toml_str(settings.local_llm_model)}\n",
+        f"local_llm_timeout = {settings.local_llm_timeout}\n",
         "\n[conversion]\n",
         f"default_engine = {_toml_str(settings.default_engine)}\n",
         f"default_output_dir = {_toml_str(settings.default_output_dir)}\n",
@@ -373,6 +435,7 @@ def save_settings(settings: Settings) -> None:
         f"anthropic_api_key = {_toml_str(settings.anthropic_api_key)}\n",
         f"openai_api_key = {_toml_str(settings.openai_api_key)}\n",
         f"gemini_api_key = {_toml_str(settings.gemini_api_key)}\n",
+        f"local_llm_api_key = {_toml_str(settings.local_llm_api_key)}\n",
     ]
     content = "".join(lines)
     try:

@@ -88,7 +88,7 @@ pdf2md convert FILES... [OPTIONS]
 | `--output`, `-o` | Plik wyjsciowy `.md`/`.epub` dla jednego pliku albo katalog dla wielu plikow. |
 | `--output-dir` | Katalog wynikowy dla batcha. Nie lacz z `--output`. |
 | `--epub-backend` | Backend eksportu EPUB: `pandoc`, `native`, `calibre`. Bez opcji uzywa `conversion.epub_backend` (domyslnie `pandoc`). Dziala tylko przy wyjsciu `.epub`. |
-| `--llm` | Dostawca LLM: `none`, `ollama`, `claude`, `openai`, `gemini`. Domyslnie `none`. |
+| `--llm` | Dostawca LLM: `none`, `ollama`, `local`, `claude`, `openai`, `gemini`. Domyslnie `none`. `local` = wlasny serwer zgodny z OpenAI z sekcji `[local_llm]` (zob. docs/CONFIGURATION.md). |
 | `--llm-model` | Model LLM dla tego uruchomienia, np. `gpt-4.1-mini` albo `qwen2.5:14b`. |
 | `--llm-mode` | Tryb LLM: `none`, `whole_document`, `by_page`, `by_chunk`, `by_heading`. |
 | `--lang` | Jezyk OCR, domyslnie `pol+eng`. |
@@ -307,7 +307,7 @@ pdf2md scan FILE [OPTIONS]
 |---|---|
 | `--profile`, `-p` | Profil skanowania, domyslnie `balanced`. |
 | `--output`, `-o` | Katalog wyjsciowy, domyslnie `output`. |
-| `--llm` | Dostawca korekty LLM (`none`, `ollama`, `claude`, `openai`, `gemini`); nadpisuje `llm_cleanup` profilu, `none` wylacza korekte. Bez flagi decyduje profil. |
+| `--llm` | Dostawca korekty LLM (`none`, `ollama`, `local`, `claude`, `openai`, `gemini`); nadpisuje `llm_cleanup` profilu, `none` wylacza korekte. Bez flagi decyduje profil. |
 | `--llm-model` | Model korekty LLM; nadpisuje `llm_cleanup.model` profilu. |
 | `--keep-work` | Zachowuje katalog roboczy `work/` (debug). |
 | `--allow-empty` | Dopuszcza pusty wynik (domyslnie: blad `empty_output`, kod wyjscia 1). |
@@ -391,13 +391,20 @@ Diagnozuje srodowisko:
 - Tesseract i jezyki `pol`/`eng`,
 - Poppler,
 - Pandoc,
-- Ollama i modele,
+- Ollama i modele (oraz czy model z `ollama_model` jest na serwerze),
+- dostawca `local` (serwer zgodny z OpenAI): adres, model, czy odpowiada na `/v1/models`,
 - silniki konwersji,
 - obecne klucze API.
 
 ```bash
 pdf2md doctor
+pdf2md doctor --probe-remote   # sprawdź też local_llm_url spoza tego komputera
 ```
+
+Domyślnie `doctor` (i `list-llm`) łączy się z serwerem `local` tylko, gdy adres wskazuje ten
+komputer (`localhost`, `127.0.0.0/8`, `::1`). Adres w sieci jest sprawdzany dopiero z
+`--probe-remote` albo przy faktycznym użyciu (`--llm local`). Pusty `local_llm_url` = żadnych
+połączeń.
 
 To polecenie jest pierwszym miejscem do sprawdzenia problemow typu: CUDA jest widoczna dla PyTorcha, ale kernel dla danej karty nie istnieje i silnik musi przejsc na CPU.
 
@@ -619,8 +626,10 @@ wypelnione tylko dla `status: "ok"`.
 `llm` (bool), `license` (string), `min_vram_gb` (liczba), `description`, `hint` (string).
 
 **`list-llm`** — `providers`: lista obiektow z kluczami `key`, `name` (string), `available` (bool),
-`status` (`ready` \| `missing_api_key` \| `unavailable`), `model` (string), `requires_api_key`
-(bool), `description` (string).
+`status` (`ready` \| `missing_api_key` \| `unavailable` \| `not_configured` \| `not_checked`),
+`model` (string), `requires_api_key` (bool), `description` (string). Statusy `not_configured`
+(brak `local_llm_url` albo modelu — bez połączenia) i `not_checked` (adres spoza tego komputera —
+bez domyślnej sondy) dotyczą dostawcy `local`.
 
 **`list-profiles`** — `profiles`: lista obiektow z kluczami `name` (string), `valid` (bool),
 `engine`, `lang`, `llm` (string \| null), `dpi` (int \| null), `ocr` (string \| null), `epub`
@@ -631,8 +640,12 @@ i pozostale pola `null`.
 `cuda_available`, `cuda_usable` — bool; `cuda_version`, `device` — string \| null; `vram_gb` —
 liczba \| null; `state`, `summary` — string), `tools` (`tesseract`: `available` bool, `version`
 string \| null, `languages` lista string; `poppler`, `pandoc`, `calibre` — bool), `ollama`
-(`available` bool, `models` lista string, posortowana), `engines` (jak w `list-engines`),
-`api_keys` (`anthropic`, `openai`, `gemini` — bool: czy klucz jest ustawiony).
+(`available` bool, `models` lista string, posortowana; `model` string \| null — model z configu;
+`model_present` bool \| null — czy ten model jest na serwerze, `null` gdy serwer nie odpowiada),
+`local_llm` (`configured`, `api_key`, `checked` — bool; `endpoint`, `model`, `error` — string \|
+null; `available`, `model_present` — bool \| null; `models` lista string; adres bez danych
+logowania, klucz tylko jako `true`/`false`), `engines` (jak w `list-engines`), `api_keys`
+(`anthropic`, `openai`, `gemini`, `local_llm` — bool: czy klucz jest ustawiony).
 
 ### `pdf2md config`
 
@@ -673,8 +686,13 @@ mode = "none"
 anthropic_model = ""
 openai_model = ""
 gemini_model = ""
-ollama_model = "qwen2.5:14b"
+ollama_model = "qwen3:14b"
 ollama_url = "http://localhost:11434"
+
+[local_llm]
+local_llm_url = ""
+local_llm_model = ""
+local_llm_timeout = 120.0
 
 [conversion]
 default_engine = "pymupdf4llm"
@@ -715,7 +733,8 @@ Najczestsze zmienne srodowiskowe:
 | `ANTHROPIC_MODEL` | Model Claude dla uruchomienia. |
 | `OPENAI_MODEL` | Model OpenAI dla uruchomienia. |
 | `GEMINI_MODEL` | Model Gemini dla uruchomienia. |
-| `OLLAMA_MODEL` | Model Ollama, domyslnie `qwen2.5:14b`. |
+| `OLLAMA_MODEL` | Model Ollama, domyslnie `qwen3:14b` (sugestia — `doctor` pokazuje, czy jest pobrany). |
+| `LOCAL_LLM_URL` / `LOCAL_LLM_MODEL` / `LOCAL_LLM_API_KEY` | Serwer `local` zgodny z OpenAI (zob. docs/CONFIGURATION.md). |
 | `OLLAMA_URL` | URL Ollamy, domyslnie `http://localhost:11434`. |
 
 ## Ktory silnik wybrac?

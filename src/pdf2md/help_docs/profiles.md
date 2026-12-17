@@ -24,6 +24,9 @@ EPUB); trafia do `~/.config/pdf2md/profiles/`. Użycie z CLI: `pdf2md scan skan.
 - **Chmura (Claude / OpenAI / Gemini) tylko na jawne polecenie**: gdy wpiszesz ją w
   `llm_cleanup.provider` własnego profilu albo podasz flagę `pdf2md scan --llm …`. Sam klucz API
   niczego nie włącza. Dla Scan Pipeline wybór LLM w oknie głównym nie ma zastosowania.
+- Własny serwer zgodny z OpenAI (llama.cpp, llama-swap, vLLM) wskażesz jako
+  `llm_cleanup.provider: local` (model w `llm_cleanup.model` albo `local_llm_model` w configu).
+  Też tylko wprost — wbudowane profile go nie używają.
 - Sekcje `preprocess`, `layout`, `postprocess` i `validation` są na razie ignorowane — pipeline
   wypisuje o tym ostrzeżenie przy starcie (pełna lista: `docs/SCAN_PROFILES.md`). Dotyczy to też
   wartości `false`: np. `postprocess: {fix_hyphenation: false}` nie wyłącza łączenia dzielonych

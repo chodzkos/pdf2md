@@ -44,3 +44,22 @@ def test_mineru_converts_pdf(tmp_path: Path) -> None:
     assert result.markdown
     assert result.pages >= 1
     assert result.engine_used == "MinerU"
+
+
+@pytest.mark.heavy
+@pytest.mark.skipif(not MinerUEngine().is_available(), reason="MinerU niezainstalowany")
+def test_mineru_converts_whole_99_page_document(tmp_path: Path) -> None:
+    """Dowód E09 (CPU, ręcznie): MinerU 4.x nie kończy na 10 stronach — jest tekst ostatniej."""
+    fixture = Path("tests/fixtures/test_text.pdf")
+    if not fixture.exists():
+        pytest.skip("Brak tests/fixtures/test_text.pdf")
+
+    result = MinerUEngine().convert(str(fixture), output_dir=str(tmp_path / "mineru"))
+
+    assert result.pages == 99
+    # Strona 99 to przypisy: „Wywerna - skrzydlaty dwunogi smok…”, „Moły - tu: dziki czosnek…”.
+    assert str(result.metadata["mineru_version"]).startswith("4.")
+    assert result.metadata["mineru_tier"] == "basic"
+    text = " ".join(result.markdown.casefold().split())
+    assert "skrzydlaty dwunogi smok" in text
+    assert "dziki czosnek moły" in text

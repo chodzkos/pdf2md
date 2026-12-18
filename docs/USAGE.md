@@ -713,7 +713,7 @@ marker_table_rec_batch_size = 0
 docling_device = "auto"
 
 [mineru]
-mineru_backend = "pipeline"
+mineru_tier = "basic"
 
 [api_keys]
 anthropic_api_key = ""
@@ -762,7 +762,7 @@ Silniki opcjonalne i CLI:
 
 ```bash
 uv pip install pdf-craft
-uv tool install mineru --with mineru[all]
+uv tool install mineru
 ```
 
 LLM:

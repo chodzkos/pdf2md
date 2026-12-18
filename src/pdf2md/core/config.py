@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 import tomllib
@@ -18,8 +19,15 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
-from pydantic import field_validator
-from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic.fields import FieldInfo
+from pydantic_settings import (
+    BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+)
 
 from pdf2md.core.retired_engines import (
     LEGACY_CONFIG_SECTION,
@@ -39,6 +47,15 @@ VLM_ENDPOINT_PRESETS = ("paddleocr-vl", "deepseek-ocr", "chandra")
 VLM_ENDPOINT_CLEANUP_MODES = ("none", "text", "html")
 #: Konwencje współrzędnych ramek `<|det|>` (kopia `engines.page_image_check.DET_BOX_MODES`).
 VLM_ENDPOINT_DET_BOX_MODES = ("off", "norm1000")
+
+#: Stara nazwa klucza poziomu MinerU. Działa jako alias `mineru_tier` (z ostrzeżeniem) do
+#: wydania 2.0 włącznie; zapis konfiguracji przenosi wartość pod nową nazwę.
+MINERU_TIER_ALIAS = "mineru_backend"
+#: Poziom MinerU: mała litera/cyfra na początku, potem litery, cyfry, `.`, `_`, `-`. Nazwy
+#: poziomów sprawdza dopiero zainstalowane MinerU; tu tylko kształt (nigdy opcja CLI).
+_MINERU_TIER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+#: Ostrzeżenia o aliasie `mineru_backend` już wypisane w tym procesie (źródło, rodzaj).
+_mineru_alias_warned: set[str] = set()
 
 _DEFAULT_TOML = """\
 # Konfiguracja pdf2md
@@ -87,7 +104,9 @@ marker_table_rec_batch_size = 0
 docling_device = "auto"
 
 [mineru]
-mineru_backend = "pipeline"
+# Poziom MinerU 4.x: basic (domyślny, CPU). Dla MinerU 3.x: basic = backend pipeline,
+# inne wartości (np. vlm) są przekazywane jako backend (-b). Stara nazwa: mineru_backend.
+mineru_tier = "basic"
 
 [paddleocr_vl]
 # Silnik-usługa: serwer OpenAI-compatible (vLLM). pdf2md jest tylko klientem HTTP.
@@ -168,6 +187,92 @@ def _warn_legacy_keys_once(keys: set[str]) -> None:
     )
 
 
+def mineru_tier_from_backend(value: str) -> str:
+    """Wartość starego `mineru_backend` jako `mineru_tier`: `pipeline` → `basic`, reszta bez zmian.
+
+    Inne backendy 3.x (np. `vlm`) zostają dosłownie — adapter przekaże je MinerU 3.x jako `-b`,
+    a dla MinerU 4.x zgłosi czytelny błąd zamiast zgadywać poziom.
+    """
+    normalized = value.strip().lower()
+    return "basic" if normalized == "pipeline" else normalized
+
+
+def _warn_mineru_alias_once(origin: str, message: str, *args: object) -> None:
+    key = f"{origin}|{message}"
+    if key in _mineru_alias_warned:
+        return
+    _mineru_alias_warned.add(key)
+    logger.warning(message, *args)
+
+
+def resolve_mineru_alias(data: dict[str, Any], origin: str) -> dict[str, Any]:
+    """Przenosi `mineru_backend` na `mineru_tier` w danych JEDNEGO źródła ustawień.
+
+    W obrębie źródła wygrywa nowa nazwa (alias jest wtedy ignorowany z ostrzeżeniem); między
+    źródłami obowiązuje zwykła kolejność (zmienna środowiskowa > `.env` > config.toml), bo
+    alias zamienia się w `mineru_tier` jeszcze przed scaleniem źródeł.
+    """
+    if MINERU_TIER_ALIAS not in data:
+        return data
+    data = dict(data)
+    raw = data.pop(MINERU_TIER_ALIAS)
+    if raw is None or not str(raw).strip():
+        return data
+    if "mineru_tier" in data:
+        _warn_mineru_alias_once(
+            origin,
+            "Klucz {} ({}) jest ignorowany, bo ustawiono też mineru_tier. Usuń starą nazwę.",
+            MINERU_TIER_ALIAS,
+            origin,
+        )
+        return data
+    tier = mineru_tier_from_backend(str(raw))
+    data["mineru_tier"] = tier
+    _warn_mineru_alias_once(
+        origin,
+        "Klucz {} ({}) ma nową nazwę mineru_tier — używam mineru_tier = {}. Stara nazwa "
+        "działa do wydania 2.0; zapis konfiguracji (`pdf2md config set …`) przeniesie wartość.",
+        MINERU_TIER_ALIAS,
+        origin,
+        tier,
+    )
+    return data
+
+
+class _MinerUAliasSource(PydanticBaseSettingsSource):
+    """Opakowanie źródła ustawień, które przenosi alias `mineru_backend` na `mineru_tier`."""
+
+    def __init__(self, inner: PydanticBaseSettingsSource, origin: str) -> None:
+        super().__init__(inner.settings_cls)
+        self._inner = inner
+        self._origin = origin
+
+    def _set_current_state(self, state: dict[str, Any]) -> None:
+        super()._set_current_state(state)
+        self._inner._set_current_state(state)
+
+    def _set_settings_sources_data(self, states: dict[str, dict[str, Any]]) -> None:
+        super()._set_settings_sources_data(states)
+        self._inner._set_settings_sources_data(states)
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        return self._inner.get_field_value(field, field_name)
+
+    def __call__(self) -> dict[str, Any]:
+        return resolve_mineru_alias(self._inner(), self._origin)
+
+    def __repr__(self) -> str:
+        return f"_MinerUAliasSource({self._inner!r})"
+
+
+def _source_origin(source: PydanticBaseSettingsSource) -> str:
+    if isinstance(source, DotEnvSettingsSource):
+        return ".env"
+    if isinstance(source, EnvSettingsSource):
+        return "zmienna środowiskowa MINERU_BACKEND"
+    return "config.toml"
+
+
 def _load_toml_flat() -> dict[str, Any]:
     """Wczytuje TOML i spłaszcza sekcje do płaskiego słownika dla pydantic-settings.
 
@@ -227,8 +332,15 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Ustawia priorytet: zmienne środowiskowe/.env nadpisują config.toml."""
-        return env_settings, dotenv_settings, init_settings, file_secret_settings
+        """Ustawia priorytet: zmienne środowiskowe/.env nadpisują config.toml.
+
+        Każde źródło jest opakowane tak, by alias `mineru_backend` zamienił się w `mineru_tier`
+        przed scaleniem — dzięki temu kolejność źródeł działa także dla starej nazwy.
+        """
+        return tuple(
+            _MinerUAliasSource(source, _source_origin(source))
+            for source in (env_settings, dotenv_settings, init_settings, file_secret_settings)
+        )
 
     # Klucze API
     anthropic_api_key: str = ""
@@ -264,8 +376,11 @@ class Settings(BaseSettings):
     marker_table_rec_batch_size: int = 0
     docling_device: str = "auto"
 
-    # MinerU
-    mineru_backend: str = "pipeline"
+    # MinerU: poziom 4.x (`basic` = CPU). Dla MinerU 3.x `basic` → backend `pipeline`.
+    mineru_tier: str = "basic"
+    #: Alias `mineru_tier` (przestarzały, do 2.0). Pole istnieje tylko po to, by źródła
+    #: (np. zmienna MINERU_BACKEND) w ogóle je czytały; zawsze puste po walidacji, nie zapisywane.
+    mineru_backend: str = Field(default="", exclude=True)
 
     # PaddleOCR-VL (silnik-usługa: serwer OpenAI-compatible)
     paddleocr_vl_url: str = "http://localhost:8000/v1"
@@ -451,6 +566,18 @@ class Settings(BaseSettings):
             raise ValueError("vlm_endpoint_timeout musi być większe od 0")
         return value
 
+    @field_validator("mineru_tier")
+    @classmethod
+    def validate_mineru_tier(cls, value: str) -> str:
+        """Nazwa poziomu (np. `basic`) — małe litery, cyfry, `.`, `_`, `-`; nie opcja CLI."""
+        normalized = value.strip().lower()
+        if not _MINERU_TIER_RE.fullmatch(normalized):
+            raise ValueError(
+                "mineru_tier musi być nazwą poziomu MinerU, np. basic "
+                "(małe litery, cyfry, '.', '_' lub '-'; bez spacji)"
+            )
+        return normalized
+
     @field_validator("theme")
     @classmethod
     def validate_theme(cls, value: str) -> str:
@@ -533,7 +660,7 @@ def save_settings(settings: Settings) -> None:
         "\n[docling]\n",
         f"docling_device = {_toml_str(settings.docling_device)}\n",
         "\n[mineru]\n",
-        f"mineru_backend = {_toml_str(settings.mineru_backend)}\n",
+        f"mineru_tier = {_toml_str(settings.mineru_tier)}\n",
         "\n[paddleocr_vl]\n",
         f"paddleocr_vl_url = {_toml_str(settings.paddleocr_vl_url)}\n",
         f"paddleocr_vl_model = {_toml_str(settings.paddleocr_vl_model)}\n",

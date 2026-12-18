@@ -25,9 +25,10 @@ Silniki oparte na vLLM dziela sie na dwie kategorie — co wprost przeklada sie 
   odpowiada, albo `⚠️ wymaga serwera vLLM (Linux/WSL2)`, gdy jest wylaczony — niezaleznie od
   systemu. `vlm-endpoint` bez adresu (domyslnie) pokazuje `⚠️ nieskonfigurowany` i **nie laczy
   sie z niczym**.
-- **Proces lokalny (spawn):** MinerU uruchamia vLLM we wlasnym procesie i wymaga Linuksa/WSL2
-  (oraz GPU). Pod natywnym Windows `doctor` pokazuje
-  `❌ wymaga Linux/WSL`.
+- **Proces lokalny (spawn):** MinerU uruchamia sie jako osobny proces CLI. Domyslny poziom
+  `basic` (MinerU 4.x) dziala na CPU, takze pod natywnym Windows — `doctor` pokazuje `✅ CPU`.
+  Ciezsze tryby (np. backend `vlm` MinerU 3.x przez vLLM) nadal wymagaja Linuksa/WSL2 i GPU;
+  katalog ocenia wykonalnosc dla domyslnego poziomu.
 
 ## PyMuPDF4LLM
 
@@ -119,7 +120,17 @@ uruchamia Docling na CPU; mozna to nadpisac przez `docling_device`, `DOCLING_DEV
 ## MinerU
 
 **Opis i mocne strony:** silnik nastawiony na dokumenty naukowe, wielokolumnowe uklady i CJK.
-W pdf2md adapter korzysta z CLI `mineru`.
+Adapter wola zewnetrzne CLI MinerU (osobny proces) i obsluguje dwie skladnie:
+
+| Wersja MinerU | Wywolanie | Klucz `mineru_tier` |
+|---|---|---|
+| 4.x | `mineru-kit parse <PDF> -o <katalog> --tier <poziom> --pages all` | poziom 4.x, domyslnie `basic` (CPU) |
+| 3.x (stara skladnia) | `mineru -p <PDF> -o <katalog> -b <backend>` | `basic` → backend `pipeline`; `vlm…`/`hybrid…` → przekazane jako `-b` |
+
+Wersje rozpoznaje `mineru --version`. Polecenie `mineru-kit` jest tylko w 4.x (w tej samej
+dystrybucji co `mineru`), wiec przy nieczytelnej wersji jego obecnosc rozstrzyga o skladni 4.x.
+`mineru-kit parse` domyślnie czyta całość; adapter podaje `--pages all` jawnie. Limit 10 stron
+dotyczy innego polecenia: `mineru parse`. Skladnia 4.x nie ma opcji jezyka — adapter go nie przekazuje.
 
 **Kiedy uzywac:** artykuly naukowe, preprinty, materialy z wieloma wzorami, kolumnami albo
 jezykami CJK.
@@ -127,23 +138,48 @@ jezykami CJK.
 **Instalacja:**
 
 ```bash
-uv tool install mineru --with mineru[all]
+uv tool install mineru
 ```
 
-MinerU jest instalowany izolowanie, poza srodowiskiem projektu — ze wzgledu na ciezki,
-kolidujacy stos vLLM/flashinfer/nvcc i wlasny torch/transformers, nie z powodu pillow
-(wspolne srodowisko pracuje na `pillow>=12.2` po override — zob. PROJEKT.md; MinerU dziala
-w osobnym env). Po instalacji sprawdz, czy `mineru` jest widoczne w `PATH`.
-Stara komenda `magic-pdf` dotyczy wersji 1.x i nie jest uzywana przez adapter.
+MinerU jest instalowany izolowanie, poza srodowiskiem projektu — ze wzgledu na wlasny, ciezki
+stos (torch/transformers, w trybach VLM takze vLLM/flashinfer), nie z powodu pillow (wspolne
+srodowisko pracuje na `pillow>=12.2` po override — zob. PROJEKT.md). Po instalacji sprawdz, czy
+`mineru` (i w 4.x `mineru-kit`) jest widoczne w `PATH`. Stara komenda `magic-pdf` dotyczy
+wersji 1.x i nie jest uzywana przez adapter.
 
-**Backend:** konfigurowalne przez `mineru.mineru_backend` w `config.toml`:
-- `pipeline` (domyslny) — dziala na GPU przez PyTorch bez vLLM/nvcc; bezpieczny na nowym GPU.
-- `vlm` — maksymalna jakosc skanow; wymaga vLLM + flashinfer. Adapter automatycznie ustawia
-  `VLLM_USE_FLASHINFER_SAMPLER=0`, zeby ominac JIT-kompilacje nvcc na nowych architekturach.
+**Poziom (`mineru.mineru_tier`)** w `config.toml`, zmienna `MINERU_TIER`:
+- `basic` (domyslny) — MinerU 4.x na CPU, bez GPU; takze pod natywnym Windows. Dla MinerU 3.x
+  oznacza backend `pipeline`.
+- inne poziomy 4.x — nazwa przekazywana do `--tier` bez zmian; dostepne poziomy podaje
+  `mineru-kit parse --help` zainstalowanej wersji (pdf2md sprawdza tylko ksztalt nazwy).
+- nazwy backendow 3.x (`vlm`, `vlm-…`, `hybrid-…`) — tylko dla MinerU 3.x; przy `vlm…`
+  adapter ustawia `VLLM_USE_FLASHINFER_SAMPLER=0`. Z MinerU 4.x taka wartosc daje czytelny
+  blad przed uruchomieniem (zamiast zgadywania poziomu). Odwrotnie: poziom inny niz `basic`
+  z MinerU 3.x tez jest bledem.
 
-**Znane ograniczenia:** adapter uruchamia zewnetrzny proces i szuka wygenerowanego pliku `.md`.
-Na Windows lokalizacja binarki musi przechodzic przez `shutil.which()`, bo nazwa moze miec
-rozszerzenie `.exe`, `.cmd` albo podobne.
+Stary klucz `mineru_backend` (i zmienna `MINERU_BACKEND`) dziala jako alias do wydania 2.0
+wlacznie, z ostrzezeniem: `pipeline` → `basic`, inne wartosci bez zmian. W obrebie jednego
+zrodla (plik, `.env`, zmienne srodowiskowe) wygrywa `mineru_tier`; miedzy zrodlami obowiazuje
+zwykla kolejnosc (zmienna srodowiskowa > `.env` > `config.toml`), takze dla starej nazwy.
+Zapis konfiguracji (`pdf2md config set …`) przenosi wartosc pod `mineru_tier`.
+
+**Wynik i katalog wyjsciowy:** MinerU zawsze pisze do swiezego katalogu przebiegu
+(`mineru-<nazwa>-<losowe>` wewnatrz katalogu podanego przez wywolujacego albo katalog
+tymczasowy, usuwany po konwersji). Markdown jest brany tylko stamtad: plik `<nazwa PDF>.md`,
+a gdy go nie ma — jedyny plik `.md`. Stary lub obcy `.md` w katalogu uzywanym ponownie nigdy nie
+trafia do wyniku; brak Markdownu albo kilka kandydatow to blad. `metadata` wyniku podaje
+`mineru_version`, `mineru_cli` (`mineru-kit` / `mineru`), `mineru_tier` i `mineru_output_dir`.
+
+**Licencja:** od 4.x kod MinerU jest na `LicenseRef-MinerU-Open-Source-License` — Apache-2.0
+z dodatkowymi warunkami (wczesniej AGPL-3.0). Przed uzyciem komercyjnym przeczytaj dodatkowe
+warunki w pliku licencji zainstalowanej wersji. Wagi modeli pobiera samo MinerU przy pierwszym
+uruchomieniu (pdf2md ich nie dolacza); ich licencje sa w kartach modeli — sprawdz je dla
+uzywanego poziomu. [Karta wag ONNX dla basic](https://huggingface.co/opendatalab/MinerU-4_models_onnx)
+pozostawia poszczególne modele na ich oryginalnych licencjach.
+
+**Znane ograniczenia:** adapter uruchamia zewnetrzny proces; sonda wersji to dodatkowe krotkie
+wywolanie `--version` przy kazdej konwersji. Na Windows binarka jest szukana przez
+`shutil.which()`, bo nazwa moze miec rozszerzenie `.exe`, `.cmd` albo podobne.
 
 ## Surya
 

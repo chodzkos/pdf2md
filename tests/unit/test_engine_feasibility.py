@@ -80,9 +80,12 @@ def test_cpu_fallback_engine_regardless_of_state() -> None:
 
 
 def test_linux_only_local_engine_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Lokalny proces vLLM (MinerU) pod Windows → ❌ wymaga Linux/WSL niezależnie od VRAM."""
+    """Silnik z flagą „tylko Linux” (lokalny proces vLLM) pod Windows → ❌ niezależnie od VRAM.
+
+    Mechanizm zostaje dla przyszłych silników; MinerU (poziom basic, CPU) tej flagi już nie ma.
+    """
     monkeypatch.setattr("pdf2md.cli.main.platform.system", lambda: "Windows")
-    item = {"key": "mineru", "name": "MinerU", "linux_only_local": True, "min_vram_gb": 6}
+    item = {"key": "local-vllm", "name": "Lokalny vLLM", "linux_only_local": True, "min_vram_gb": 6}
     assert _engine_feasibility(item, _hw("ok", 48)) == "❌ wymaga Linux/WSL"
 
 

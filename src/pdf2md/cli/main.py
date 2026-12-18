@@ -48,7 +48,13 @@ from pdf2md.core.bench import (
     reference_score,
 )
 from pdf2md.core.compare import EngineComparison, compare_engines, make_llm_scorer
-from pdf2md.core.config import Settings, get_settings, save_settings
+from pdf2md.core.config import (
+    MINERU_TIER_ALIAS,
+    Settings,
+    get_settings,
+    mineru_tier_from_backend,
+    save_settings,
+)
 from pdf2md.core.converter import (
     EMPTY_OUTPUT_CODE,
     ConversionError,
@@ -2343,8 +2349,17 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
                 f"{notice} Ustaw inny silnik, np. "
                 f"`pdf2md config set default_engine {REPLACEMENT_ENGINE_KEY}`."
             )
-    if field_name not in Settings.model_fields:
-        valid = ", ".join(sorted(Settings.model_fields))
+    if field_name == MINERU_TIER_ALIAS:
+        # Stara nazwa (alias do 2.0): zapisujemy pod nową, z przeniesieniem `pipeline` → `basic`.
+        field_name = "mineru_tier"
+        value = mineru_tier_from_backend(value)
+        console.print(
+            f"[yellow]Uwaga:[/] klucz {MINERU_TIER_ALIAS} ma nową nazwę mineru_tier "
+            "(stara działa do wydania 2.0)."
+        )
+    public_fields = {name for name, field in Settings.model_fields.items() if not field.exclude}
+    if field_name not in public_fields:
+        valid = ", ".join(sorted(public_fields))
         raise click.ClickException(f"Nieznany klucz: {key}. Dostępne: {valid}")
 
     data = settings.model_dump()

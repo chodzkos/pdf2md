@@ -88,6 +88,22 @@ docling_device = "auto"
 [mineru]
 mineru_backend = "pipeline"
 
+[paddleocr_vl]
+paddleocr_vl_url = "http://localhost:8000/v1"
+paddleocr_vl_model = "PaddlePaddle/PaddleOCR-VL-1.6"
+paddleocr_vl_prompt = "OCR:"
+paddleocr_vl_timeout = 120.0
+
+[vlm_endpoint]
+vlm_endpoint_url = ""
+vlm_endpoint_preset = "paddleocr-vl"
+vlm_endpoint_model = ""
+vlm_endpoint_prompt = ""
+vlm_endpoint_max_tokens = 0
+vlm_endpoint_cleanup = ""
+vlm_endpoint_det_boxes = ""
+vlm_endpoint_timeout = 120.0
+
 [api_keys]
 anthropic_api_key = ""
 openai_api_key = ""
@@ -222,6 +238,29 @@ marker_table_rec_batch_size = 8
 | `mineru_backend` | str | `"pipeline"` | Backend MinerU: `pipeline` (bezpieczny, torch bez vLLM) lub `vlm` (maksymalna jakość, wymaga vLLM + flashinfer). |
 
 Backend `pipeline` działa na GPU przez PyTorch bez potrzeby kompilatora CUDA (nvcc). Backend `vlm` daje lepsze wyniki na skanach, ale wymaga sprawnego stosu vLLM + flashinfer. Przy uruchomieniu `vlm` adapter automatycznie ustawia `VLLM_USE_FLASHINFER_SAMPLER=0`, co pozwala ominąć JIT-kompilację przez nvcc na nowym GPU (np. Blackwell sm_120).
+
+---
+
+## Sekcje `[vlm_endpoint]` i `[paddleocr_vl]`
+
+Silnik `vlm-endpoint`: klient własnego serwera VLM-OCR zgodnego z OpenAI (szczegóły, strażnik
+strony i stan sprawdzenia: [ENGINES.md](ENGINES.md#vlm-endpoint-vlm-endpoint)).
+
+| Klucz | Typ | Domyślnie | Opis |
+|---|---|---|---|
+| `vlm_endpoint_url` | str | `""` | Adres API, np. `http://localhost:8080/v1`. Pusty = silnik wyłączony, żadnych połączeń (także w `list-engines`/`doctor`). Tylko `http`/`https`, bez danych logowania i parametrów. |
+| `vlm_endpoint_preset` | str | `"paddleocr-vl"` | Ustawienia modelu: `paddleocr-vl` (prompt `OCR:`), `deepseek-ocr` (prompt `Free OCR.`), `chandra` (HTML → Markdown). |
+| `vlm_endpoint_model` | str | `""` | Nazwa modelu na serwerze; pusta = z ustawień modelu. |
+| `vlm_endpoint_prompt` | str | `""` | Prompt; pusty = z ustawień modelu. |
+| `vlm_endpoint_max_tokens` | int | `0` | `max_tokens` w żądaniu; 0 = nie wysyłaj (limit serwera). Ucięcie i tak jest wykrywane. |
+| `vlm_endpoint_cleanup` | str | `""` | Czyszczenie wyniku: puste (z ustawień modelu), `none`, `text`, `html`. |
+| `vlm_endpoint_det_boxes` | str | `""` | Konwencja ramek: puste = z modelu (bez kontroli przy nieznanej skali), `off` = bez kontroli, `norm1000` = współrzędne 0–1000 względem strony. Ustaw `norm1000` tylko wtedy, gdy znasz konwencję endpointu. |
+| `vlm_endpoint_timeout` | float | `120.0` | Limit czasu odpowiedzi na stronę w sekundach (> 0). |
+
+`[paddleocr_vl]` to klucze aliasu `paddleocr-vl` (bez zmian względem v1): `paddleocr_vl_url`
+(domyślnie `http://localhost:8000/v1`), `paddleocr_vl_model`, `paddleocr_vl_prompt`,
+`paddleocr_vl_timeout`. Alias nie czyta kluczy `vlm_endpoint_*`, a `vlm-endpoint` nie czyta
+`paddleocr_vl_*` — stary config działa jak dotąd i nie włącza nowych połączeń.
 
 ---
 

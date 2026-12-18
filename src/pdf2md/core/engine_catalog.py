@@ -62,6 +62,28 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "description": "Dokumenty naukowe, layout, CJK. Backend pipeline (lekki) lub vlm (~12 GB).",
     },
     {
+        "key": "vlm-endpoint",
+        "name": "VLM Endpoint",
+        "package": "",
+        "scope": "Opc.",
+        "ocr": True,
+        "llm": False,
+        # Obliczenia po stronie serwera (vLLM na GPU albo llama.cpp na CPU).
+        "gpu": False,
+        "server_backed": True,
+        "license": "Apache-2.0 (klient); wagi wg modelu",
+        "hint": (
+            "Uruchom serwer modelu zgodny z OpenAI i ustaw adres: pdf2md config set "
+            "vlm_endpoint_url http://localhost:8080/v1 (ustawienia modelu: vlm_endpoint_preset "
+            "= paddleocr-vl | deepseek-ocr | chandra; zob. docs/ENGINES.md)"
+        ),
+        "min_vram_gb": 0,  # zależy od serwera, nie od tego komputera
+        "description": (
+            "Klient serwera VLM-OCR zgodnego z OpenAI: PaddleOCR-VL, DeepSeek-OCR, Chandra. "
+            "Strażnik pętli i limitu tokenów."
+        ),
+    },
+    {
         "key": "paddleocr-vl",
         "name": "PaddleOCR-VL",
         "package": "paddleocr",

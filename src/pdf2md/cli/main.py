@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 import click
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
@@ -161,6 +162,9 @@ def _find_provider(name: str) -> LLMProvider | None:
 
 
 def _package_installed(package_name: str) -> bool:
+    if not package_name:
+        # Silnik-usługa bez pakietu (vlm-endpoint) — dostępność zna tylko obiekt silnika.
+        return False
     try:
         importlib.metadata.version(package_name)
     except importlib.metadata.PackageNotFoundError:
@@ -506,6 +510,10 @@ def _engine_feasibility(item: dict[str, object], hw: HardwareInfo) -> str:
     # Silnik-usługa: pytamy realny silnik o osiągalność serwera (klient działa też z Windows).
     if _engine_is_server_backed(item):
         engine = _find_engine(str(item["key"]))
+        is_configured = getattr(engine, "is_configured", None)
+        if callable(is_configured) and not is_configured():
+            # Pusty adres serwera = silnik wyłączony; bez pingu (żadnych połączeń).
+            return "⚠️ nieskonfigurowany — ustaw adres serwera, zob. docs/ENGINES.md"
         if engine is not None and engine.is_available():
             return "✅ serwer osiągalny"
         # Serwer nieosiągalny — to klient, więc podpowiedź o SERWERZE, nie o lokalnym CUDA/VRAM.
@@ -1346,6 +1354,10 @@ def convert(
                         warnings=warnings,
                     )
                 )
+                if not json_mode:
+                    # Ostrzeżenia stron (np. brak potwierdzenia w obrazie) widać też bez --json.
+                    for warning in warnings:
+                        out.print(f"[yellow]Uwaga:[/] {escape(path.name)}: {escape(warning)}")
                 if verbose:
                     out.print(f"[green]Zapisano:[/] {exported_path}")
             except Exception as exc:

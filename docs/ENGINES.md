@@ -18,11 +18,13 @@ bez nazw plikow i tresci. Punkt wyjscia (trzy strony prozy, CPU) opisuje dodatek
 Silniki oparte na vLLM dziela sie na dwie kategorie — co wprost przeklada sie na kolumne
 „Wykonalnosc" w `pdf2md doctor`:
 
-- **Silnik-usluga (klient HTTP serwera vLLM):** PaddleOCR-VL. `pdf2md` jest tylko klientem
+- **Silnik-usluga (klient HTTP serwera zgodnego z OpenAI):** VLM Endpoint (`vlm-endpoint`)
+  i jego alias PaddleOCR-VL (`paddleocr-vl`). `pdf2md` jest tylko klientem
   HTTP — nie importuje modelu i **nie wymaga lokalnego GPU**. Serwer stoi w Linux/WSL2, a klient
   dziala rowniez spod natywnego Windows. `doctor` pokazuje `✅ serwer osiagalny`, gdy serwer
   odpowiada, albo `⚠️ wymaga serwera vLLM (Linux/WSL2)`, gdy jest wylaczony — niezaleznie od
-  systemu.
+  systemu. `vlm-endpoint` bez adresu (domyslnie) pokazuje `⚠️ nieskonfigurowany` i **nie laczy
+  sie z niczym**.
 - **Proces lokalny (spawn):** MinerU uruchamia vLLM we wlasnym procesie i wymaga Linuksa/WSL2
   (oraz GPU). Pod natywnym Windows `doctor` pokazuje
   `❌ wymaga Linux/WSL`.
@@ -165,7 +167,79 @@ Wymaga GPU (CUDA). Na Windows torch musi byc wariantem `+cu130` (zob. INSTALL.md
 **Znane ograniczenia:** to predyktorowy `surya-ocr 0.17.x`, **nie** serwowany VLM „Surya 2.0"
 (ten jest osobnym, odlozonym pomyslem — zob. FEATURES F19). Wymaga `transformers>=4.56.1`.
 
-## PaddleOCR-VL
+## VLM Endpoint (`vlm-endpoint`)
+
+**Opis:** klient HTTP dowolnego serwera VLM-OCR zgodnego z OpenAI (`/v1/chat/completions`):
+vLLM, llama.cpp (`llama-server`), llama-swap. `pdf2md` nie uruchamia serwera ani nie pobiera wag.
+Strona PDF jest renderowana do PNG i wysylana jako obraz z promptem z wybranych ustawien modelu.
+
+**Wlaczenie:** domyslnie wylaczony — pusty `vlm_endpoint_url` oznacza zero polaczen (takze
+w `list-engines`/`doctor`). Po ustawieniu adresu `is_available()` pinguje `GET {url}/models`.
+
+```bash
+pdf2md config set vlm_endpoint_url http://localhost:8080/v1
+pdf2md config set vlm_endpoint_preset deepseek-ocr
+pdf2md convert skan.pdf --engine vlm-endpoint
+```
+
+**Ustawienia modelu (`vlm_endpoint_preset`):**
+
+| Ustawienia | Model (domyslna nazwa) | Prompt | Czyszczenie wyniku |
+|---|---|---|---|
+| `paddleocr-vl` | `PaddlePaddle/PaddleOCR-VL-1.6` | `OCR:` | `text` |
+| `deepseek-ocr` | `deepseek-ai/DeepSeek-OCR` | `Free OCR.` | `text` |
+| `chandra` | `datalab-to/chandra` | prosba o blokowy HTML (prompt pdf2md, nie oficjalny prompt Chandry) | `html` |
+
+Nadpisania: `vlm_endpoint_model`, `vlm_endpoint_prompt`, `vlm_endpoint_max_tokens`,
+`vlm_endpoint_cleanup` (puste / 0 = wartosc z ustawien modelu), `vlm_endpoint_timeout`. Nazwa
+modelu musi odpowiadac nazwie, pod ktora serwer go udostepnia (`GET /models`).
+
+Czyszczenie: `text` usuwa znaczniki pozycji `<|ref|>…<|/ref|><|det|>…<|/det|>` i puste
+`<think></think>`; `html` dodatkowo zamienia HTML na Markdown (bez tagow, atrybutow, skryptow,
+adresow obrazow i linkow); `none` zostawia surowy wynik.
+
+`max_tokens` domyslnie **nie jest wysylany** (limit serwera): wartosc wieksza niz pozwala
+`--max-model-len` serwera konczy sie w vLLM bledem HTTP 400. Uciecie i tak jest wykrywane przez
+`finish_reason=length`.
+
+### VLM-endpoint: straznik strony
+
+Kazda strona przechodzi kontrole, zanim trafi do wyniku:
+
+1. **Odpowiedz:** `finish_reason=length` albo `usage.completion_tokens >= max_tokens` (limit
+   tokenow), inny niz `stop` (uciecie), `content_filter`, zly JSON.
+2. **Petla:** ten sam fragment (do 64 slow albo 64 znakow w ciagu bez spacji) powtorzony co
+   najmniej 3 razy z rzedu, lacznie >= 300 znakow, z literami/cyframi (kropki spisu tresci,
+   puste tabele i linie formularza nie sa petla).
+
+Strona odrzucona za petle, limit tokenow albo uciecie jest **ponawiana raz** (temperatura 0,3
+zamiast 0 — przy 0 serwer zwykle zwraca te sama petle). Druga porazka, filtr tresci albo zly
+JSON → strona **nieudana**: ostrzezenie `Strona N: odrzucona przez straznika (…)`, podsumowanie
+z numerami stron, `metadata["failed_pages"]`. Odrzucona tresc **nigdy** nie trafia do wyniku ani
+do `md_pages/`. Gdy wszystkie strony sa nieudane, wynik jest pusty i obowiazuje zwykla obsluga
+pustego wyniku (`--allow-empty`). Blad sieci/HTTP przerywa caly plik (jak w v1). Anulowanie
+(GUI) dziala na granicy strony i przed ponowieniem; postep raportuje dziennik (`strona N…`).
+
+**Ramka fragmentu a obraz.** Przed usunięciem znaczników `<|det|>` silnik wiąże tekst z ramką.
+Przy znanej skali porównuje obszar z obrazem wysłanym do endpointu. Jeżeli długiemu fragmentowi
+odpowiada niemal pusty, jasny obszar, pojawia się „Strona N: brak potwierdzenia fragmentu w obrazie”
+(także w `data.files[].warnings` w `--json`). Tekst zostaje w Markdownie; ostrzeżenie samo w sobie
+nie powoduje ponowienia, dopisania strony do `failed_pages` ani niepowodzenia konwersji.
+
+To kontrola położenia, nie odczyt znaków. Przesunięta ramka może wskazać pusty margines nawet dla
+poprawnego tekstu. Alfabet nie wpływa na decyzję. Brak ramki, nieznana skala lub niejednoznaczny
+pomiar nie powodują ostrzeżenia. Kod nie wykonuje niezależnego OCR wycinka. Diagnostyka ramki
+i pętli nie cytuje tekstu strony.
+
+Testy z atrapą HTTP używają publicznych lub wygenerowanych stron, w tym druku CJK. Nie wymagają
+serwera modelu; przypadki renderowania używają PyMuPDF.
+
+## PaddleOCR-VL (alias `vlm-endpoint`)
+
+Od v2 (E08) to alias silnika `vlm-endpoint` z ustawieniami `paddleocr-vl`. Klucz silnika,
+nazwa i klucze `[paddleocr_vl]` (`paddleocr_vl_url`, `_model`, `_prompt`, `_timeout`) dzialaja
+bez zmian; klucze `vlm_endpoint_*` go nie dotycza. Nowe: kazda strona przechodzi przez
+straznika i czyszczenie `text` (patrz wyzej).
 
 **Opis i mocne strony:** wielojezyczny parser dokumentow jako **serwer VLM** (OpenAI-compatible),
 serwowany przez vLLM. Dobre wyniki na dokumentach wielojezycznych, w tym polskich.

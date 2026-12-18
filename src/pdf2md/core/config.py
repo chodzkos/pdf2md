@@ -32,6 +32,14 @@ _CONFIG_FILE = _CONFIG_DIR / "config.toml"
 #: Czy w tym procesie ostrzeżono już o kluczach usuniętego silnika (ostrzeżenie jednorazowe).
 _legacy_keys_warned = False
 
+#: Wbudowane ustawienia modelu silnika `vlm-endpoint` i tryby czyszczenia. Kopia kluczy
+#: z `engines.vlm_endpoint_engine.PRESETS` / `engines.vlm_cleanup.CLEAN_MODES` — config nie
+#: importuje pakietu silników; zgodność pilnuje test.
+VLM_ENDPOINT_PRESETS = ("paddleocr-vl", "deepseek-ocr", "chandra")
+VLM_ENDPOINT_CLEANUP_MODES = ("none", "text", "html")
+#: Konwencje współrzędnych ramek `<|det|>` (kopia `engines.page_image_check.DET_BOX_MODES`).
+VLM_ENDPOINT_DET_BOX_MODES = ("off", "norm1000")
+
 _DEFAULT_TOML = """\
 # Konfiguracja pdf2md
 # Edytuj ten plik lub używaj komendy: pdf2md config set <klucz> <wartość>
@@ -87,6 +95,22 @@ paddleocr_vl_url = "http://localhost:8000/v1"
 paddleocr_vl_model = "PaddlePaddle/PaddleOCR-VL-1.6"
 paddleocr_vl_prompt = "OCR:"
 paddleocr_vl_timeout = 120.0
+
+[vlm_endpoint]
+# Silnik `vlm-endpoint`: własny serwer VLM zgodny z OpenAI (vLLM, llama.cpp, llama-swap).
+# Pusty adres = silnik wyłączony (żadnych połączeń). Przykład: "http://localhost:8080/v1"
+vlm_endpoint_url = ""
+# Ustawienia modelu: paddleocr-vl, deepseek-ocr, chandra
+vlm_endpoint_preset = "paddleocr-vl"
+# Puste / 0 = wartość z ustawień modelu
+vlm_endpoint_model = ""
+vlm_endpoint_prompt = ""
+vlm_endpoint_max_tokens = 0
+# Czyszczenie wyniku: "" (z ustawień), none, text, html
+vlm_endpoint_cleanup = ""
+vlm_endpoint_timeout = 120.0
+# Współrzędne ramek <|det|>: "" (z ustawień modelu), off (nieznane), norm1000 (skala 0-1000)
+vlm_endpoint_det_boxes = ""
 
 [ui]
 # Motyw GUI: auto (śledzi system), light, dark. Most do kitowego ThemeManager.
@@ -249,6 +273,16 @@ class Settings(BaseSettings):
     paddleocr_vl_prompt: str = "OCR:"
     paddleocr_vl_timeout: float = 120.0
 
+    # VLM Endpoint (silnik `vlm-endpoint`). Pusty adres = wyłączony, bez połączeń.
+    vlm_endpoint_url: str = ""
+    vlm_endpoint_preset: str = "paddleocr-vl"
+    vlm_endpoint_model: str = ""  # "" = z ustawień modelu
+    vlm_endpoint_prompt: str = ""  # "" = z ustawień modelu
+    vlm_endpoint_max_tokens: int = 0  # 0 = z ustawień modelu (domyślnie limit serwera)
+    vlm_endpoint_cleanup: str = ""  # "" = z ustawień modelu; none / text / html
+    vlm_endpoint_timeout: float = 120.0
+    vlm_endpoint_det_boxes: str = ""  # "" = z ustawień modelu; off / norm1000
+
     # LLM
     llm_enabled: bool = False
     llm_provider: str = "none"
@@ -341,6 +375,82 @@ class Settings(BaseSettings):
             raise ValueError("local_llm_timeout musi być większe od 0")
         return value
 
+    @field_validator("vlm_endpoint_url")
+    @classmethod
+    def validate_vlm_endpoint_url(cls, value: str) -> str:
+        """Pusty (silnik wyłączony) albo http(s)://host[:port]/v1 bez danych logowania."""
+        from urllib.parse import urlsplit
+
+        normalized = value.strip()
+        if not normalized:
+            return ""
+        message = "vlm_endpoint_url musi być pusty albo mieć postać http(s)://host[:port]/v1"
+        try:
+            parts = urlsplit(normalized)
+            _ = parts.port
+        except ValueError as exc:
+            raise ValueError(message) from exc
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            raise ValueError(message)
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("vlm_endpoint_url nie może zawierać danych logowania")
+        if "?" in normalized or "#" in normalized:
+            raise ValueError(
+                "vlm_endpoint_url nie może zawierać parametrów (?…) ani fragmentu (#…)"
+            )
+        return normalized
+
+    @field_validator("vlm_endpoint_preset")
+    @classmethod
+    def validate_vlm_endpoint_preset(cls, value: str) -> str:
+        """Jedno z wbudowanych ustawień modelu silnika `vlm-endpoint`."""
+        normalized = value.strip().lower()
+        if normalized not in VLM_ENDPOINT_PRESETS:
+            raise ValueError(
+                f"vlm_endpoint_preset musi mieć wartość: {', '.join(VLM_ENDPOINT_PRESETS)}"
+            )
+        return normalized
+
+    @field_validator("vlm_endpoint_cleanup")
+    @classmethod
+    def validate_vlm_endpoint_cleanup(cls, value: str) -> str:
+        """Puste (z ustawień modelu) albo none / text / html."""
+        normalized = value.strip().lower()
+        if normalized and normalized not in VLM_ENDPOINT_CLEANUP_MODES:
+            raise ValueError(
+                "vlm_endpoint_cleanup musi być puste albo mieć wartość: "
+                + ", ".join(VLM_ENDPOINT_CLEANUP_MODES)
+            )
+        return normalized
+
+    @field_validator("vlm_endpoint_det_boxes")
+    @classmethod
+    def validate_vlm_endpoint_det_boxes(cls, value: str) -> str:
+        """Puste (z ustawień modelu) albo off / norm1000 — skali nie zgadujemy z liczb."""
+        normalized = value.strip().lower()
+        if normalized and normalized not in VLM_ENDPOINT_DET_BOX_MODES:
+            raise ValueError(
+                "vlm_endpoint_det_boxes musi być puste albo mieć wartość: "
+                + ", ".join(VLM_ENDPOINT_DET_BOX_MODES)
+            )
+        return normalized
+
+    @field_validator("vlm_endpoint_max_tokens")
+    @classmethod
+    def validate_vlm_endpoint_max_tokens(cls, value: int) -> int:
+        """0 = z ustawień modelu; wartości dodatnie to `max_tokens` wysyłane do serwera."""
+        if value < 0:
+            raise ValueError("vlm_endpoint_max_tokens musi być większe lub równe 0")
+        return value
+
+    @field_validator("vlm_endpoint_timeout")
+    @classmethod
+    def validate_vlm_endpoint_timeout(cls, value: float) -> float:
+        """Limit czasu odpowiedzi serwera na stronę w sekundach."""
+        if value <= 0:
+            raise ValueError("vlm_endpoint_timeout musi być większe od 0")
+        return value
+
     @field_validator("theme")
     @classmethod
     def validate_theme(cls, value: str) -> str:
@@ -429,6 +539,15 @@ def save_settings(settings: Settings) -> None:
         f"paddleocr_vl_model = {_toml_str(settings.paddleocr_vl_model)}\n",
         f"paddleocr_vl_prompt = {_toml_str(settings.paddleocr_vl_prompt)}\n",
         f"paddleocr_vl_timeout = {settings.paddleocr_vl_timeout}\n",
+        "\n[vlm_endpoint]\n",
+        f"vlm_endpoint_url = {_toml_str(settings.vlm_endpoint_url)}\n",
+        f"vlm_endpoint_preset = {_toml_str(settings.vlm_endpoint_preset)}\n",
+        f"vlm_endpoint_model = {_toml_str(settings.vlm_endpoint_model)}\n",
+        f"vlm_endpoint_prompt = {_toml_str(settings.vlm_endpoint_prompt)}\n",
+        f"vlm_endpoint_max_tokens = {settings.vlm_endpoint_max_tokens}\n",
+        f"vlm_endpoint_cleanup = {_toml_str(settings.vlm_endpoint_cleanup)}\n",
+        f"vlm_endpoint_timeout = {settings.vlm_endpoint_timeout}\n",
+        f"vlm_endpoint_det_boxes = {_toml_str(settings.vlm_endpoint_det_boxes)}\n",
         "\n[ui]\n",
         f"theme = {_toml_str(settings.theme)}\n",
         "\n[api_keys]\n",

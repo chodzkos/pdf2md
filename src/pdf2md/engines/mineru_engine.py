@@ -8,8 +8,9 @@ Obsługiwane składnie:
 * **MinerU 3.x** (stara składnia) — `mineru -p <PDF> -o <katalog> -b <backend>`; poziom `basic`
   to backend `pipeline`, nazwy backendów 3.x (`vlm…`, `hybrid…`) są przekazywane dosłownie.
 
-Wersję rozpoznaje `--version`; skrypt `mineru-kit` istnieje tylko w 4.x, więc przy nieczytelnej
-wersji jego obecność rozstrzyga o składni 4.x.
+Wersję rozpoznaje `--version` (tylko przy kodzie 0 i tylko z wiersza z etykietą MinerU); skrypt
+`mineru-kit` istnieje tylko w 4.x, więc przy nieczytelnej wersji jego obecność rozstrzyga o
+składni 4.x.
 
 MinerU zawsze pisze do świeżego katalogu przebiegu (wewnątrz `output_dir` wywołującego albo
 tymczasowego), a Markdown jest szukany tylko tam — stary lub obcy plik `.md` w katalogu
@@ -41,6 +42,14 @@ _LEGACY_PIPELINE_BACKEND = "pipeline"
 #: Przedrostki nazw backendów MinerU 2.x/3.x (np. `vlm`, `vlm-transformers`, `hybrid-auto-engine`).
 _LEGACY_BACKEND_PREFIXES = ("vlm", "hybrid")
 _VERSION_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+#: Wiersz `--version` z etykietą MinerU: `mineru, version 3.1.0` (click), `MinerU version: 4.4.6`,
+#: `mineru-kit 4.4.6`. Etykieta musi być całym słowem — `mineru-vl-utils 0.1`, `mineru_vl_utils`
+#: ani `Python 3.12.16` nie są wersją MinerU.
+_LABELLED_VERSION_RE = re.compile(
+    r"^[ \t]*mineru(?:-kit)?(?:\.exe)?(?:,?[ \t]+)(?:version[ \t]*[:=]?[ \t]*)?v?"
+    r"(\d+\.\d+(?:\.\d+)?)(?![\d.])",
+    re.IGNORECASE | re.MULTILINE,
+)
 _VERSION_TIMEOUT_S = 120
 #: Znacznik miejsca katalogu przebiegu w poleceniu (katalog powstaje dopiero po walidacji).
 _RUN_DIR: Any = object()
@@ -186,7 +195,11 @@ class MinerUEngine(ConversionEngine):
         return _MinerUCli("legacy", legacy or "", "")
 
     def _probe_version(self, executable: str) -> str:
-        """Wersja z `<cli> --version` (np. `mineru, version 4.4.6` → `4.4.6`) albo ``""``."""
+        """Wersja z `<cli> --version` (np. `mineru, version 4.4.6` → `4.4.6`) albo ``""``.
+
+        Niezerowy kod wyjścia unieważnia sondę, nawet jeśli wypisała wersję MinerU. Przy kodzie 0
+        liczy się tylko wiersz z etykietą MinerU — nie wersja Pythona ani zależności.
+        """
         try:
             completed = subprocess.run(
                 [executable, "--version"],
@@ -199,8 +212,15 @@ class MinerUEngine(ConversionEngine):
         except (OSError, subprocess.SubprocessError) as exc:
             logger.debug("Sonda wersji MinerU nie powiodła się: {}", exc)
             return ""
-        match = _VERSION_RE.search(f"{completed.stdout}\n{completed.stderr}")
-        return match.group(0) if match else ""
+        if completed.returncode != 0:
+            logger.debug(
+                "Sonda wersji {} zakończyła się kodem {} — pomijam jej wynik.",
+                executable,
+                completed.returncode,
+            )
+            return ""
+        match = _LABELLED_VERSION_RE.search(f"{completed.stdout or ''}\n{completed.stderr or ''}")
+        return match.group(1) if match else ""
 
     def _command(
         self, cli: _MinerUCli, tier: str, path: Path

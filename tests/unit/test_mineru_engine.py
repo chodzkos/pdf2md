@@ -42,6 +42,12 @@ if log:
         handle.write(json.dumps(entry) + "\n")
 
 if args == ["--version"]:
+    probe = os.environ.get("FAKE_MINERU_PROBE_" + prog.upper().replace("-", "_"))
+    if probe:
+        spec = json.loads(probe)
+        sys.stdout.write(spec.get("stdout", ""))
+        sys.stderr.write(spec.get("stderr", ""))
+        sys.exit(spec.get("code", 0))
     if os.environ.get("FAKE_MINERU_VERSION_GARBAGE"):
         print("cos zupelnie innego")
     else:
@@ -137,9 +143,17 @@ class FakeMinerU:
             "FAKE_MINERU_FAIL",
             "FAKE_MINERU_NO_OUTPUT",
             "FAKE_MINERU_VERSION_GARBAGE",
+            "FAKE_MINERU_PROBE_MINERU",
+            "FAKE_MINERU_PROBE_MINERU_KIT",
             "VLLM_USE_FLASHINFER_SAMPLER",
         ):
             monkeypatch.delenv(name, raising=False)
+
+    def probe(self, name: str, *, code: int = 0, stdout: str = "", stderr: str = "") -> None:
+        """Ustala dokładny wynik `<name> --version` (kod wyjścia, stdout, stderr)."""
+        spec = {"code": code, "stdout": stdout, "stderr": stderr}
+        variable = "FAKE_MINERU_PROBE_" + name.upper().replace("-", "_")
+        self._monkeypatch.setenv(variable, json.dumps(spec))
 
     def install(self, version: str, *, kit: bool, legacy: bool = True, pages: int = 12) -> None:
         self._monkeypatch.setenv("FAKE_MINERU_VERSION", version)
@@ -304,6 +318,76 @@ def test_unknown_version_with_kit_uses_kit(fake: FakeMinerU, use_tier: Any, pdf:
     assert fake.runs()[0]["prog"] == "mineru-kit"
     assert "Strona 12" in result.markdown
     assert result.metadata["mineru_version"] == ""
+
+
+# --- sonda `--version`: kod wyjścia i etykieta MinerU --------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("code", "diagnostic"),
+    [
+        pytest.param(2, "Python 3.12.16", id="audit"),
+        pytest.param(2, "mineru, version 3.1.0", id="failed-labelled-probe"),
+        pytest.param(0, "Python 3.12.16\nmineru-vl-utils 0.1.22", id="dependencies-only"),
+        pytest.param(0, "MinerU version:\n3.12.16 (Python)", id="unrelated-next-line"),
+    ],
+)
+def test_invalid_mineru_probe_falls_back_to_kit(
+    fake: FakeMinerU, use_tier: Any, pdf: Path, tmp_path: Path, code: int, diagnostic: str
+) -> None:
+    fake.install("4.4.6", kit=True)
+    fake.probe("mineru", code=code, stderr=diagnostic)
+    fake.probe("mineru-kit", stdout="Python 3.12.16\nMinerU version: 4.4.6\n")
+    output_dir = tmp_path / "out"
+
+    result = MinerUEngine().convert(str(pdf), output_dir=str(output_dir))
+
+    first, second, run = fake.calls()
+    assert (first["prog"], first["args"]) == ("mineru", ["--version"])
+    assert (second["prog"], second["args"]) == ("mineru-kit", ["--version"])
+    run_dir = Path(run["args"][3])
+    assert result.metadata["mineru_output_dir"] == str(run_dir)
+    assert run_dir.parent == output_dir
+    assert run["prog"] == "mineru-kit"
+    assert run["args"] == [
+        "parse",
+        str(pdf),
+        "-o",
+        str(run_dir),
+        "--tier",
+        "basic",
+        "--pages",
+        "all",
+    ]
+    expected = "\n\n".join(f"Strona {page}" for page in range(1, 13))
+    assert (run_dir / "artykul.md").read_text(encoding="utf-8") == result.markdown == expected
+    assert result.metadata["mineru_version"] == "4.4.6"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "mineru, version 3.1.0\n",  # click: `%(prog)s, version %(version)s`
+        "MinerU, version 3.1.0\n",
+        "mineru.exe, version 3.1.0\n",
+        "mineru version 3.1.0\n",
+        "MinerU 3.1.0\n",
+        "Python 3.12.16\nmineru, version 3.1.0\n",
+    ],
+)
+def test_mineru_3_labelled_version_forms_select_legacy_syntax(
+    fake: FakeMinerU, use_tier: Any, pdf: Path, message: str
+) -> None:
+    fake.install("3.1.0", kit=False)
+    fake.probe("mineru", stdout=message)
+
+    result = MinerUEngine().convert(str(pdf))
+
+    run = fake.runs()[0]
+    assert run["prog"] == "mineru"
+    assert run["args"][0] == "-p" and run["args"][-2:] == ["-b", "pipeline"]
+    assert result.metadata["mineru_version"] == "3.1.0"
+    assert "Strona 12" in result.markdown
 
 
 # --- MinerU 3.x (stara składnia) ------------------------------------------------------------

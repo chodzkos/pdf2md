@@ -8,8 +8,13 @@ czyszczenia wyniku. Każda strona przechodzi przez:
 
 1. `page_guard.completion_text()` — odpowiedź kompletna (nie ucięta limitem tokenów, nie
    odfiltrowana, poprawny JSON),
-2. `vlm_cleanup.clean_page()` — usunięcie znaczników `<|det|>`, pustych `<think>`, HTML → Markdown,
-3. `page_guard.check_page_text()` — brak pętli powtórzeń.
+2. `page_image_check.extract_boxed_fragments()` — na surowym wyniku, PRZED czyszczeniem:
+   fragmenty z ramką `<|det|>` w jawnej konwencji współrzędnych (`det_boxes`),
+3. `vlm_cleanup.clean_page()` — usunięcie znaczników `<|det|>`, pustych `<think>`, HTML → Markdown,
+4. `page_guard.check_page_text()` — brak pętli powtórzeń,
+5. `page_image_check.count_unsupported()` — długi fragment z ramką na pustym, jasnym obszarze
+   renderu strony → ostrzeżenie „brak potwierdzenia fragmentu w obrazie” (bez cytatu treści).
+   Strona NIE jest odrzucana ani ponawiana, a treść zostaje w wyniku.
 
 Strona odrzucona z powodu, który może zniknąć przy ponowieniu (pętla, limit tokenów, ucięcie),
 jest ponawiana RAZ; druga porażka → strona oznaczona jako nieudana (ostrzeżenie z numerem
@@ -43,6 +48,14 @@ from pdf2md.engines.page_guard import (
     check_page_text,
     completion_text,
 )
+from pdf2md.engines.page_image_check import (
+    DET_BOX_MODES,
+    DET_BOXES_NORM1000,
+    DET_BOXES_OFF,
+    count_unsupported,
+    extract_boxed_fragments,
+    unconfirmed_warning,
+)
 from pdf2md.engines.vlm_base import VLMEngine
 from pdf2md.engines.vlm_cleanup import clean_page
 from pdf2md.scan.preprocessing import iter_page_batches
@@ -69,6 +82,9 @@ class ModelPreset:
     #: `--max-model-len` serwera kończy się błędem HTTP 400 w vLLM.
     max_tokens: int | None = None
     description: str = ""
+    #: Konwencja współrzędnych ramek `<|det|>` (`page_image_check.DET_BOX_MODES`): `off` =
+    #: nieznana (ramki ignorowane, bez sprawdzania obrazu), `norm1000` = skala 0-1000.
+    det_boxes: str = DET_BOXES_OFF
 
 
 PRESETS: dict[str, ModelPreset] = {
@@ -85,6 +101,8 @@ PRESETS: dict[str, ModelPreset] = {
         prompt="Free OCR.",
         cleanup="text",
         description="DeepSeek-OCR — prompt „Free OCR.”, usuwane znaczniki <|ref|>/<|det|>.",
+        # Ramki ugruntowania DeepSeek-OCR są znormalizowane do 0-999 (mieści się w 0-1000).
+        det_boxes=DET_BOXES_NORM1000,
     ),
     "chandra": ModelPreset(
         key="chandra",
@@ -119,6 +137,16 @@ class EndpointConfig:
     max_tokens: int | None
     timeout: float
     preset: str
+    #: Konwencja ramek `<|det|>`: `off` (nieznana) albo `norm1000`.
+    det_boxes: str = DET_BOXES_OFF
+
+
+@dataclass(frozen=True)
+class PageOutcome:
+    """Wynik jednej próby strony: tekst i liczba fragmentów bez potwierdzenia w obrazie."""
+
+    text: str
+    unconfirmed: int = 0
 
 
 class VLMEndpointServerError(RuntimeError):
@@ -155,14 +183,25 @@ class VLMEndpointEngine(VLMEngine):
                 f"Nieznane ustawienia modelu: {preset_key!r} (dozwolone: {', '.join(PRESETS)})"
             )
         max_tokens = int(getattr(s, "vlm_endpoint_max_tokens", 0) or 0)
+        model = str(getattr(s, "vlm_endpoint_model", "") or "").strip() or preset.model
+        det_boxes = str(getattr(s, "vlm_endpoint_det_boxes", "") or "").strip().lower()
+        if not det_boxes:
+            # Konwencja ramek z ustawień tylko dla TEGO modelu; inny model → nieznana (off),
+            # chyba że użytkownik jawnie poda `norm1000`.
+            det_boxes = preset.det_boxes if model == preset.model else DET_BOXES_OFF
+        if det_boxes not in DET_BOX_MODES:
+            raise ValueError(
+                f"Nieznana konwencja ramek: {det_boxes!r} (dozwolone: {', '.join(DET_BOX_MODES)})"
+            )
         return EndpointConfig(
             url=str(getattr(s, "vlm_endpoint_url", "") or "").strip().rstrip("/"),
-            model=str(getattr(s, "vlm_endpoint_model", "") or "") or preset.model,
+            model=model,
             prompt=str(getattr(s, "vlm_endpoint_prompt", "") or "") or preset.prompt,
             cleanup=str(getattr(s, "vlm_endpoint_cleanup", "") or "") or preset.cleanup,
             max_tokens=max_tokens if max_tokens > 0 else preset.max_tokens,
             timeout=float(getattr(s, "vlm_endpoint_timeout", 120.0) or 120.0),
             preset=preset.key,
+            det_boxes=det_boxes,
         )
 
     def is_configured(self) -> bool:
@@ -258,17 +297,26 @@ class VLMEndpointEngine(VLMEngine):
 
     def _attempt_page(
         self, image_path: str, cfg: EndpointConfig, temperature: float = FIRST_TEMPERATURE
-    ) -> str:
-        """Jedna próba strony: żądanie → kontrola odpowiedzi → czyszczenie → kontrola pętli."""
+    ) -> PageOutcome:
+        """Jedna próba strony: żądanie → kontrola odpowiedzi → ramki (z surowego wyniku) →
+        czyszczenie → kontrola pętli → zgodność długich fragmentów z obrazem (tylko licznik)."""
         data = self._post_page(image_path, cfg, temperature)
         raw = completion_text(data, cfg.max_tokens)
+        fragments = extract_boxed_fragments(raw, cfg.det_boxes)
         text = clean_page(raw, cfg.cleanup)
         check_page_text(text)
-        return text
+        unconfirmed = count_unsupported(image_path, fragments) if fragments else 0
+        return PageOutcome(text, unconfirmed)
 
     def _ocr_page(self, image_path: str) -> str:
         """OCR jednej strony bez ponowień (kontrakt `ocr_page`); odrzucenie → `PageRejected`."""
-        return self._attempt_page(image_path, self.endpoint_config())
+        outcome = self._attempt_page(image_path, self.endpoint_config())
+        if outcome.unconfirmed:
+            logger.warning(
+                f"{self.name}: {Path(image_path).name}: brak potwierdzenia fragmentu w obrazie "
+                f"({outcome.unconfirmed})"
+            )
+        return outcome.text
 
     def ocr_page_guarded(
         self,
@@ -277,12 +325,18 @@ class VLMEndpointEngine(VLMEngine):
         cfg: EndpointConfig,
         should_cancel: Callable[[], bool] | None = None,
     ) -> tuple[str | None, str | None]:
-        """Strona z ponowieniem: (tekst, None) albo (None, ostrzeżenie) — nigdy odrzucona treść."""
+        """Strona z ponowieniem — nigdy odrzucona treść:
+
+        - (tekst, None) — strona przyjęta,
+        - (tekst, ostrzeżenie) — strona przyjęta, ale długi fragment nie ma potwierdzenia
+          w obrazie (treść zostaje, bez ponowienia),
+        - (None, ostrzeżenie) — strona nieudana.
+        """
         attempt = 0
         while True:
             temperature = FIRST_TEMPERATURE if attempt == 0 else RETRY_TEMPERATURE
             try:
-                return self._attempt_page(image_path, cfg, temperature), None
+                outcome = self._attempt_page(image_path, cfg, temperature)
             except PageRejected as rej:
                 if rej.retryable and attempt < MAX_RETRIES:
                     attempt += 1
@@ -303,6 +357,11 @@ class VLMEndpointEngine(VLMEngine):
                 )
                 logger.warning(f"{self.name}: {msg}")
                 return None, msg
+            if outcome.unconfirmed:
+                msg = unconfirmed_warning(page_no, outcome.unconfirmed)
+                logger.warning(f"{self.name}: {msg}")
+                return outcome.text, msg
+            return outcome.text, None
 
     # ------------------------------------------------------------------
     # Konwersja
@@ -313,6 +372,7 @@ class VLMEndpointEngine(VLMEngine):
 
         Serwer niedostępny / błąd HTTP → wynik z pustym Markdownem i komunikatem w `warnings`.
         Strony odrzucone → ostrzeżenie z numerem strony i `metadata["failed_pages"]`.
+        Strony z niepotwierdzonym fragmentem → ostrzeżenie z numerem strony, treść w wyniku.
         """
         try:
             cfg = self.endpoint_config()
@@ -373,6 +433,10 @@ class VLMEndpointEngine(VLMEngine):
                         record["failed"] = True
                         record["warning"] = warning
                     else:
+                        if warning is not None:
+                            # brak potwierdzenia w obrazie — tylko ostrzeżenie, treść zostaje
+                            warnings.append(warning)
+                            record["warning"] = warning
                         page_markdowns.append(text)
                         record["markdown"] = text
                         (md_pages_dir / f"page_{page_index:04d}.md").write_text(

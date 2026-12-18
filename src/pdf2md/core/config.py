@@ -37,6 +37,8 @@ _legacy_keys_warned = False
 #: importuje pakietu silników; zgodność pilnuje test.
 VLM_ENDPOINT_PRESETS = ("paddleocr-vl", "deepseek-ocr", "chandra")
 VLM_ENDPOINT_CLEANUP_MODES = ("none", "text", "html")
+#: Konwencje współrzędnych ramek `<|det|>` (kopia `engines.page_image_check.DET_BOX_MODES`).
+VLM_ENDPOINT_DET_BOX_MODES = ("off", "norm1000")
 
 _DEFAULT_TOML = """\
 # Konfiguracja pdf2md
@@ -107,6 +109,8 @@ vlm_endpoint_max_tokens = 0
 # Czyszczenie wyniku: "" (z ustawień), none, text, html
 vlm_endpoint_cleanup = ""
 vlm_endpoint_timeout = 120.0
+# Współrzędne ramek <|det|>: "" (z ustawień modelu), off (nieznane), norm1000 (skala 0-1000)
+vlm_endpoint_det_boxes = ""
 
 [ui]
 # Motyw GUI: auto (śledzi system), light, dark. Most do kitowego ThemeManager.
@@ -277,6 +281,7 @@ class Settings(BaseSettings):
     vlm_endpoint_max_tokens: int = 0  # 0 = z ustawień modelu (domyślnie limit serwera)
     vlm_endpoint_cleanup: str = ""  # "" = z ustawień modelu; none / text / html
     vlm_endpoint_timeout: float = 120.0
+    vlm_endpoint_det_boxes: str = ""  # "" = z ustawień modelu; off / norm1000
 
     # LLM
     llm_enabled: bool = False
@@ -418,6 +423,18 @@ class Settings(BaseSettings):
             )
         return normalized
 
+    @field_validator("vlm_endpoint_det_boxes")
+    @classmethod
+    def validate_vlm_endpoint_det_boxes(cls, value: str) -> str:
+        """Puste (z ustawień modelu) albo off / norm1000 — skali nie zgadujemy z liczb."""
+        normalized = value.strip().lower()
+        if normalized and normalized not in VLM_ENDPOINT_DET_BOX_MODES:
+            raise ValueError(
+                "vlm_endpoint_det_boxes musi być puste albo mieć wartość: "
+                + ", ".join(VLM_ENDPOINT_DET_BOX_MODES)
+            )
+        return normalized
+
     @field_validator("vlm_endpoint_max_tokens")
     @classmethod
     def validate_vlm_endpoint_max_tokens(cls, value: int) -> int:
@@ -530,6 +547,7 @@ def save_settings(settings: Settings) -> None:
         f"vlm_endpoint_max_tokens = {settings.vlm_endpoint_max_tokens}\n",
         f"vlm_endpoint_cleanup = {_toml_str(settings.vlm_endpoint_cleanup)}\n",
         f"vlm_endpoint_timeout = {settings.vlm_endpoint_timeout}\n",
+        f"vlm_endpoint_det_boxes = {_toml_str(settings.vlm_endpoint_det_boxes)}\n",
         "\n[ui]\n",
         f"theme = {_toml_str(settings.theme)}\n",
         "\n[api_keys]\n",

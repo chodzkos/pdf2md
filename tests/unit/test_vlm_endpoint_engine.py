@@ -610,7 +610,7 @@ def _png_payloads(server: FakeServer) -> list[bytes]:
 
 def _assert_real_fixture_png(payload: bytes) -> None:
     """Ładunek to prawdziwy PNG strony 1 fixture w zadanym DPI — nie atrapa."""
-    pymupdf = pytest.importorskip("pymupdf")
+    pymupdf = _require_pymupdf()
     assert payload.startswith(b"\x89PNG\r\n\x1a\n")
     sent = pymupdf.Pixmap(payload)
     with pymupdf.open(FIXTURE_1PAGE) as doc:
@@ -627,7 +627,7 @@ def _assert_real_fixture_png(payload: bytes) -> None:
 
 @pytest.fixture
 def real_render(monkeypatch: pytest.MonkeyPatch) -> None:
-    pytest.importorskip("pymupdf")
+    _require_pymupdf()
     assert FIXTURE_1PAGE.is_file()
     assert vlm_endpoint_engine.iter_page_batches.__module__ == "pdf2md.scan.preprocessing"
 
@@ -671,11 +671,8 @@ def test_real_render_synthetic_loop_twice_fails_page_1(
 def test_real_render_synthetic_fluent_invention_accepted_known_limit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """ZNANE OGRANICZENIE (nie cel): strażnik nie widzi obrazu, więc płynny zmyślony tekst
-    z `finish_reason=stop` i poniżej limitu tokenów przechodzi w jednej próbie, bez ostrzeżeń.
-    Test dokumentuje obecne zachowanie — gdy powstanie wykrywanie zmyśleń, ma zostać odwrócony.
-    """
-    pymupdf = pytest.importorskip("pymupdf")
+    """Brak ramki: poprawnie zakończony tekst nie jest oceniany na podstawie obrazu."""
+    pymupdf = _require_pymupdf()
     with pymupdf.open(FIXTURE_1PAGE) as doc:
         fixture_text = doc[0].get_text()
     assert fixture_text.strip()  # fixture ma warstwę tekstu — porównanie ma sens
@@ -697,6 +694,528 @@ def test_real_render_synthetic_fluent_invention_accepted_known_limit(
     assert result.warnings == []
     assert result.metadata["failed_pages"] == []
     assert result.pages == 1
+
+
+# ── zgodność fragmentu z obrazem: wygenerowany PDF + prawdziwy render + CLI --json ──
+#
+# PDF-y są generowane w teście przez PyMuPDF (żadnych plików spoza repozytorium). Pozycje ramek
+# `<|det|>` są wyliczane z warstwy tekstu wygenerowanej strony (nie wpisane na sztywno) i podane
+# w skali 0-1000. Render to produkcyjne `iter_page_batches`; atrapą jest tylko HTTP.
+
+UNCONFIRMED = "brak potwierdzenia fragmentu w obrazie"
+PAGE_W, PAGE_H = 360.0, 480.0
+SYNTH_LATIN = "Syntetyczny akapit drukowany na stronie testowej numer jeden."
+SYNTH_CJK = "合成测试文本漢字の検証用段落です"
+SYNTH_MARGIN = (
+    "Syntetyczny długi fragment bez pokrycia: tego zdania nie ma na stronie, a ramka wskazuje "
+    "pusty, jasny margines dolny."
+)
+
+
+def _require_pymupdf() -> Any:
+    """PyMuPDF albo pominięcie — w CI (`PDF2MD_EXPECT_PYMUPDF=1`) brak PyMuPDF to błąd."""
+    import importlib.util
+    import os
+
+    if (
+        os.environ.get("PDF2MD_EXPECT_PYMUPDF") == "1"
+        and importlib.util.find_spec("pymupdf") is None
+    ):
+        pytest.fail("PDF2MD_EXPECT_PYMUPDF=1, a PyMuPDF nie jest zainstalowany")
+    return pytest.importorskip("pymupdf")
+
+
+def _make_pdf(
+    path: Path,
+    lines: list[tuple[str, float, str]],
+    *,
+    gray: float = 1.0,
+    specks: tuple[tuple[float, float], ...] = (),
+) -> None:
+    """Strona PAGE_W x PAGE_H z liniami (tekst, y linii bazowej, czcionka); opcjonalnie szare
+    tło i drobne kropki szumu (x, y) w punktach."""
+    pymupdf = _require_pymupdf()
+    doc = pymupdf.open()
+    page = doc.new_page(width=PAGE_W, height=PAGE_H)
+    if gray < 1.0:
+        page.draw_rect(page.rect, color=None, fill=(gray, gray, gray))
+    for text, baseline, font in lines:
+        page.insert_text((36, baseline), text, fontname=font, fontsize=14)
+    for x, y in specks:
+        page.draw_rect(pymupdf.Rect(x, y, x + 0.6, y + 0.6), color=None, fill=(0, 0, 0))
+    doc.save(str(path))
+    doc.close()
+
+
+def _norm_box(path: Path, needle: str) -> list[int]:
+    """Ramka linii zawierającej `needle` z warstwy tekstu PDF, w skali 0-1000."""
+    pymupdf = _require_pymupdf()
+    with pymupdf.open(path) as doc:
+        page = doc[0]
+        for x0, y0, x1, y1, text, *_ in page.get_text("blocks"):
+            if needle[:6] in text.replace("\n", ""):
+                # Linia może wychodzić poza prawą krawędź strony - przycinamy do 0-1000,
+                # inaczej ramka byłaby „poza skalą” i pomijana (test przechodziłby pusto).
+                w, h = page.rect.width, page.rect.height
+                coords = (x0 / w, y0 / h, x1 / w, y1 / h)
+                return [min(1000, max(0, round(v * 1000))) for v in coords]
+    raise AssertionError("brak bloku tekstu w wygenerowanym PDF")
+
+
+def _det(box: list[int], text: str, label: str = "text") -> str:
+    return f"<|det|>{label} [{box[0]}, {box[1]}, {box[2]}, {box[3]}]<|/det|>{text}\n"
+
+
+def _cli_convert(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pdf: Path,
+    reply: str,
+    *,
+    preset: str = "deepseek-ocr",
+    extra_cfg: str = "",
+    json_mode: bool = True,
+) -> tuple[Any, str, FakeServer]:
+    """`pdf2md convert --engine vlm-endpoint` z prawdziwym renderem i atrapą HTTP."""
+    import pdf2md.engines  # noqa: F401
+    from pdf2md.cli.main import cli
+    from pdf2md.core.registry import engine_registry
+
+    _require_pymupdf()
+    assert vlm_endpoint_engine.iter_page_batches.__module__ == "pdf2md.scan.preprocessing"
+
+    def no_socket(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("test nie może otwierać połączeń sieciowych")
+
+    monkeypatch.setattr(socket, "create_connection", no_socket)
+    monkeypatch.setattr(socket.socket, "connect", no_socket)
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir(exist_ok=True)
+    (cfg_dir / "config.toml").write_text(
+        f'[vlm_endpoint]\nvlm_endpoint_url = "{URL}"\nvlm_endpoint_preset = "{preset}"\n'
+        + extra_cfg,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "_CONFIG_DIR", cfg_dir)
+    monkeypatch.setattr(config, "_CONFIG_FILE", cfg_dir / "config.toml")
+    monkeypatch.setattr(config, "_settings_cache", None)
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False: None)
+    monkeypatch.setattr(engine_registry, "_engines", [VLMEndpointEngine()])
+    server = FakeServer([_completion(reply)])
+    monkeypatch.setattr(vlm_endpoint_engine.urllib.request, "urlopen", server)
+
+    out = tmp_path / f"{pdf.stem}.md"
+    args = ["convert", str(pdf), "--engine", "vlm-endpoint", "-o", str(out)]
+    result = CliRunner().invoke(cli, [*args, "--json"] if json_mode else args)
+    assert result.exit_code == 0, result.output
+    _assert_real_generated_png(_png_payloads(server)[0], pdf)
+    return result, out.read_text(encoding="utf-8"), server
+
+
+def _assert_real_generated_png(payload: bytes, pdf: Path) -> None:
+    """Do atrapy HTTP trafił prawdziwy PNG wygenerowanej strony (proporcje strony, nie atrapa)."""
+    pymupdf = _require_pymupdf()
+    sent = pymupdf.Pixmap(payload)
+    assert payload.startswith(b"\x89PNG\r\n\x1a\n")
+    assert abs(sent.width / sent.height - PAGE_W / PAGE_H) < 0.01
+    assert sent.width > 300
+
+
+def _entry(result: Any) -> dict[str, Any]:
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is True
+    (entry,) = payload["data"]["files"]
+    assert entry["status"] == "ok"
+    return dict(entry)
+
+
+def _unconfirmed(warnings: list[str]) -> list[str]:
+    return [w for w in warnings if UNCONFIRMED in w]
+
+
+def test_real_render_cli_json_warns_on_long_fragment_over_blank_margin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = tmp_path / "margines.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")])
+    printed = _norm_box(pdf, SYNTH_LATIN)
+    reply = _det(printed, SYNTH_LATIN) + _det([80, 880, 920, 960], SYNTH_MARGIN)
+
+    result, markdown, server = _cli_convert(tmp_path, monkeypatch, pdf, reply)
+
+    entry = _entry(result)
+    (warning,) = _unconfirmed(entry["warnings"])
+    assert "Strona 1" in warning
+    # bez fragmentu tekstu w ostrzeżeniu
+    for word in ("pokrycia", "margines dolny", "Syntetyczny", "akapit"):
+        assert word not in warning
+    # treść zachowana, bez odrzucenia, ponowienia ani zmiany statusu
+    assert len(server.requests) == 1
+    assert SYNTH_MARGIN in markdown and SYNTH_LATIN in markdown
+    assert "<|det|>" not in markdown
+    assert entry["chars"] == len(markdown)
+
+
+def test_real_render_cli_plain_output_shows_unconfirmed_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zwykła konwersja (bez --json) też pokazuje ostrzeżenie; treść zapisana w Markdownie."""
+    pdf = tmp_path / "zwykla.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")])
+    reply = _det([80, 880, 920, 960], SYNTH_MARGIN)
+
+    result, markdown, _ = _cli_convert(tmp_path, monkeypatch, pdf, reply, json_mode=False)
+
+    output = result.output.replace("\n", " ")
+    assert UNCONFIRMED in output and "Strona 1" in output
+    assert "pokrycia" not in output
+    assert SYNTH_MARGIN in markdown
+
+
+def test_real_render_cli_json_printed_latin_and_cjk_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fragmenty z ramkami na rzeczywiście wydrukowanym tekście (także CJK z wbudowanej
+    czcionki PyMuPDF) — bez ostrzeżenia, treść w Markdownie."""
+    pdf = tmp_path / "druk.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv"), (SYNTH_CJK * 2, 140, "china-s")])
+    latin_box = _norm_box(pdf, SYNTH_LATIN)
+    cjk_box = _norm_box(pdf, SYNTH_CJK)
+    assert cjk_box[1] > latin_box[3]  # dwie różne linie, CJK naprawdę na stronie
+    # CJK: 32 znaki bez spacji — fragment „długi” niezależnie od pisma
+    reply = _det(latin_box, SYNTH_LATIN) + _det(cjk_box, SYNTH_CJK * 2)
+
+    result, markdown, _ = _cli_convert(tmp_path, monkeypatch, pdf, reply)
+
+    entry = _entry(result)
+    assert _unconfirmed(entry["warnings"]) == []
+    assert SYNTH_LATIN in markdown and SYNTH_CJK * 2 in markdown
+
+
+def test_real_render_cli_json_cjk_on_blank_margin_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kryterium nie zależy od pisma: długi fragment CJK na pustym marginesie też ostrzega."""
+    pdf = tmp_path / "cjk.pdf"
+    _make_pdf(pdf, [(SYNTH_CJK * 2, 72, "china-s")])
+    reply = _det(_norm_box(pdf, SYNTH_CJK), SYNTH_CJK * 2) + _det(
+        [80, 880, 920, 960], SYNTH_CJK * 2
+    )
+
+    result, markdown, _ = _cli_convert(tmp_path, monkeypatch, pdf, reply)
+
+    (warning,) = _unconfirmed(_entry(result)["warnings"])
+    assert "Strona 1" in warning and SYNTH_CJK[:2] not in warning
+    assert markdown.count(SYNTH_CJK * 2) == 2
+
+
+def test_real_render_cli_json_misregistered_box_keeps_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ramka przesunięta względem wydrukowanej linii (częściowo albo całkiem obok tekstu) może
+    ostrzec, ale tekst ZAWSZE zostaje, bez ponowienia i bez zmiany statusu."""
+    pdf = tmp_path / "przesuniecie.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")])
+    x0, y0, x1, y1 = _norm_box(pdf, SYNTH_LATIN)
+    height = y1 - y0
+    partly = [x0 + 40, y0 + height * 2 // 3, min(1000, x1 + 40), y1 + height * 2 // 3]
+    beside = [x0, y1 + height, x1, y1 + 2 * height]
+    reply = _det(partly, SYNTH_LATIN) + _det(beside, SYNTH_LATIN)
+
+    result, markdown, server = _cli_convert(tmp_path, monkeypatch, pdf, reply)
+
+    entry = _entry(result)
+    assert len(_unconfirmed(entry["warnings"])) <= 1
+    assert len(server.requests) == 1
+    assert markdown.count(SYNTH_LATIN) == 2
+
+
+def test_real_render_cli_json_thin_blank_band_between_printed_lines_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cienka (kilka px), szeroka ramka w pustym pasie między dwiema wydrukowanymi liniami:
+    oceniany jest DOKŁADNY obszar, więc sąsiedni druk go nie „potwierdza”; rzadki szum przy
+    krawędzi nie znosi ostrzeżenia. Treść zostaje."""
+    pdf = tmp_path / "pasek.pdf"
+    lines = [(SYNTH_LATIN, 72, "helv"), (SYNTH_LATIN.upper(), 100, "helv")]
+    _make_pdf(pdf, lines)
+    top = _norm_box(pdf, SYNTH_LATIN)
+    bottom = _norm_box(pdf, SYNTH_LATIN.upper())
+    assert bottom[1] - top[3] >= 6  # pusty pas między liniami
+    mid = (top[3] + bottom[1]) / 2
+    y0 = mid - 1.0  # ok. 5 px przy 400 DPI
+    speck = (top[0] / 1000 * PAGE_W + 1, (mid / 1000) * PAGE_H - 0.3)
+    _make_pdf(pdf, lines, specks=(speck,))
+    band = f"<|det|>text [{top[0]}, {y0:.1f}, {top[2]}, {y0 + 2.0:.1f}]<|/det|>{SYNTH_MARGIN}\n"
+
+    result, markdown, server = _cli_convert(
+        tmp_path, monkeypatch, pdf, _det(top, SYNTH_LATIN) + band
+    )
+
+    (warning,) = _unconfirmed(_entry(result)["warnings"])
+    assert "Strona 1" in warning
+    assert len(server.requests) == 1
+    assert SYNTH_MARGIN in markdown and SYNTH_LATIN in markdown
+
+
+@pytest.mark.parametrize(
+    ("case", "reply", "preset", "extra_cfg"),
+    [
+        # nieznana konwencja (paddleocr-vl) — ramka ignorowana, znacznik usunięty
+        ("nieznana skala", _det([80, 880, 920, 960], SYNTH_MARGIN), "paddleocr-vl", ""),
+        # małe liczby przy nieznanej skali NIE są zgadywane jako ułamki (cała strona)
+        ("małe liczby", _det([0, 0, 1, 1], SYNTH_MARGIN), "paddleocr-vl", ""),
+        # jawne wyłączenie przy ustawieniach ze znaną konwencją
+        (
+            "wyłączone",
+            _det([80, 880, 920, 960], SYNTH_MARGIN),
+            "deepseek-ocr",
+            'vlm_endpoint_det_boxes = "off"\n',
+        ),
+        # brak ramki
+        ("bez ramki", SYNTH_MARGIN, "deepseek-ocr", ""),
+        # zniekształcone znaczniki
+        ("poza skalą", _det([80, 880, 920, 1960], SYNTH_MARGIN), "deepseek-ocr", ""),
+        ("odwrócona", _det([920, 960, 80, 880], SYNTH_MARGIN), "deepseek-ocr", ""),
+        ("3 liczby", f"<|det|>text [80, 880, 920]<|/det|>{SYNTH_MARGIN}", "deepseek-ocr", ""),
+        ("inna etykieta", _det([80, 880, 920, 960], SYNTH_MARGIN, "image"), "deepseek-ocr", ""),
+        (
+            "kilka ramek",
+            f"<|ref|>text<|/ref|><|det|>[[80, 880, 920, 960], [80, 10, 920, 60]]<|/det|>"
+            f"{SYNTH_MARGIN}",
+            "deepseek-ocr",
+            "",
+        ),
+        ("niedomknięty", f"<|det|>text [80, 880, 920, 960]{SYNTH_MARGIN}", "deepseek-ocr", ""),
+        # ramka zbyt mała na długi fragment przy znanej skali — sygnał niejasny
+        ("ramka-punkt", _det([500, 900, 501, 901], SYNTH_MARGIN), "deepseek-ocr", ""),
+        # obszar niższy niż 3 px albo cienki i wąski — nie oceniamy
+        (
+            "za niska",
+            f"<|det|>text [80, 900, 920, 900.5]<|/det|>{SYNTH_MARGIN}",
+            "deepseek-ocr",
+            "",
+        ),
+        ("cienka i wąska", _det([500, 900, 520, 902], SYNTH_MARGIN), "deepseek-ocr", ""),
+        # krótki fragment — nie „długi”
+        ("krótki", _det([80, 880, 920, 960], "Przypis 1."), "deepseek-ocr", ""),
+        # własny model przy ustawieniach deepseek-ocr NIE dziedziczy skali ramek
+        (
+            "własny model",
+            _det([80, 880, 920, 960], SYNTH_MARGIN),
+            "deepseek-ocr",
+            'vlm_endpoint_model = "inny/model-ocr"\n',
+        ),
+    ],
+)
+def test_real_render_cli_json_ambiguous_signal_no_warning_no_loss(
+    case: str,
+    reply: str,
+    preset: str,
+    extra_cfg: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pdf = tmp_path / "pusta.pdf"
+    _make_pdf(pdf, [])  # pusta, jasna strona — gdyby ramka była oceniana, byłoby ostrzeżenie
+
+    result, markdown, server = _cli_convert(
+        tmp_path, monkeypatch, pdf, reply, preset=preset, extra_cfg=extra_cfg
+    )
+
+    entry = _entry(result)
+    assert _unconfirmed(entry["warnings"]) == [], case
+    assert len(server.requests) == 1
+    body = "Przypis 1." if case == "krótki" else SYNTH_MARGIN
+    assert body in markdown, case
+
+
+def test_real_render_cli_json_degraded_gray_page_no_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Szary (zdegradowany) skan: obszar nie jest jasnym tłem — bez oceny, bez ostrzeżenia."""
+    pdf = tmp_path / "szary.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")], gray=0.55)
+
+    result, markdown, _ = _cli_convert(
+        tmp_path, monkeypatch, pdf, _det([80, 880, 920, 960], SYNTH_MARGIN)
+    )
+
+    assert _unconfirmed(_entry(result)["warnings"]) == []
+    assert SYNTH_MARGIN in markdown
+
+
+def test_real_render_cli_json_opt_in_norm1000_for_other_preset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Jawne włączenie skali 0-1000 dla ustawień bez znanej konwencji."""
+    pdf = tmp_path / "optin.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")])
+    reply = f"<|ref|>text<|/ref|><|det|>[[80, 880, 920, 960]]<|/det|>{SYNTH_MARGIN}"
+
+    result, markdown, _ = _cli_convert(
+        tmp_path,
+        monkeypatch,
+        pdf,
+        reply,
+        preset="paddleocr-vl",
+        extra_cfg='vlm_endpoint_det_boxes = "norm1000"\n',
+    )
+
+    (warning,) = _unconfirmed(_entry(result)["warnings"])
+    assert "Strona 1" in warning
+    assert SYNTH_MARGIN in markdown and "<|ref|>" not in markdown
+
+
+def test_real_render_cli_json_repetition_warning_has_no_text_preview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pętla: ponowienie i odrzucenie jak dotąd, ale ostrzeżenie bez podglądu treści."""
+    import pdf2md.engines  # noqa: F401
+    from pdf2md.cli.main import cli
+    from pdf2md.core.registry import engine_registry
+
+    pdf = tmp_path / "petla.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")])
+    cfg_dir = tmp_path / "cfg"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.toml").write_text(
+        f'[vlm_endpoint]\nvlm_endpoint_url = "{URL}"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(config, "_CONFIG_DIR", cfg_dir)
+    monkeypatch.setattr(config, "_CONFIG_FILE", cfg_dir / "config.toml")
+    monkeypatch.setattr(config, "_settings_cache", None)
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False: None)
+    monkeypatch.setattr(engine_registry, "_engines", [VLMEndpointEngine()])
+    server = FakeServer([_completion(SYNTH_LOOP), _completion(SYNTH_LOOP)])
+    monkeypatch.setattr(vlm_endpoint_engine.urllib.request, "urlopen", server)
+
+    result = CliRunner().invoke(
+        cli,
+        ["convert", str(pdf), "--engine", "vlm-endpoint", "-o", str(tmp_path / "p.md"), "--json"],
+    )
+
+    payload = json.loads(result.stdout)
+    (entry,) = payload["data"]["files"]
+    assert entry["status"] == "error"  # jedyna strona odrzucona → pusty wynik, jak dotąd
+    assert server.temperatures == [0.0, RETRY_TEMPERATURE]
+    repetition = [w for w in entry["warnings"] if "repetition" in w]
+    assert repetition and all(w.startswith("Strona 1:") for w in repetition)
+    for w in entry["warnings"]:
+        assert LOOP_MARK not in w and "Synteza" not in w
+
+
+# ── kontrola obrazu na obrazach generowanych Pillow (bez PyMuPDF) ───────────
+
+
+@pytest.mark.parametrize(
+    ("preset", "model", "det_boxes", "expected"),
+    [
+        ("deepseek-ocr", "", "", "norm1000"),
+        ("deepseek-ocr", PRESETS["deepseek-ocr"].model, "", "norm1000"),
+        ("deepseek-ocr", "inny/model-ocr", "", "off"),
+        ("deepseek-ocr", "inny/model-ocr", "norm1000", "norm1000"),
+        ("paddleocr-vl", "", "", "off"),
+        ("paddleocr-vl", "", "norm1000", "norm1000"),
+    ],
+)
+def test_det_boxes_custom_model_does_not_inherit_preset_scale(
+    monkeypatch: pytest.MonkeyPatch, preset: str, model: str, det_boxes: str, expected: str
+) -> None:
+    engine = _engine(
+        monkeypatch,
+        FakeServer([]),
+        vlm_endpoint_preset=preset,
+        vlm_endpoint_model=model,
+        vlm_endpoint_det_boxes=det_boxes,
+    )
+    assert engine.endpoint_config().det_boxes == expected
+
+
+def _page_image(path: Path, size: tuple[int, int] = (2000, 2667)) -> Any:
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(img)
+    # dwie „linie druku” (gęste pionowe kreski) z pustym pasem 40 px między nimi
+    for top in (400, 470):
+        for x in range(200, 1800, 9):
+            draw.rectangle((x, top, x + 3, top + 30), fill="black")
+    draw.rectangle((210, 449, 213, 451), fill="black")  # szum przy krawędzi pasa
+    img.save(path)
+    return img
+
+
+def _frag(px: tuple[int, int, int, int], size: tuple[int, int] = (2000, 2667)) -> Any:
+    from pdf2md.engines.page_image_check import BoxedFragment
+
+    w, h = size
+    return BoxedFragment(px[0] / w, px[1] / h, px[2] / w, px[3] / h, chars=60)
+
+
+def test_image_check_thin_band_exact_region(tmp_path: Path) -> None:
+    from pdf2md.engines.page_image_check import count_unsupported
+
+    png = tmp_path / "p.png"
+    _page_image(png)
+    # 4 px pasa między liniami (z jedną kropką szumu) → ostrzeżenie mimo druku tuż obok
+    assert count_unsupported(png, [_frag((200, 447, 1800, 451))]) == 1
+    # ramka na druku → potwierdzona; częściowo na druku → potwierdzona
+    assert count_unsupported(png, [_frag((200, 400, 1800, 430))]) == 0
+    assert count_unsupported(png, [_frag((200, 425, 1800, 445))]) == 0
+    # za niska (2 px) i za wąska → nie oceniamy
+    assert count_unsupported(png, [_frag((200, 447, 1800, 449))]) == 0
+    assert count_unsupported(png, [_frag((900, 447, 950, 451))]) == 0
+    # krótki fragment → nie oceniamy
+    short = _frag((200, 447, 1800, 451))
+    assert count_unsupported(png, [type(short)(short.x0, short.y0, short.x1, short.y1, 5)]) == 0
+
+
+def test_image_check_low_contrast_and_unreadable_skip(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from pdf2md.engines.page_image_check import count_unsupported
+
+    gray = tmp_path / "g.png"
+    Image.new("L", (2000, 2667), 150).save(gray)
+    assert count_unsupported(gray, [_frag((200, 2400, 1800, 2600))]) == 0
+    # Blady druk na jasnym papierze nie jest dowodem pustej ramki.
+    from PIL import ImageDraw
+
+    faint = Image.new("L", (2000, 2667), 252)
+    ImageDraw.Draw(faint).text((220, 2440), SYNTH_LATIN, fill=215, font_size=42)
+    faint.save(gray)
+    assert count_unsupported(gray, [_frag((200, 2400, 1800, 2500))]) == 0
+    broken = tmp_path / "b.png"
+    broken.write_bytes(b"nie obraz")
+    assert count_unsupported(broken, [_frag((200, 2400, 1800, 2600))]) == 0
+
+
+def test_image_check_work_is_bounded_per_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    from pdf2md.engines import page_image_check
+
+    png = tmp_path / "w.png"
+    Image.new("L", (2000, 2667), 255).save(png)
+    crops: list[int] = []
+    real = page_image_check._is_unsupported
+
+    def counting(gray: Any, box: tuple[int, int, int, int]) -> bool:
+        crops.append((box[2] - box[0]) * (box[3] - box[1]))
+        return real(gray, box)
+
+    monkeypatch.setattr(page_image_check, "_is_unsupported", counting)
+    band = _frag((0, 0, 2000, 500))  # 1 mln px na fragment
+    count = page_image_check.count_unsupported(png, [band] * page_image_check.MAX_FRAGMENTS)
+    assert count == len(crops) < page_image_check.MAX_FRAGMENTS
+    assert sum(crops) <= page_image_check.MAX_PAGE_PIXELS
+    # obszar większy niż limit na obszar → pominięty bez pracy
+    crops.clear()
+    assert page_image_check.count_unsupported(png, [_frag((0, 0, 2000, 2667))]) == 0
+    assert crops == []
 
 
 # ── CLI end-to-end (atrapa HTTP + atrapa renderu) ───────────────────────────

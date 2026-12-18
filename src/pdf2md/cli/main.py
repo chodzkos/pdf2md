@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, cast
 import click
 from pydantic import ValidationError
 from rich.console import Console
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
@@ -1353,6 +1354,10 @@ def convert(
                         warnings=warnings,
                     )
                 )
+                if not json_mode:
+                    # Ostrzeżenia stron (np. brak potwierdzenia w obrazie) widać też bez --json.
+                    for warning in warnings:
+                        out.print(f"[yellow]Uwaga:[/] {escape(path.name)}: {escape(warning)}")
                 if verbose:
                     out.print(f"[green]Zapisano:[/] {exported_path}")
             except Exception as exc:

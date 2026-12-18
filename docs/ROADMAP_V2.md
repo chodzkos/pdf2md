@@ -147,7 +147,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E05 | Usunięcie olmOCR | E03 | zrobione (PR #124) |
 | E06 | PyMuPDF 2.2 i lekki OCR | E04 | zrobione (PR #125) |
 | E07 | Dostawca LLM zgodny z OpenAI (własny adres) | E03 | zrobione (PR #126) |
-| E08 | Silnik „VLM-OCR przez endpoint” | E04 | do zrobienia |
+| E08 | Silnik „VLM-OCR przez endpoint” | E04 | PR #131 — do audytu |
 | E09 | MinerU 4.x | E04 | do zrobienia |
 | E10 | Silnik LiteParse (OCRia-nano) | E04 | do zrobienia |
 | E11 | Docling: język OCR i aktualizacja | E04 | do zrobienia |
@@ -276,10 +276,16 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
   **Strażnik pętli:** strona, której wynik zawiera powtarzające się długie fragmenty albo osiąga limit
   tokenów, jest ponawiana raz, a potem oznaczana jako nieudana (ostrzeżenie z numerem strony) — nigdy
   po cichu doklejana. Postęp i anulowanie jak dotychczas.
-- **Poza zakresem:** uruchamianie serwera modelu; pełny pipeline PaddleOCR z modelem układu.
-- **Definicja ukończenia:** testy na atrapie HTTP z nagranymi odpowiedziami z dodatku C (w tym pętla
-  i zmyślony tekst) — strażnik je wykrywa; alias `paddleocr-vl` zachowuje stare klucze konfiguracji.
-- **Dowód wykonawczy:** brak (wymaga modelu) — próbę na serwerze robi właściciel.
+- **Poza zakresem:** uruchamianie serwera modelu, pełny pipeline PaddleOCR, niezależny OCR wycinka i ocena prawdziwości tekstu.
+- **Definicja ukończenia:** pętla po drugim niepowodzeniu nie trafia do wyniku. Przed czyszczeniem
+  odpowiedzi silnik wiąże fragment z ramką o znanej skali. Gdy na obrazie w tej ramce wyraźnie
+  brakuje śladów druku, wynik zawiera ostrzeżenie „brak potwierdzenia fragmentu w obrazie”
+  z numerem strony (także w JSON). Jest to udana konwersja, bez usuwania tekstu i bez ponowienia.
+  Brak ramki, nieznana skala lub niejednoznaczny pomiar nie są podstawą do ostrzeżenia. Decyzja
+  nie zależy od alfabetu. Alias `paddleocr-vl` zachowuje stare klucze konfiguracji.
+- **Weryfikacja:** wygenerowane strony kontrolne: prawie pusty margines, poprawnie obramowany druk
+  (w tym CJK), przesunięta ramka. Lokalna próba z dodatku C uzupełnia testy; do repozytorium
+  nie trafiają prywatne obrazy ani teksty. Odtworzenie odpowiedzi nie jest uruchomieniem modelu.
 
 #### E09 — MinerU 4.x
 

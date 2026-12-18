@@ -54,4 +54,5 @@ class PaddleOCRVLEngine(VLMEndpointEngine):
             max_tokens=_PRESET.max_tokens,
             timeout=float(getattr(s, "paddleocr_vl_timeout", 120.0) or 120.0),
             preset=_PRESET.key,
+            det_boxes=_PRESET.det_boxes,  # konwencja ramek nieznana → bez sprawdzania obrazu
         )

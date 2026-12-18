@@ -220,23 +220,19 @@ do `md_pages/`. Gdy wszystkie strony sa nieudane, wynik jest pusty i obowiazuje 
 pustego wyniku (`--allow-empty`). Blad sieci/HTTP przerywa caly plik (jak w v1). Anulowanie
 (GUI) dziala na granicy strony i przed ponowieniem; postep raportuje dziennik (`strona N…`).
 
-**Limit:** straznik nie widzi obrazu strony. Plynny, zmyslony tekst bez powtorzen przechodzi:
-odpowiedz z `finish_reason=stop` i ponizej limitu tokenow jest przyjmowana w jednej probie, bez
-ostrzezenia i bez wpisu w `failed_pages`. To obecne zachowanie utrwala test
-`test_real_render_synthetic_fluent_invention_accepted_known_limit` — zmyslen straznik **nie**
-wykrywa.
+**Ramka fragmentu a obraz.** Przed usunięciem znaczników `<|det|>` silnik wiąże tekst z ramką.
+Przy znanej skali porównuje obszar z obrazem wysłanym do endpointu. Jeżeli długiemu fragmentowi
+odpowiada niemal pusty, jasny obszar, pojawia się „Strona N: brak potwierdzenia fragmentu w obrazie”
+(także w `data.files[].warnings` w `--json`). Tekst zostaje w Markdownie; ostrzeżenie samo w sobie
+nie powoduje ponowienia, dopisania strony do `failed_pages` ani niepowodzenia konwersji.
 
-Ostrzezenie o odrzuconej stronie (takze w `ocr_json/page_NNNN.json`) zawiera do 80 znakow
-podgladu powtarzanego fragmentu; do Markdownu i `md_pages/` odrzucona tresc nie trafia.
+To kontrola położenia, nie odczyt znaków. Przesunięta ramka może wskazać pusty margines nawet dla
+poprawnego tekstu. Alfabet nie wpływa na decyzję. Brak ramki, nieznana skala lub niejednoznaczny
+pomiar nie powodują ostrzeżenia. Kod nie wykonuje niezależnego OCR wycinka. Diagnostyka ramki
+i pętli nie cytuje tekstu strony.
 
-**Stan sprawdzenia (uczciwie):** testy (`tests/unit/test_vlm_endpoint_engine.py`,
-`tests/unit/test_vlm_page_guard.py`) uzywaja wylacznie **syntetycznych** odpowiedzi i atrapy
-HTTP. Dwa testy `test_real_render_*` renderuja prawdziwa strone
-`tests/fixtures/test_text_1page.pdf` produkcyjnym `iter_page_batches` (PyMuPDF) i sprawdzaja, ze
-do atrapy HTTP trafia PNG tej strony o oczekiwanych wymiarach; w CI biegna w zadaniu „bench”
-(z dodatkiem `pymupdf`), bez PyMuPDF sa pomijane. Nagrane odpowiedzi modeli z dodatku C `ROADMAP_V2.md` sa prywatne i nie byly uzyte — testy
-na nich, oraz proba z prawdziwym serwerem (PaddleOCR-VL, DeepSeek-OCR, Chandra), naleza do
-wlasciciela. Nie wiadomo jeszcze, czy prompt `chandra` daje na prawdziwym modelu oczekiwany HTML.
+Testy z atrapą HTTP używają publicznych lub wygenerowanych stron, w tym druku CJK. Nie wymagają
+serwera modelu; przypadki renderowania używają PyMuPDF.
 
 ## PaddleOCR-VL (alias `vlm-endpoint`)
 

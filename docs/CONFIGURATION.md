@@ -101,6 +101,7 @@ vlm_endpoint_model = ""
 vlm_endpoint_prompt = ""
 vlm_endpoint_max_tokens = 0
 vlm_endpoint_cleanup = ""
+vlm_endpoint_det_boxes = ""
 vlm_endpoint_timeout = 120.0
 
 [api_keys]
@@ -253,6 +254,7 @@ strony i stan sprawdzenia: [ENGINES.md](ENGINES.md#vlm-endpoint-vlm-endpoint)).
 | `vlm_endpoint_prompt` | str | `""` | Prompt; pusty = z ustawień modelu. |
 | `vlm_endpoint_max_tokens` | int | `0` | `max_tokens` w żądaniu; 0 = nie wysyłaj (limit serwera). Ucięcie i tak jest wykrywane. |
 | `vlm_endpoint_cleanup` | str | `""` | Czyszczenie wyniku: puste (z ustawień modelu), `none`, `text`, `html`. |
+| `vlm_endpoint_det_boxes` | str | `""` | Konwencja ramek: puste = z modelu (bez kontroli przy nieznanej skali), `off` = bez kontroli, `norm1000` = współrzędne 0–1000 względem strony. Ustaw `norm1000` tylko wtedy, gdy znasz konwencję endpointu. |
 | `vlm_endpoint_timeout` | float | `120.0` | Limit czasu odpowiedzi na stronę w sekundach (> 0). |
 
 `[paddleocr_vl]` to klucze aliasu `paddleocr-vl` (bez zmian względem v1): `paddleocr_vl_url`

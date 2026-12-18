@@ -8,8 +8,9 @@ Dwie warstwy kontroli pojedynczej strony zwróconej przez endpoint zgodny z Open
 2. `check_page_text()` / `find_repeated_span()` — czy tekst strony nie wpadł w pętlę
    (ten sam długi fragment powtórzony wiele razy z rzędu).
 
-LIMIT: strażnik nie zna obrazu strony. Płynny, zmyślony tekst bez powtórzeń przechodzi —
-tego nie da się wykryć z samego tekstu.
+LIMIT: ten moduł nie zna obrazu strony. Płynny, zmyślony tekst bez powtórzeń przechodzi —
+tego nie da się wykryć z samego tekstu. Zachowawczą kontrolę długich fragmentów z ramką
+`<|det|>` względem renderu strony (tylko ostrzeżenie) robi `page_image_check`.
 
 Koszt wykrywania pętli jest ograniczony: O(n · MAX_UNIT_TOKENS) porównań liczb całkowitych
 na poziomie słów i O(m · MAX_UNIT_CHARS) na poziomie znaków (tylko w długich ciągach bez
@@ -214,5 +215,9 @@ def check_page_text(text: str) -> None:
     """Rzuć `PageRejected(REASON_REPETITION)`, gdy tekst strony zawiera pętlę powtórzeń."""
     span = find_repeated_span(text)
     if span is not None:
-        preview = span if len(span) <= 80 else span[:77] + "..."
-        raise PageRejected(REASON_REPETITION, f"powtarzany fragment: {preview!r}")
+        # Bez cytatu: szczegół trafia do ostrzeżeń, `--json`, dziennika i `ocr_json/`, a treść
+        # strony może być prywatna. Podajemy tylko długość powtarzanej jednostki.
+        raise PageRejected(
+            REASON_REPETITION,
+            f"jednostka {len(span)} znaków powtórzona co najmniej {MIN_COPIES} razy",
+        )

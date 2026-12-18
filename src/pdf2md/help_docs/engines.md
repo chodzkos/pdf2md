@@ -13,8 +13,9 @@
 **VLM Endpoint** jest domyślnie wyłączony: pusty `vlm_endpoint_url` = żadnych połączeń. Każda
 strona przechodzi przez strażnika: strona z pętlą powtórzeń albo uciętą limitem tokenów jest
 ponawiana raz, a potem oznaczana jako nieudana (ostrzeżenie `Strona N: …`) i pomijana w wyniku.
-**Ograniczenie:** strażnik nie widzi obrazu — płynny, zmyślony tekst bez powtórzeń, zakończony
-normalnie, przechodzi bez ostrzeżenia. Szczegóły: `docs/ENGINES.md`.
+Przy ramce o znanej skali silnik może ostrzec o braku potwierdzenia fragmentu w obrazie.
+Ostrzeżenie zawiera numer strony, także w `--json`; tekst zostaje w wyniku. To nie jest
+weryfikacja treści przez drugi OCR. Szczegóły: `docs/ENGINES.md`.
 
 Silniki dzielą się na trzy grupy: **główne** (PyMuPDF4LLM / Marker / Docling — działają
 wszędzie), **Surya** (GPU, ale dzieli środowisko projektu — działa też pod Windows) oraz

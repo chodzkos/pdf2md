@@ -16,12 +16,15 @@ Dwa kroki:
 2. `count_unsupported()` - na obrazie strony (ten sam PNG, który poszedł do serwera) sprawdza
    DOKŁADNY obszar ramki (bez powiększania - sąsiedni druk nie może „potwierdzić” fragmentu)
    długich fragmentów. Obszar dzielimy na `CELLS` poziomych komórek i liczymy histogram
-   jasności (Pillow) każdej z nich. Fragment jest „niepotwierdzony”, gdy obszar jest jasnym
-   papierem, a druk występuje najwyżej w `MAX_NOISE_CELLS` komórkach (rzadki szum przy
-   krawędzi). Kryterium nie zależy od pisma ani języka.
+   jasności (Pillow) każdej z nich. Tło komórki to mediana JEJ jasności, a druk to piksele
+   co najmniej `INK_CONTRAST` poziomów ciemniejsze od tego tła - jasnoszary druk na białym
+   papierze nadal jest drukiem, a papier o jasności zmiennej wzdłuż obszaru nie udaje druku.
+   Fragment jest „niepotwierdzony”, gdy druk występuje najwyżej w `MAX_NOISE_CELLS`
+   komórkach (rzadki szum przy krawędzi). Kryterium nie zależy od pisma ani języka.
 
 Zachowawczo: obszar niższy niż `MIN_REGION_HEIGHT` px lub węższy niż `MIN_REGION_WIDTH` px,
-szary/ciemny obszar, nieczytelny lub zbyt duży obraz → „nie sprawdzono”, bez ostrzeżenia.
+komórka o tle ciemniejszym niż `BACKGROUND_MIN` (szary/zdegradowany skan), nieczytelny lub
+zbyt duży obraz → „nie sprawdzono”, bez ostrzeżenia.
 Praca jest ograniczona: `MAX_REGION_PIXELS` na obszar i `MAX_PAGE_PIXELS` na stronę.
 Wynik służy WYŁĄCZNIE do ostrzeżenia; treść strony nigdy nie jest odrzucana ani zmieniana.
 """
@@ -48,13 +51,12 @@ _NORM1000_SCALE = 1000.0
 MIN_FRAGMENT_CHARS = 30
 #: Najwięcej fragmentów z ramką branych z jednej strony.
 MAX_FRAGMENTS = 400
-#: Piksel druku / papieru (skala szarości 0-255).
-# Uwzględnij także blady druk na jasnym papierze. Niedoszacowanie pustki jest
-# bezpieczniejsze niż ostrzeżenie dla poprawnie obramowanego tekstu.
-INK_MAX = 220
-PAPER_MIN = 225
-#: Obszar jest jasnym papierem, gdy co najmniej taki ułamek pikseli to papier.
-MIN_PAPER_FRACTION = 0.97
+#: Progi są WZGLĘDNE wobec tła komórki (mediana jej jasności, skala 0-255), nie stałe.
+#: Tło komórki ciemniejsze niż `BACKGROUND_MIN` = szary / zdegradowany skan → nie oceniamy.
+BACKGROUND_MIN = 200
+#: Piksel druku: ciemniejszy od tła komórki o co najmniej tyle poziomów (np. druk 230/255
+#: na bieli); mniejsze różnice to faktura papieru i szum skanu.
+INK_CONTRAST = 20
 #: Liczba poziomych komórek obszaru.
 CELLS = 16
 #: Komórka „z drukiem”: ponad tyle pikseli druku i ponad taki ułamek komórki.
@@ -146,21 +148,31 @@ def _region(frag: BoxedFragment, width: int, height: int) -> tuple[int, int, int
     return x0, y0, x1, y1
 
 
+def _median(hist: list[int]) -> int:
+    """Mediana jasności z histogramu (tło komórki: papieru jest więcej niż druku)."""
+    half = sum(hist) / 2
+    seen = 0
+    for level, n in enumerate(hist):
+        seen += n
+        if seen >= half:
+            return level
+    return 0
+
+
 def _is_unsupported(gray: Image.Image, box: tuple[int, int, int, int]) -> bool:
-    """True = obszar jasny i bez druku (poza rzadkim szumem); inaczej False."""
+    """True = jasny obszar z drukiem najwyżej w `MAX_NOISE_CELLS` komórkach; inaczej False."""
     x0, y0, x1, y1 = box
-    h = y1 - y0
-    ink_cells = paper = 0
+    ink_cells = 0
     for i in range(CELLS):
         cx0 = x0 + (x1 - x0) * i // CELLS
         cx1 = x0 + (x1 - x0) * (i + 1) // CELLS
         hist = gray.crop((cx0, y0, cx1, y1)).histogram()
-        ink = sum(hist[: INK_MAX + 1])
-        paper += sum(hist[PAPER_MIN:])
-        if ink > max(CELL_INK_MIN_PIXELS, CELL_INK_FRACTION * (cx1 - cx0) * h):
+        bg = _median(hist)
+        if bg < BACKGROUND_MIN:
+            return False  # szary / ciemny skan albo komórka pełna druku - nie oceniamy
+        ink = sum(hist[: bg - INK_CONTRAST + 1])  # piksele >= INK_CONTRAST ciemniejsze od tła
+        if ink > max(CELL_INK_MIN_PIXELS, CELL_INK_FRACTION * (cx1 - cx0) * (y1 - y0)):
             ink_cells += 1
-    if paper < MIN_PAPER_FRACTION * (x1 - x0) * h:
-        return False  # szary / ciemny / niski kontrast - nie oceniamy
     return ink_cells <= MAX_NOISE_CELLS
 
 

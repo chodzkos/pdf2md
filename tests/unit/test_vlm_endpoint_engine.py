@@ -731,18 +731,25 @@ def _make_pdf(
     *,
     gray: float = 1.0,
     specks: tuple[tuple[float, float], ...] = (),
+    ink: float = 0.0,
+    more_pages: tuple[list[tuple[str, float, str]], ...] = (),
 ) -> None:
     """Strona PAGE_W x PAGE_H z liniami (tekst, y linii bazowej, czcionka); opcjonalnie szare
-    tło i drobne kropki szumu (x, y) w punktach."""
+    tło, drobne kropki szumu (x, y) w punktach, szarość druku `ink` (0 = czerń, 1 = biel)
+    i kolejne strony (`more_pages`, ten sam format linii)."""
     pymupdf = _require_pymupdf()
     doc = pymupdf.open()
     page = doc.new_page(width=PAGE_W, height=PAGE_H)
     if gray < 1.0:
         page.draw_rect(page.rect, color=None, fill=(gray, gray, gray))
     for text, baseline, font in lines:
-        page.insert_text((36, baseline), text, fontname=font, fontsize=14)
+        page.insert_text((36, baseline), text, fontname=font, fontsize=14, color=(ink,) * 3)
     for x, y in specks:
         page.draw_rect(pymupdf.Rect(x, y, x + 0.6, y + 0.6), color=None, fill=(0, 0, 0))
+    for extra in more_pages:
+        next_page = doc.new_page(width=PAGE_W, height=PAGE_H)
+        for text, baseline, font in extra:
+            next_page.insert_text((36, baseline), text, fontname=font, fontsize=14)
     doc.save(str(path))
     doc.close()
 
@@ -766,19 +773,18 @@ def _det(box: list[int], text: str, label: str = "text") -> str:
     return f"<|det|>{label} [{box[0]}, {box[1]}, {box[2]}, {box[3]}]<|/det|>{text}\n"
 
 
-def _cli_convert(
+def _cli_env(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    pdf: Path,
-    reply: str,
+    replies: list[Any],
     *,
     preset: str = "deepseek-ocr",
     extra_cfg: str = "",
-    json_mode: bool = True,
-) -> tuple[Any, str, FakeServer]:
-    """`pdf2md convert --engine vlm-endpoint` z prawdziwym renderem i atrapą HTTP."""
+    engines: list[Any] | None = None,
+) -> FakeServer:
+    """Środowisko CLI: config z `vlm_endpoint_url`, zarejestrowane silniki, atrapa HTTP,
+    zablokowane gniazda i prawdziwy render (`iter_page_batches`)."""
     import pdf2md.engines  # noqa: F401
-    from pdf2md.cli.main import cli
     from pdf2md.core.registry import engine_registry
 
     _require_pymupdf()
@@ -800,16 +806,37 @@ def _cli_convert(
     monkeypatch.setattr(config, "_CONFIG_FILE", cfg_dir / "config.toml")
     monkeypatch.setattr(config, "_settings_cache", None)
     monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False: None)
-    monkeypatch.setattr(engine_registry, "_engines", [VLMEndpointEngine()])
-    server = FakeServer([_completion(reply)])
+    monkeypatch.setattr(engine_registry, "_engines", engines or [VLMEndpointEngine()])
+    server = FakeServer([r if isinstance(r, BaseException) else _completion(r) for r in replies])
     monkeypatch.setattr(vlm_endpoint_engine.urllib.request, "urlopen", server)
+    return server
 
-    out = tmp_path / f"{pdf.stem}.md"
+
+def _cli_convert(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pdf: Path,
+    reply: str | list[Any],
+    *,
+    preset: str = "deepseek-ocr",
+    extra_cfg: str = "",
+    json_mode: bool = True,
+    out: Path | None = None,
+    expect_exit: int = 0,
+) -> tuple[Any, str, FakeServer]:
+    """`pdf2md convert --engine vlm-endpoint` z prawdziwym renderem i atrapą HTTP
+    (`reply` = odpowiedź na stronę 1 albo lista odpowiedzi na kolejne żądania)."""
+    from pdf2md.cli.main import cli
+
+    replies = [reply] if isinstance(reply, str) else list(reply)
+    server = _cli_env(tmp_path, monkeypatch, replies, preset=preset, extra_cfg=extra_cfg)
+    out = out or tmp_path / f"{pdf.stem}.md"
     args = ["convert", str(pdf), "--engine", "vlm-endpoint", "-o", str(out)]
     result = CliRunner().invoke(cli, [*args, "--json"] if json_mode else args)
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == expect_exit, result.output
     _assert_real_generated_png(_png_payloads(server)[0], pdf)
-    return result, out.read_text(encoding="utf-8"), server
+    markdown = out.read_text(encoding="utf-8") if expect_exit == 0 else ""
+    return result, markdown, server
 
 
 def _assert_real_generated_png(payload: bytes, pdf: Path) -> None:
@@ -1262,3 +1289,505 @@ def test_cli_convert_vlm_endpoint_end_to_end(
     assert SYNTH_PAGE_1 in written
     assert LOOP_MARK not in written
     assert server.requests[0]["body"]["messages"][0]["content"][1]["text"] == "Free OCR."
+
+
+# ── regresje audytu E08 ──────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("existing", [True, False], ids=["istniejacy-plik", "nowy-plik"])
+def test_real_render_cli_json_two_blank_ocr_pages_is_empty_output(
+    existing: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dwie strony z samymi białymi znakami: separatory stron nie mogą udawać treści —
+    bez --allow-empty kod 1 i empty_output; istniejący plik nietknięty, nowy nie powstaje."""
+    pdf = tmp_path / "puste.pdf"
+    _make_pdf(pdf, [], more_pages=([],))
+    out = tmp_path / "wynik.md"
+    previous = b"poprzedni wynik \xff\xfe bez zmian\n"
+    if existing:
+        out.write_bytes(previous)
+
+    result, _, server = _cli_convert(
+        tmp_path, monkeypatch, pdf, ["  \n\t ", "\n\n"], out=out, expect_exit=1
+    )
+
+    assert len(server.requests) == 2  # obie strony naprawdę przeszły przez OCR
+    payload = json.loads(result.stdout)
+    (entry,) = payload["data"]["files"]
+    assert entry["status"] == "error"
+    assert entry["error"]["code"] == "empty_output"
+    assert entry["chars"] == 0
+    if existing:
+        assert out.read_bytes() == previous
+    else:
+        assert not out.exists()
+
+
+def test_blank_pages_add_no_separator(
+    monkeypatch: pytest.MonkeyPatch, pages: Callable[[int], list[Path]], tmp_path: Path
+) -> None:
+    pages(3)
+    server = FakeServer([_completion(" \n"), _completion(SYNTH_PAGE_2), _completion("\t")])
+    result = _engine(monkeypatch, server).convert(str(tmp_path / "doc.pdf"))
+    # pusta strona nie dokłada separatora; jedyna treść bez „---”
+    assert result.markdown == SYNTH_PAGE_2
+    assert result.pages == 3
+
+    pages(2)
+    server = FakeServer([_completion(" \n"), _completion("\n\n")])
+    result = _engine(monkeypatch, server).convert(str(tmp_path / "doc.pdf"))
+    assert result.markdown == ""
+    assert result.pages == 2
+
+
+def test_real_render_cli_scan_json_vlm_endpoint_reports_source_pages_and_warnings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`pdf2md scan --json` z profilem `ocr.engine: vlm-endpoint` i wyłączoną korektą:
+    strona 1 — długi fragment z ramką na pustym marginesie (ostrzeżenie, treść zostaje),
+    strona 2 — pętla dwa razy (pominięta). Liczba stron = strony źródła, nie pliki md."""
+    from pdf2md.cli.main import cli
+    from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
+
+    pdf = tmp_path / "skan.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")], more_pages=([(SYNTH_LATIN.upper(), 72, "helv")],))
+    page_1 = _det(_norm_box(pdf, SYNTH_LATIN), SYNTH_LATIN) + _det(
+        [80, 880, 920, 960], SYNTH_MARGIN
+    )
+    profile = tmp_path / "vlm-endpoint.yaml"
+    profile.write_text(
+        "name: vlm-endpoint-test\ndpi: 100\nocr: {engine: vlm-endpoint}\n"
+        "llm_cleanup: {enabled: false}\n"
+        "output: {markdown: true, epub: false, quality_report: false}\n",
+        encoding="utf-8",
+    )
+    server = _cli_env(
+        tmp_path,
+        monkeypatch,
+        [page_1, SYNTH_LOOP, SYNTH_LOOP],
+        engines=[VLMEndpointEngine(), ScanPipelineEngine()],
+    )
+    results: list[Any] = []
+    real_convert = ScanPipelineEngine.convert
+
+    def capture(self: Any, pdf_path: str, **kwargs: object) -> Any:
+        results.append(real_convert(self, pdf_path, **kwargs))
+        return results[-1]
+
+    monkeypatch.setattr(ScanPipelineEngine, "convert", capture)
+    out_dir = tmp_path / "wynik"
+
+    result = CliRunner().invoke(
+        cli, ["scan", str(pdf), "--profile", str(profile), "-o", str(out_dir), "--json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    # 3 wywołania HTTP: strona 1 raz, strona 2 — próba + jedno ponowienie
+    assert len(server.requests) == 3
+    assert server.temperatures == [0.0, 0.0, RETRY_TEMPERATURE]
+    first, second, third = _png_payloads(server)
+    _assert_real_generated_png(first, pdf)
+    assert second == third != first
+    entry = json.loads(result.stdout)["data"]["file"]
+    assert entry["status"] == "ok"
+    assert entry["pages"] == 2  # strony źródła, nie liczba udanych plików md
+    warnings = entry["warnings"]
+    numbered = [w for w in warnings if w.startswith("Strona ")]
+    assert len(numbered) == 2, warnings
+    assert numbered[0].startswith("Strona 1:") and UNCONFIRMED in numbered[0]
+    assert numbered[1].startswith("Strona 2:") and "repetition" in numbered[1]
+    assert len(warnings) == len(set(warnings))  # bez podwójnego raportowania
+    assert sum("strony: 2" in w for w in warnings) == 1
+    for w in warnings:
+        assert LOOP_MARK not in w and "Synteza" not in w and "pokrycia" not in w
+    book = (out_dir / "book.md").read_text(encoding="utf-8")
+    assert SYNTH_LATIN in book and SYNTH_MARGIN in book  # pełna strona 1
+    assert LOOP_MARK not in book and SYNTH_LATIN.upper() not in book  # strona 2 pominięta
+    assert entry["chars"] == len(book)
+    # metadane OCR przeniesione z silnika strony
+    (scan_result,) = results
+    assert scan_result.pages == 2
+    assert scan_result.metadata["failed_pages"] == [2]
+    ocr = scan_result.metadata["ocr"]
+    assert ocr["engine"] == VLMEndpointEngine.name
+    assert ocr["pages"] == 2
+    assert ocr["model"] == PRESETS["deepseek-ocr"].model
+    assert ocr["preset"] == "deepseek-ocr"
+
+
+@pytest.mark.parametrize(
+    ("existing", "allow_empty"),
+    [(True, False), (True, True), (False, False), (False, True)],
+    ids=["istniejacy", "istniejacy-allow-empty", "nowy", "nowy-allow-empty"],
+)
+def test_real_render_cli_scan_json_fatal_http_error_after_page_1_fails_without_export(
+    existing: bool, allow_empty: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """HTTP 500 po przyjętej stronie 1 to błąd krytyczny silnika: `scan --json` kończy się
+    kodem 1 z błędem w JSON, częściowe md_pages nie trafiają do book.md (istniejący plik
+    bajtowo bez zmian, nowy nie powstaje — także z `--allow-empty`), work/ sprzątnięty."""
+    from pdf2md.cli.main import cli
+    from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
+
+    pdf = tmp_path / "skan.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")], more_pages=([(SYNTH_LATIN.upper(), 72, "helv")],))
+    page_1 = _det(_norm_box(pdf, SYNTH_LATIN), SYNTH_LATIN)
+    profile = tmp_path / "vlm-endpoint.yaml"
+    profile.write_text(
+        "name: vlm-endpoint-test\ndpi: 100\nocr: {engine: vlm-endpoint}\n"
+        "llm_cleanup: {enabled: false}\n"
+        "output: {markdown: true, epub: false, quality_report: false}\n",
+        encoding="utf-8",
+    )
+    err = urllib.error.HTTPError(
+        f"{URL}/chat/completions",
+        500,
+        "boom",
+        {},
+        BytesIO(b"model crashed"),  # type: ignore[arg-type]
+    )
+    server = _cli_env(
+        tmp_path, monkeypatch, [page_1, err], engines=[VLMEndpointEngine(), ScanPipelineEngine()]
+    )
+    out_dir = tmp_path / "wynik"
+    book = out_dir / "book.md"
+    previous = "# Poprzedni przebieg\n\nTreść sprzed awarii.\n".encode()
+    if existing:
+        out_dir.mkdir()
+        book.write_bytes(previous)
+
+    args = ["scan", str(pdf), "--profile", str(profile), "-o", str(out_dir), "--json"]
+    result = CliRunner().invoke(cli, [*args, "--allow-empty"] if allow_empty else args)
+
+    assert result.exit_code == 1, result.output
+    assert len(server.requests) == 2  # strona 1 przyjęta, strona 2 → HTTP 500
+    _assert_real_generated_png(_png_payloads(server)[0], pdf)
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False
+    assert payload["exit_code"] == 1
+    assert payload["error"]
+    entry = payload["data"]["file"]
+    assert entry["status"] == "error"
+    assert "HTTP 500" in entry["error"]["message"]
+    if existing:
+        assert book.read_bytes() == previous
+    else:
+        assert not book.exists()
+    assert not (out_dir / "book.epub").exists()
+    assert not (out_dir / "report.html").exists()
+    assert not list(out_dir.glob("pdf2md_scanpipe_*"))  # work/ sprzątnięty
+
+
+def test_scan_pipeline_other_ocr_engine_without_ocr_metadata_compatible(
+    tmp_path: Path,
+) -> None:
+    """Silnik OCR bez ostrzeżeń/`failed_pages` (np. Surya): zachowanie jak dotąd."""
+    from pdf2md.engines.base import ConversionResult
+    from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
+
+    class _PlainOCR:
+        name = "Plain OCR"
+
+        def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+            md_dir = Path(str(kwargs["output_dir"])) / "md_pages"
+            md_dir.mkdir(parents=True)
+            (md_dir / "page_0001.md").write_text(SYNTH_PAGE_1, encoding="utf-8")
+            return ConversionResult(markdown=SYNTH_PAGE_1, engine_used=self.name, pages=1)
+
+    result = ScanPipelineEngine().convert(
+        str(tmp_path / "x.pdf"),
+        ocr_engine=_PlainOCR(),
+        output_dir=str(tmp_path / "out"),
+        profile={"output": {"markdown": True, "epub": False}},
+    )
+
+    assert result.pages == 1
+    assert result.warnings == []
+    assert result.metadata["failed_pages"] == []
+    assert result.metadata["ocr"]["engine"] == "Plain OCR"
+    assert "Syntetyczna strona pierwsza." in result.markdown
+
+
+@pytest.mark.parametrize("shifted", [False, True], ids=["dokladna", "przesunieta"])
+@pytest.mark.parametrize(
+    ("text", "font", "needle"),
+    [(SYNTH_LATIN, "helv", SYNTH_LATIN), (SYNTH_CJK * 2, "china-s", SYNTH_CJK)],
+    ids=["latin", "cjk"],
+)
+def test_real_render_cli_json_light_gray_print_alone_no_warnings(
+    text: str,
+    font: str,
+    needle: str,
+    shifted: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sam druk w szarości 230/255 na białym papierze, ramka z faktycznego położenia tekstu
+    w PDF (także lekko przesunięta): żadnych ostrzeżeń, treść zachowana."""
+    from PIL import Image
+
+    pdf = tmp_path / "jasny.pdf"
+    _make_pdf(pdf, [(text, 72, font)], ink=230 / 255)
+    printed = _norm_box(pdf, needle)
+    x0, y0, x1, y1 = printed
+    if shifted:
+        dx, dy = (x1 - x0) // 50, (y1 - y0) // 3
+        printed = [x0 + dx, y0 + dy, min(1000, x1 + dx), y1 + dy]
+
+    result, markdown, server = _cli_convert(tmp_path, monkeypatch, pdf, _det(printed, text))
+
+    # render naprawdę zawiera jasnoszary druk 230/255 w ramce (nie czerń, nie pusto)
+    img = Image.open(BytesIO(_png_payloads(server)[0])).convert("L")
+    w, h = img.size
+    crop = img.crop((x0 * w // 1000, y0 * h // 1000, x1 * w // 1000, y1 * h // 1000))
+    levels = [level for level, n in enumerate(crop.histogram()) if n]
+    assert 226 <= levels[0] <= 234 and levels[-1] == 255
+    entry = _entry(result)
+    assert entry["warnings"] == []
+    assert text in markdown and entry["chars"] == len(markdown)
+
+
+def test_real_render_cli_json_light_gray_print_almost_empty_margin_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kontrola: ta sama strona z drukiem 230/255, a druga ramka na marginesie z jedną kropką
+    szumu — dokładnie jedno ostrzeżenie (margines), obie treści zachowane."""
+    pdf = tmp_path / "jasny-margines.pdf"
+    speck = (0.5 * PAGE_W, 0.92 * PAGE_H)
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")], ink=230 / 255, specks=(speck,))
+    reply = _det(_norm_box(pdf, SYNTH_LATIN), SYNTH_LATIN) + _det([80, 880, 920, 960], SYNTH_MARGIN)
+
+    result, markdown, _ = _cli_convert(tmp_path, monkeypatch, pdf, reply)
+
+    (warning,) = _unconfirmed(_entry(result)["warnings"])
+    assert "Strona 1" in warning and "(1 fragment " in warning  # tylko margines
+    assert SYNTH_LATIN in markdown and SYNTH_MARGIN in markdown
+
+
+def test_image_check_relative_to_local_background(tmp_path: Path) -> None:
+    from PIL import Image, ImageDraw
+
+    from pdf2md.engines.page_image_check import count_unsupported
+
+    png = tmp_path / "jasny.png"
+    img = Image.new("L", (2000, 2667), 255)
+    ImageDraw.Draw(img).text((220, 440), SYNTH_LATIN, fill=230, font_size=42)
+    img.save(png)
+    assert count_unsupported(png, [_frag((200, 420, 1800, 500))]) == 0  # jasnoszary druk
+    assert count_unsupported(png, [_frag((200, 2400, 1800, 2500))]) == 1  # pusty margines
+    # papier lekko przyciemniony (250) i druk 226 — nadal potwierdzony
+    tinted = Image.new("L", (2000, 2667), 250)
+    ImageDraw.Draw(tinted).text((220, 440), SYNTH_LATIN, fill=226, font_size=42)
+    tinted.save(png)
+    assert count_unsupported(png, [_frag((200, 420, 1800, 500))]) == 0
+    assert count_unsupported(png, [_frag((200, 2400, 1800, 2500))]) == 1
+
+
+def _varying_paper(
+    path: Path, profile: str, top: int = 255, specks: tuple[int, ...] = (), print_row: bool = False
+) -> None:
+    """Papier o jasności zmiennej w poziomie (`steps`: pasy 400 px co 12 poziomów, `gradient`:
+    płynnie o 36 poziomów), opcjonalne kropki 3x3 px w cienkim pasie y=2400-2406 i linia
+    „druku” (kreski 25 poziomów ciemniejsze od lokalnego papieru) w y=400-440."""
+    from PIL import Image, ImageDraw
+
+    img = Image.new("L", (2000, 2667))
+    draw = ImageDraw.Draw(img)
+    for x in range(2000):
+        level = top - (12 * (x // 400) if profile == "steps" else 36 * x // 2000)
+        draw.line((x, 0, x, 2666), fill=level)
+        if print_row and x % 9 < 3:
+            draw.line((x, 400, x, 440), fill=level - 25)
+    for x in specks:
+        draw.rectangle((x, 2401, x + 2, 2403), fill=0)
+    img.save(path)
+
+
+@pytest.mark.parametrize("profile", ["steps", "gradient"])
+def test_image_check_per_cell_background_on_varying_paper(profile: str, tmp_path: Path) -> None:
+    """Prawie pusty cienki pas na papierze o zmiennej jasności: tło liczone w każdej komórce
+    osobno, więc różnice papieru między komórkami nie blokują oceny (dawny próg 97% papieru
+    całego obszaru pomijał taką ramkę)."""
+    from pdf2md.engines.page_image_check import count_unsupported
+
+    png = tmp_path / "papier.png"
+    thin, shifted = _frag((200, 2400, 1800, 2406)), _frag((237, 2400, 1837, 2406))
+    _varying_paper(png, profile, specks=(1000,))
+    assert count_unsupported(png, [thin]) == 1  # jedna komórka z szumem - nadal pusto
+    assert count_unsupported(png, [shifted]) == 1  # granice pasów w środku komórek
+    # druk w każdej komórce (25 poziomów ciemniejszy od lokalnego papieru) → potwierdzony
+    _varying_paper(png, profile, print_row=True)
+    assert count_unsupported(png, [_frag((200, 400, 1800, 440))]) == 0
+    assert count_unsupported(png, [_frag((237, 395, 1837, 435))]) == 0
+    # dwie zajęte komórki to już nie szum
+    _varying_paper(png, profile, specks=(500, 1500))
+    assert count_unsupported(png, [thin]) == 0
+    # szary papier (tło komórki < BACKGROUND_MIN choćby w części obszaru) → nie oceniamy
+    _varying_paper(png, profile, top=190)
+    assert count_unsupported(png, [thin]) == 0
+    _varying_paper(png, profile, top=225)  # jasny początek, szary koniec - niejasne
+    assert count_unsupported(png, [thin]) == 0
+
+
+# ── katalogi tymczasowe silnika ─────────────────────────────────────────────
+
+
+def _vlm_temp_dirs(root: Path) -> list[Path]:
+    return sorted(root.glob("pdf2md_vlm_*"))
+
+
+@pytest.fixture
+def system_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Izolowany katalog tymczasowy systemu (tempfile.gettempdir())."""
+    import tempfile
+
+    root = tmp_path / "system-tmp"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    return root
+
+
+def _http_500() -> urllib.error.HTTPError:
+    return urllib.error.HTTPError(
+        f"{URL}/chat/completions",
+        500,
+        "boom",
+        {},  # type: ignore[arg-type]
+        BytesIO(b"model crashed"),
+    )
+
+
+def test_real_render_cli_json_success_removes_engine_temp_dir(
+    system_tmp: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = tmp_path / "ok.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")], more_pages=([(SYNTH_LATIN, 72, "helv")],))
+    seen: list[list[str]] = []
+    real = VLMEndpointEngine.ocr_page_guarded
+
+    def spy(self: Any, image_path: str, page_no: int, *args: Any) -> Any:
+        seen.append([p.name for d in _vlm_temp_dirs(system_tmp) for p in d.rglob("*.md")])
+        return real(self, image_path, page_no, *args)
+
+    monkeypatch.setattr(VLMEndpointEngine, "ocr_page_guarded", spy)
+
+    result, markdown, _ = _cli_convert(tmp_path, monkeypatch, pdf, [SYNTH_PAGE_1, SYNTH_PAGE_3])
+
+    assert _entry(result)["status"] == "ok"
+    assert SYNTH_PAGE_1 in markdown and SYNTH_PAGE_3 in markdown
+    assert seen == [[], ["page_0001.md"]]  # katalog silnika istniał, z plikiem strony 1
+    assert _vlm_temp_dirs(system_tmp) == []
+
+
+def test_real_render_cli_json_http_error_after_page_removes_engine_temp_dir(
+    system_tmp: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = tmp_path / "blad.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")], more_pages=([(SYNTH_LATIN, 72, "helv")],))
+    seen: list[list[str]] = []
+    real = VLMEndpointEngine.ocr_page_guarded
+
+    def spy(self: Any, image_path: str, page_no: int, *args: Any) -> Any:
+        seen.append([p.name for d in _vlm_temp_dirs(system_tmp) for p in d.rglob("*.md")])
+        return real(self, image_path, page_no, *args)
+
+    monkeypatch.setattr(VLMEndpointEngine, "ocr_page_guarded", spy)
+
+    result, _, _ = _cli_convert(
+        tmp_path, monkeypatch, pdf, [SYNTH_PAGE_1, _http_500()], expect_exit=1
+    )
+
+    assert seen[1] == ["page_0001.md"]  # strona 1 zapisana przed błędem strony 2
+    assert json.loads(result.stdout)["data"]["files"][0]["status"] == "error"
+    assert _vlm_temp_dirs(system_tmp) == []
+
+
+@pytest.mark.parametrize("outcome", ["ok", "cancel", "error"])
+def test_engine_temp_dir_cleanup_never_touches_caller_output_dir(
+    outcome: str,
+    system_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pages: Callable[[int], list[Path]],
+    tmp_path: Path,
+) -> None:
+    calls = {"n": 0}
+
+    def should_cancel() -> bool:
+        calls["n"] += 1
+        return outcome == "cancel" and calls["n"] > 1
+
+    def run(**kwargs: Any) -> Any:
+        pages(2)
+        replies: list[Any] = [_completion(SYNTH_PAGE_1)]
+        if outcome == "ok":
+            replies.append(_completion(SYNTH_PAGE_2))
+        elif outcome == "error":
+            replies.append(_http_500())
+        engine = _engine(monkeypatch, FakeServer(replies))
+        calls["n"] = 0
+        if outcome == "cancel":
+            with pytest.raises(ConversionCancelled, match="stronie 2"):
+                engine.convert(str(tmp_path / "doc.pdf"), should_cancel=should_cancel, **kwargs)
+            return None
+        return engine.convert(str(tmp_path / "doc.pdf"), should_cancel=should_cancel, **kwargs)
+
+    # katalog silnika (bez output_dir): usunięty po każdym zakończeniu, także po stronie 1
+    result = run()
+    assert _vlm_temp_dirs(system_tmp) == []
+    if outcome == "ok":
+        assert result.markdown == f"{SYNTH_PAGE_1}\n\n---\n\n{SYNTH_PAGE_2}"
+        assert result.metadata["work_dir"] == ""
+        assert result.metadata["failed_pages"] == []
+    elif outcome == "error":
+        assert result.markdown == "" and "HTTP 500" in result.warnings[0]
+
+    # katalog wołającego: zostaje z plikami stron, także po anulowaniu i błędzie
+    owned = tmp_path / "caller-owned"
+    owned.mkdir()
+    (owned / "keep.txt").write_text("caller", encoding="utf-8")
+    result = run(output_dir=str(owned))
+    assert (owned / "keep.txt").read_text(encoding="utf-8") == "caller"
+    assert (owned / "md_pages" / "page_0001.md").read_text(encoding="utf-8") == SYNTH_PAGE_1
+    assert _vlm_temp_dirs(system_tmp) == []
+    if outcome == "ok":
+        assert result.metadata["work_dir"] == str(owned)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_vlm_base_temp_dir_removed_caller_dir_kept(
+    fail: bool, system_tmp: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Wspólna baza VLM (np. Surya): ten sam kontrakt katalogu roboczego."""
+    from pdf2md.engines import vlm_base
+
+    class _Stub(vlm_base.VLMEngine):
+        name = "Stub VLM"
+
+        def is_available(self) -> bool:
+            return True
+
+        def load_model(self) -> None:
+            return None
+
+        def _ocr_page(self, image_path: str) -> str:
+            if fail and image_path.endswith("0002.png"):
+                raise RuntimeError("awaria strony 2")
+            return SYNTH_PAGE_1
+
+    def fake_batches(pdf_path: str, **kwargs: Any) -> Iterator[list[str]]:
+        work = Path(kwargs["work_dir"])
+        paths = [work / f"page_{i:04d}.png" for i in (1, 2)]
+        for p in paths:
+            p.write_bytes(b"\x89PNG-synthetic")
+        yield [str(p) for p in paths]
+
+    monkeypatch.setattr(vlm_base, "iter_page_batches", fake_batches)
+    owned = tmp_path / "caller-owned"
+    for kwargs in ({}, {"output_dir": str(owned)}):
+        if fail:
+            with pytest.raises(RuntimeError, match="strony 2"):
+                _Stub().convert(str(tmp_path / "doc.pdf"), **kwargs)
+        else:
+            assert _Stub().convert(str(tmp_path / "doc.pdf"), **kwargs).pages == 2
+        assert _vlm_temp_dirs(system_tmp) == []
+    assert (owned / "md_pages" / "page_0001.md").read_text(encoding="utf-8") == SYNTH_PAGE_1

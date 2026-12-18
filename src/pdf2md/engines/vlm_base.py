@@ -128,11 +128,24 @@ class VLMEngine(ConversionEngine):
         # Kooperatywne anulowanie: callable() → True przerywa na granicy strony.
         should_cancel = cast("Callable[[], bool] | None", kwargs.pop("should_cancel", None))
         output_dir = kwargs.pop("output_dir", None)
-        keep_output = output_dir is not None
-        work_dir = (
-            Path(str(output_dir)) if keep_output else Path(tempfile.mkdtemp(prefix="pdf2md_vlm_"))
-        )
+        if output_dir is not None:
+            # Katalog wołającego — nigdy go nie usuwamy.
+            work = Path(str(output_dir))
+            return self._convert_batches(pdf_path, work, True, dpi, batch_size, should_cancel)
+        # Katalog własny silnika: usuwany po sukcesie, błędzie i anulowaniu.
+        with tempfile.TemporaryDirectory(prefix="pdf2md_vlm_") as own_dir:
+            work = Path(own_dir)
+            return self._convert_batches(pdf_path, work, False, dpi, batch_size, should_cancel)
 
+    def _convert_batches(
+        self,
+        pdf_path: str,
+        work_dir: Path,
+        keep_output: bool,
+        dpi: int,
+        batch_size: int,
+        should_cancel: Callable[[], bool] | None,
+    ) -> ConversionResult:
         png_dir = work_dir / "png"
         ocr_json_dir = work_dir / "ocr_json"
         md_pages_dir = work_dir / "md_pages"

@@ -132,10 +132,32 @@ class ScanPipelineEngine(ConversionEngine):
             batch_size=batch_size,
             should_cancel=should_cancel,
         )
+        # Błąd krytyczny silnika OCR (np. HTTP 500 po stronie 1): częściowe md_pages nie
+        # mogą trafić do eksportu — istniejące book.md/EPUB/raport zostają nietknięte,
+        # także z allow_empty. Strony odrzucone przez strażnika (``failed_pages``) to
+        # osobny, odzyskiwalny przypadek i idą dalej z ostrzeżeniami.
+        fatal_error = ocr_result.metadata.get("error")
+        if fatal_error:
+            if keep_work:
+                logger.info(f"ScanPipeline: zachowuję katalog roboczy (--keep-work): {work_dir}")
+            else:
+                cleanup_work_dir(str(work_dir))
+            from pdf2md.core.converter import ConversionError
+
+            raise ConversionError(f"ScanPipeline: błąd silnika OCR — {fatal_error}")
         md_pages_dir = work_dir / "md_pages"
         ocr_pages = self._read_pages(md_pages_dir)
         if not ocr_pages:
             ocr_pages = ocr_result.markdown.split("\n\n---\n\n")
+        # Ostrzeżenia silnika OCR (numery stron, strony pominięte) trafiają do wyniku raz —
+        # silnik już je zalogował, więc bez ponownego logowania.
+        for message in ocr_result.warnings:
+            if message not in warnings:
+                warnings.append(message)
+        # Strony ŹRÓDŁA wg silnika OCR; md_pages nie zawiera stron pominiętych.
+        source_pages = ocr_result.pages or len(ocr_pages)
+        ocr_info = self._ocr_metadata(ocr_engine, ocr_result)
+        failed_pages = list(cast("list[int]", ocr_result.metadata.get("failed_pages") or []))
 
         # --- 2. Guard VRAM + sprawdzenie anulowania przed kosztowną korektą LLM ---
         from pdf2md.scan.correction import log_free_vram
@@ -176,7 +198,7 @@ class ScanPipelineEngine(ConversionEngine):
             empty_result = ConversionResult(
                 markdown="",
                 engine_used=self.name,
-                pages=len(pages),
+                pages=source_pages,
                 warnings=[empty_output_warning(self.name, allow_empty=False), *warnings],
                 metadata={
                     "source": str(pdf_path),
@@ -186,6 +208,8 @@ class ScanPipelineEngine(ConversionEngine):
                     "chapters": len(chapters),
                     "work_dir": str(work_dir) if keep_work else "",
                     "llm_provider": llm_used,
+                    "failed_pages": failed_pages,
+                    "ocr": ocr_info,
                 },
             )
             empty_result.conversion_time = time.monotonic() - start
@@ -224,7 +248,7 @@ class ScanPipelineEngine(ConversionEngine):
         result = ConversionResult(
             markdown=markdown,
             engine_used=self.name,
-            pages=len(pages),
+            pages=source_pages,
             warnings=list(warnings),
             metadata={
                 "source": str(pdf_path),
@@ -234,6 +258,8 @@ class ScanPipelineEngine(ConversionEngine):
                 "chapters": len(chapters),
                 "work_dir": str(work_dir) if keep_work else "",
                 "llm_provider": llm_used,
+                "failed_pages": failed_pages,
+                "ocr": ocr_info,
             },
         )
         if book_is_empty:
@@ -439,6 +465,21 @@ class ScanPipelineEngine(ConversionEngine):
             )
             return None
         return provider
+
+    #: Klucze metadanych silnika OCR przenoszone do wyniku (bez ścieżek katalogu roboczego).
+    _OCR_METADATA_KEYS = ("dpi", "model", "preset", "error")
+
+    @classmethod
+    def _ocr_metadata(cls, ocr_engine: object, ocr_result: ConversionResult) -> dict[str, object]:
+        """Faktyczne metadane fazy OCR: silnik, liczba stron źródła i dostępne pola silnika."""
+        info: dict[str, object] = {
+            "engine": ocr_result.engine_used or str(getattr(ocr_engine, "name", "")),
+            "pages": ocr_result.pages,
+        }
+        for key in cls._OCR_METADATA_KEYS:
+            if key in ocr_result.metadata:
+                info[key] = ocr_result.metadata[key]
+        return info
 
     def _read_pages(self, md_pages_dir: Path) -> list[str]:
         if not md_pages_dir.is_dir():

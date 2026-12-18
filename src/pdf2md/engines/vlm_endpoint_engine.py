@@ -395,14 +395,25 @@ class VLMEndpointEngine(VLMEngine):
     def _convert_pages(
         self, pdf_path: str, cfg: EndpointConfig, kwargs: dict[str, object]
     ) -> ConversionResult:
+        output_dir = kwargs.pop("output_dir", None)
+        if output_dir is not None:
+            # Katalog wołającego (np. work/ Scan Pipeline) — nigdy go nie usuwamy.
+            return self._convert_into(pdf_path, cfg, kwargs, Path(str(output_dir)), True)
+        # Katalog własny silnika: usuwany po sukcesie, błędzie i anulowaniu.
+        with tempfile.TemporaryDirectory(prefix="pdf2md_vlm_") as own_dir:
+            return self._convert_into(pdf_path, cfg, kwargs, Path(own_dir), False)
+
+    def _convert_into(
+        self,
+        pdf_path: str,
+        cfg: EndpointConfig,
+        kwargs: dict[str, object],
+        work_dir: Path,
+        keep_output: bool,
+    ) -> ConversionResult:
         dpi = int(cast(Any, kwargs.pop("dpi", self.default_dpi)))
         batch_size = int(cast(Any, kwargs.pop("batch_size", 20)))
         should_cancel = cast("Callable[[], bool] | None", kwargs.pop("should_cancel", None))
-        output_dir = kwargs.pop("output_dir", None)
-        keep_output = output_dir is not None
-        work_dir = (
-            Path(str(output_dir)) if keep_output else Path(tempfile.mkdtemp(prefix="pdf2md_vlm_"))
-        )
         png_dir = work_dir / "png"
         ocr_json_dir = work_dir / "ocr_json"
         md_pages_dir = work_dir / "md_pages"
@@ -457,8 +468,10 @@ class VLMEndpointEngine(VLMEngine):
                 f"(strony: {', '.join(map(str, failed_pages))}) — brak ich treści w wyniku"
             )
             warnings.append(summary)
+        # Treść sprawdzana PRZED złożeniem: strony z samymi białymi znakami nie dokładają
+        # separatora, więc same separatory nie udają niepustego wyniku (empty_output).
         return ConversionResult(
-            markdown="\n\n---\n\n".join(page_markdowns),
+            markdown="\n\n---\n\n".join(t for t in page_markdowns if t.strip()),
             engine_used=self.name,
             pages=page_index,
             warnings=warnings,

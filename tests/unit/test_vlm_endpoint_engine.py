@@ -823,6 +823,7 @@ def _cli_convert(
     json_mode: bool = True,
     out: Path | None = None,
     expect_exit: int = 0,
+    extra_args: tuple[str, ...] = (),
 ) -> tuple[Any, str, FakeServer]:
     """`pdf2md convert --engine vlm-endpoint` z prawdziwym renderem i atrapą HTTP
     (`reply` = odpowiedź na stronę 1 albo lista odpowiedzi na kolejne żądania)."""
@@ -831,7 +832,7 @@ def _cli_convert(
     replies = [reply] if isinstance(reply, str) else list(reply)
     server = _cli_env(tmp_path, monkeypatch, replies, preset=preset, extra_cfg=extra_cfg)
     out = out or tmp_path / f"{pdf.stem}.md"
-    args = ["convert", str(pdf), "--engine", "vlm-endpoint", "-o", str(out)]
+    args = ["convert", str(pdf), "--engine", "vlm-endpoint", "-o", str(out), *extra_args]
     result = CliRunner().invoke(cli, [*args, "--json"] if json_mode else args)
     assert result.exit_code == expect_exit, result.output
     _assert_real_generated_png(_png_payloads(server)[0], pdf)
@@ -1508,6 +1509,7 @@ def test_scan_pipeline_other_ocr_engine_without_ocr_metadata_compatible(
     assert "Syntetyczna strona pierwsza." in result.markdown
 
 
+@pytest.mark.parametrize("ink", [230, 240])
 @pytest.mark.parametrize("shifted", [False, True], ids=["dokladna", "przesunieta"])
 @pytest.mark.parametrize(
     ("text", "font", "needle"),
@@ -1519,15 +1521,16 @@ def test_real_render_cli_json_light_gray_print_alone_no_warnings(
     font: str,
     needle: str,
     shifted: bool,
+    ink: int,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Sam druk w szarości 230/255 na białym papierze, ramka z faktycznego położenia tekstu
-    w PDF (także lekko przesunięta): żadnych ostrzeżeń, treść zachowana."""
+    """Sam druk w szarości 230 i 240/255 na białym papierze, ramka z faktycznego położenia
+    tekstu w PDF (także lekko przesunięta): żadnych ostrzeżeń, treść zachowana."""
     from PIL import Image
 
     pdf = tmp_path / "jasny.pdf"
-    _make_pdf(pdf, [(text, 72, font)], ink=230 / 255)
+    _make_pdf(pdf, [(text, 72, font)], ink=ink / 255)
     printed = _norm_box(pdf, needle)
     x0, y0, x1, y1 = printed
     if shifted:
@@ -1541,7 +1544,7 @@ def test_real_render_cli_json_light_gray_print_alone_no_warnings(
     w, h = img.size
     crop = img.crop((x0 * w // 1000, y0 * h // 1000, x1 * w // 1000, y1 * h // 1000))
     levels = [level for level, n in enumerate(crop.histogram()) if n]
-    assert 226 <= levels[0] <= 234 and levels[-1] == 255
+    assert ink - 4 <= levels[0] <= ink + 4 and levels[-1] == 255
     entry = _entry(result)
     assert entry["warnings"] == []
     assert text in markdown and entry["chars"] == len(markdown)
@@ -1791,3 +1794,95 @@ def test_vlm_base_temp_dir_removed_caller_dir_kept(
             assert _Stub().convert(str(tmp_path / "doc.pdf"), **kwargs).pages == 2
         assert _vlm_temp_dirs(system_tmp) == []
     assert (owned / "md_pages" / "page_0001.md").read_text(encoding="utf-8") == SYNTH_PAGE_1
+
+
+# ── regresje audytu E08 (2) ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("existing", [True, False], ids=["istniejacy-plik", "nowy-plik"])
+@pytest.mark.parametrize("allow_empty", [True, False], ids=["allow-empty", "bez-allow-empty"])
+def test_real_render_cli_convert_json_fatal_http_error_after_page_1_keeps_output(
+    existing: bool,
+    allow_empty: bool,
+    system_tmp: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`convert --json` (także z `--allow-empty`): HTTP 500 po przyjętej stronie 1 to błąd
+    krytyczny silnika — kod 1, `engine_error` z HTTP 500 w JSON, poprzednie bajty bez zmian,
+    nowy plik nie powstaje, żadnych plików ubocznych ani katalogów tymczasowych."""
+    pdf = tmp_path / "blad.pdf"
+    _make_pdf(pdf, [(SYNTH_LATIN, 72, "helv")], more_pages=([(SYNTH_LATIN, 72, "helv")],))
+    out_dir = tmp_path / "wynik"
+    out_dir.mkdir()
+    out = out_dir / "blad.md"
+    previous = b"poprzedni wynik \xff\x00 bez zmian"
+    if existing:
+        out.write_bytes(previous)
+
+    result, _, server = _cli_convert(
+        tmp_path,
+        monkeypatch,
+        pdf,
+        [SYNTH_PAGE_1, _http_500()],
+        out=out,
+        expect_exit=1,
+        extra_args=("--allow-empty",) if allow_empty else (),
+    )
+
+    assert len(server.requests) == 2  # strona 1 przyjęta, strona 2 → HTTP 500
+    payload = json.loads(result.stdout)
+    assert payload["ok"] is False and payload["exit_code"] == 1
+    (entry,) = payload["data"]["files"]
+    assert entry["status"] == "error"
+    assert entry["error"]["code"] == "engine_error"
+    assert "HTTP 500" in entry["error"]["message"]
+    assert sorted(p.name for p in out_dir.iterdir()) == (["blad.md"] if existing else [])
+    if existing:
+        assert out.read_bytes() == previous
+    assert _vlm_temp_dirs(system_tmp) == []
+
+
+def test_real_render_cli_convert_json_two_blank_pages_allow_empty_writes_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kontrola: dwie naprawdę puste strony z `--allow-empty` to sukces z pustym plikiem."""
+    pdf = tmp_path / "puste.pdf"
+    _make_pdf(pdf, [], more_pages=([],))
+    out = tmp_path / "puste.md"
+    out.write_bytes(b"poprzedni wynik")
+
+    result, _, server = _cli_convert(
+        tmp_path, monkeypatch, pdf, ["  \n", "\n\n"], out=out, extra_args=("--allow-empty",)
+    )
+
+    assert len(server.requests) == 2
+    entry = _entry(result)
+    assert entry["chars"] == 0
+    assert any(w.startswith("empty_output:") for w in entry["warnings"])
+    assert out.read_bytes() == b""
+
+
+def test_image_check_weak_contrast_noise_on_thin_margin_still_warns(tmp_path: Path) -> None:
+    """Słaby kontrast sam nie jest dowodem: szum skanu (odchylenie standardowe 4 i rozsiane piksele
+    12 poziomów ciemniejsze) na jasnym papierze w pustym pasie nadal daje ostrzeżenie."""
+    import random
+
+    from PIL import Image
+
+    from pdf2md.engines.page_image_check import count_unsupported
+
+    rng = random.Random(1234)
+    png = tmp_path / "szum.png"
+    for paper in (255, 246):
+        img = Image.new("L", (2000, 2667), paper)
+        px = img.load()
+        assert px is not None
+        for y in range(2390, 2420):
+            for x in range(150, 1850):
+                px[x, y] = max(0, min(255, paper + round(rng.gauss(0, 4))))
+            for x in rng.sample(range(150, 1850), 40):
+                px[x, y] = paper - 12
+        img.save(png)
+        assert count_unsupported(png, [_frag((200, 2400, 1800, 2406))]) == 1, paper
+        assert count_unsupported(png, [_frag((200, 2395, 1800, 2415))]) == 1, paper

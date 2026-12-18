@@ -26,6 +26,11 @@ class ConversionError(Exception):
     """Błąd podczas konwersji pliku PDF."""
 
 
+class EngineFatalError(ConversionError):
+    """Silnik zgłosił błąd krytyczny w ``result.metadata["error"]`` (np. HTTP 500 po
+    stronie 1) — częściowy wynik nie jest zapisywany, także z ``allow_empty``."""
+
+
 def empty_output_message(engine_name: str) -> str:
     """Komunikat błędu pustego wyniku (jedno źródło treści dla CLI, GUI i historii)."""
     return (
@@ -37,6 +42,8 @@ def empty_output_message(engine_name: str) -> str:
 
 def error_code_for(exc: BaseException) -> str:
     """Mapuje wyjątek konwersji pojedynczego pliku na stabilny kod błędu (tryb `--json`)."""
+    if isinstance(exc, EngineFatalError):
+        return "engine_error"
     if isinstance(exc, ConversionError):
         return "conversion_error"
     if isinstance(exc, OSError):
@@ -193,6 +200,11 @@ class Converter:
                     options["allow_empty"] = allow_empty
                 result = engine.convert(effective_path, **options)
                 staged = result.staged_output
+            fatal_error = result.metadata.get("error")
+            if fatal_error:
+                # Przed LLM, obsługą pustego wyniku i zapisem: plik docelowy nietknięty,
+                # zestaw silnika (staged) sprząta `finally`, wpis historii — `except`.
+                raise EngineFatalError(str(fatal_error))
             result.warnings = [redact_text(warning) for warning in result.warnings]
             result.conversion_time = time.monotonic() - start
             if input_is_image:

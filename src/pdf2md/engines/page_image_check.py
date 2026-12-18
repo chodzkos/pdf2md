@@ -20,7 +20,12 @@ Dwa kroki:
    co najmniej `INK_CONTRAST` poziomów ciemniejsze od tego tła - jasnoszary druk na białym
    papierze nadal jest drukiem, a papier o jasności zmiennej wzdłuż obszaru nie udaje druku.
    Fragment jest „niepotwierdzony”, gdy druk występuje najwyżej w `MAX_NOISE_CELLS`
-   komórkach (rzadki szum przy krawędzi). Kryterium nie zależy od pisma ani języka.
+   komórkach (rzadki szum przy krawędzi) ORAZ nie ma szerokiego dowodu słabego druku:
+   bardzo jasny druk (np. 240/255, poniżej `INK_CONTRAST`) potwierdza fragment tylko wtedy,
+   gdy w co najmniej `WEAK_MIN_CELLS` komórkach na jasnym papierze histogram jest dwumodalny
+   (piksele `WEAK_INK_CONTRAST` ciemniejsze wyraźnie przeważają nad drobnymi odchyleniami
+   od tła) - szum skanu na pustym marginesie takiego rozkładu nie daje, więc nadal ostrzega.
+   Kryterium nie zależy od pisma ani języka.
 
 Zachowawczo: obszar niższy niż `MIN_REGION_HEIGHT` px lub węższy niż `MIN_REGION_WIDTH` px,
 komórka o tle ciemniejszym niż `BACKGROUND_MIN` (szary/zdegradowany skan), nieczytelny lub
@@ -64,6 +69,16 @@ CELL_INK_MIN_PIXELS = 2
 CELL_INK_FRACTION = 0.01
 #: Tyle komórek z drukiem uznajemy jeszcze za szum przy krawędzi.
 MAX_NOISE_CELLS = 1
+#: Słaby kontrast (np. druk 240/255) jest dowodem druku tylko łącznie: komórka ma jasne tło
+#: (>= `WEAK_PAPER_MIN`), piksele >= `WEAK_INK_CONTRAST` ciemniejsze od tła ponad progiem
+#: komórki i co najmniej `WEAK_INK_OVER_TEXTURE` razy liczniejsze niż „faktura” (odchylenie
+#: od tła o `WEAK_TEXTURE_TOLERANCE`+1 .. `WEAK_INK_CONTRAST`-1 w obie strony) — druk na
+#: gładkim papierze jest dwumodalny, szum skanu nie — oraz tak jest w >= `WEAK_MIN_CELLS`.
+WEAK_PAPER_MIN = 230
+WEAK_INK_CONTRAST = 8
+WEAK_TEXTURE_TOLERANCE = 2
+WEAK_INK_OVER_TEXTURE = 2
+WEAK_MIN_CELLS = CELLS * 3 // 4
 #: Najmniejszy sprawdzany obszar (cienka, szeroka ramka jest dozwolona).
 MIN_REGION_HEIGHT = 3
 MIN_REGION_WIDTH = 64
@@ -162,7 +177,7 @@ def _median(hist: list[int]) -> int:
 def _is_unsupported(gray: Image.Image, box: tuple[int, int, int, int]) -> bool:
     """True = jasny obszar z drukiem najwyżej w `MAX_NOISE_CELLS` komórkach; inaczej False."""
     x0, y0, x1, y1 = box
-    ink_cells = 0
+    ink_cells = weak_cells = 0
     for i in range(CELLS):
         cx0 = x0 + (x1 - x0) * i // CELLS
         cx1 = x0 + (x1 - x0) * (i + 1) // CELLS
@@ -170,10 +185,17 @@ def _is_unsupported(gray: Image.Image, box: tuple[int, int, int, int]) -> bool:
         bg = _median(hist)
         if bg < BACKGROUND_MIN:
             return False  # szary / ciemny skan albo komórka pełna druku - nie oceniamy
+        min_ink = max(CELL_INK_MIN_PIXELS, CELL_INK_FRACTION * (cx1 - cx0) * (y1 - y0))
         ink = sum(hist[: bg - INK_CONTRAST + 1])  # piksele >= INK_CONTRAST ciemniejsze od tła
-        if ink > max(CELL_INK_MIN_PIXELS, CELL_INK_FRACTION * (cx1 - cx0) * (y1 - y0)):
+        if ink > min_ink:
             ink_cells += 1
-    return ink_cells <= MAX_NOISE_CELLS
+        weak = sum(hist[: bg - WEAK_INK_CONTRAST + 1])
+        texture = sum(hist[bg - WEAK_INK_CONTRAST + 1 : bg - WEAK_TEXTURE_TOLERANCE]) + sum(
+            hist[bg + WEAK_TEXTURE_TOLERANCE + 1 : bg + WEAK_INK_CONTRAST]
+        )
+        if bg >= WEAK_PAPER_MIN and weak > min_ink and weak >= WEAK_INK_OVER_TEXTURE * texture:
+            weak_cells += 1
+    return ink_cells <= MAX_NOISE_CELLS and weak_cells < WEAK_MIN_CELLS
 
 
 def count_unsupported(image_path: str | Path, fragments: list[BoxedFragment]) -> int:

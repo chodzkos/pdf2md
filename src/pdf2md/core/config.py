@@ -48,6 +48,12 @@ VLM_ENDPOINT_CLEANUP_MODES = ("none", "text", "html")
 #: Konwencje współrzędnych ramek `<|det|>` (kopia `engines.page_image_check.DET_BOX_MODES`).
 VLM_ENDPOINT_DET_BOX_MODES = ("off", "norm1000")
 
+#: Silniki OCR Doclinga obsługiwane przez adapter (E11). `auto` = Docling wybiera sam
+#: (RapidOCR/EasyOCR); `tesseract_cli` = binarka `tesseract`, `tesserocr` = wiązania Pythona.
+DOCLING_OCR_ENGINES = ("auto", "rapidocr", "easyocr", "tesseract_cli", "tesserocr")
+#: Pipeline Doclinga: `standard` (układ + OCR + tabele) albo eksperymentalny `vlm` (lokalny VLM).
+DOCLING_PIPELINES = ("standard", "vlm")
+
 #: Stara nazwa klucza poziomu MinerU. Działa jako alias `mineru_tier` (z ostrzeżeniem) do
 #: wydania 2.0 włącznie; zapis konfiguracji przenosi wartość pod nową nazwę.
 MINERU_TIER_ALIAS = "mineru_backend"
@@ -102,6 +108,11 @@ marker_table_rec_batch_size = 0
 
 [docling]
 docling_device = "auto"
+# Silnik OCR Doclinga: auto (Docling wybiera sam), rapidocr, easyocr, tesseract_cli, tesserocr.
+# Język OCR (--lang, np. pol+eng) jest przekładany na format wybranego silnika.
+docling_ocr_engine = "auto"
+# Pipeline: standard (domyślny) albo vlm (eksperymentalny, lokalny model VLM, bez usług zdalnych)
+docling_pipeline = "standard"
 
 [mineru]
 # Poziom MinerU 4.x: basic (domyślny, CPU). Dla MinerU 3.x: basic = backend pipeline,
@@ -375,6 +386,8 @@ class Settings(BaseSettings):
     marker_layout_batch_size: int = 0
     marker_table_rec_batch_size: int = 0
     docling_device: str = "auto"
+    docling_ocr_engine: str = "auto"  # jeden z DOCLING_OCR_ENGINES
+    docling_pipeline: str = "standard"  # standard albo vlm (eksperymentalny)
 
     # MinerU: poziom 4.x (`basic` = CPU). Dla MinerU 3.x `basic` → backend `pipeline`.
     mineru_tier: str = "basic"
@@ -438,6 +451,31 @@ class Settings(BaseSettings):
         normalized = value.lower().strip()
         if normalized not in {"auto", "cpu", "cuda"}:
             raise ValueError("docling_device musi mieć wartość: auto, cpu albo cuda")
+        return normalized
+
+    @field_validator("docling_ocr_engine")
+    @classmethod
+    def validate_docling_ocr_engine(cls, value: str) -> str:
+        """Silnik OCR Doclinga, dla którego adapter umie przełożyć język OCR."""
+        normalized = value.lower().strip()
+        if normalized not in DOCLING_OCR_ENGINES:
+            hint = (
+                " (dla Tesseracta wybierz tesseract_cli albo tesserocr)"
+                if normalized == "tesseract"
+                else ""
+            )
+            raise ValueError(
+                f"docling_ocr_engine musi mieć wartość: {', '.join(DOCLING_OCR_ENGINES)}{hint}"
+            )
+        return normalized
+
+    @field_validator("docling_pipeline")
+    @classmethod
+    def validate_docling_pipeline(cls, value: str) -> str:
+        """Pipeline Doclinga: standard albo vlm (eksperymentalny)."""
+        normalized = value.lower().strip()
+        if normalized not in DOCLING_PIPELINES:
+            raise ValueError(f"docling_pipeline musi mieć wartość: {', '.join(DOCLING_PIPELINES)}")
         return normalized
 
     @field_validator("epub_backend")
@@ -659,6 +697,8 @@ def save_settings(settings: Settings) -> None:
         f"marker_table_rec_batch_size = {settings.marker_table_rec_batch_size}\n",
         "\n[docling]\n",
         f"docling_device = {_toml_str(settings.docling_device)}\n",
+        f"docling_ocr_engine = {_toml_str(settings.docling_ocr_engine)}\n",
+        f"docling_pipeline = {_toml_str(settings.docling_pipeline)}\n",
         "\n[mineru]\n",
         f"mineru_tier = {_toml_str(settings.mineru_tier)}\n",
         "\n[paddleocr_vl]\n",

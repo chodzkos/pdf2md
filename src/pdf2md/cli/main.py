@@ -427,6 +427,8 @@ def _normalize_config_key(key: str) -> str:
         "marker.marker_workers": "marker_workers",
         "marker.marker_max_pages": "marker_max_pages",
         "docling.docling_device": "docling_device",
+        "docling.docling_ocr_engine": "docling_ocr_engine",
+        "docling.docling_pipeline": "docling_pipeline",
     }
     normalized = key.strip().replace("-", "_")
     if normalized in aliases:

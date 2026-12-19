@@ -118,6 +118,30 @@ dostepnosc przez metadata i importuje biblioteke dopiero w `convert()`. Adapter 
 uruchamia Docling na CPU; mozna to nadpisac przez `docling_device`, `DOCLING_DEVICE` albo
 `TORCH_DEVICE`.
 
+**Język OCR i silnik OCR (E11, Docling 2.159+):** `--lang` (domyślnie `pol+eng`) trafia do OCR
+Doclinga w formacie silnika wybranego kluczem `docling_ocr_engine`:
+
+| `docling_ocr_engine` | Silnik OCR Doclinga | `pol+eng` jako | Uwagi |
+|---|---|---|---|
+| `auto` (domyślny) | wybiera Docling: RapidOCR (onnxruntime), EasyOCR, RapidOCR (torch) | `iso:pl`, `iso:en` | Silnik bez modelu dla języka jest pomijany. RapidOCR czyta jeden język, więc bierze pierwszy (`pl`; model łaciński zna też angielskie litery). Tesseract nigdy nie jest wybierany automatycznie. |
+| `rapidocr` | RapidOCR (instalowany z Doclingiem) | `latin` | Jeden model naraz: jeden język → tag `iso:`, kilka języków jednego pisma → model pisma (`latin`, `cyrillic`), pisma mieszane → błąd. Backend Doclinga to `onnxruntime` (np. dodatek `ocr-lite`). |
+| `easyocr` | EasyOCR (osobny pakiet `easyocr`) | `pl`, `en` | Cyrylicę można łączyć tylko z angielskim. |
+| `tesseract_cli` | program `tesseract` | `pol`, `eng` | Wymaga `tesseract` w PATH i plików traineddata (`pol`, `eng`); nieznana nazwa (własny traineddata) przechodzi bez zmian, a brak pliku zgłasza Docling. |
+| `tesserocr` | wiązania `tesserocr` | `pol`, `eng` | Jak wyżej, przez pakiet `tesserocr`. |
+
+Język spoza listy adaptera (np. `xyz`) albo kombinacja, której silnik nie przeczyta, kończy
+konwersję błędem: język nie jest pomijany po cichu. Obsługiwane kody: `pol`, `eng`, `deu`, `fra`,
+`spa`, `ita`, `por`, `nld`, `ces`, `slk`, `hun`, `ron`, `lit`, `lav`, `est`, `swe`, `dan`, `nor`,
+`hrv`, `slv`, `tur`, `rus`, `ukr`, `bel`, `bul` (także jako dwuliterowe kody ISO 639-1, np. `pl+en`).
+Bez `lang` (bezpośrednie wywołanie adaptera) zostają ustawienia domyślne Doclinga.
+
+**Pipeline VLM (eksperymentalny):** `docling_pipeline = "vlm"` przełącza Docling na `VlmPipeline`
+z presetem `granite_docling_v2_500m` i lokalnym silnikiem `AUTO_INLINE` (Transformers/MLX/vLLM),
+z `enable_remote_services = false`. Model pobiera Docling przy pierwszym użyciu (wagi
+`ibm-granite/granite-docling-v2-500m`, licencja według karty modelu: Apache-2.0). Pipeline VLM czyta strony modelem bez osobnego OCR, więc `--lang`
+i `docling_ocr_engine` nie mają w nim zastosowania; opcje tylko pipeline'u standard (np. `do_ocr`)
+kończą się błędem. Tryb nie ma jeszcze pomiaru na prawdziwym modelu.
+
 ## MinerU
 
 **Opis i mocne strony:** silnik nastawiony na dokumenty naukowe, wielokolumnowe uklady i CJK.

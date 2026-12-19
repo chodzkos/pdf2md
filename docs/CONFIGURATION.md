@@ -84,6 +84,8 @@ marker_table_rec_batch_size = 0
 
 [docling]
 docling_device = "auto"
+docling_ocr_engine = "auto"
+docling_pipeline = "standard"
 
 [mineru]
 mineru_tier = "basic"
@@ -228,6 +230,8 @@ marker_table_rec_batch_size = 8
 | Klucz | Typ | Domyślnie | Opis |
 |---|---|---|---|
 | `docling_device` | str | `"auto"` | Urządzenie dla Doclinga: `auto`, `cpu`, `cuda`. Tryb `auto` wykonuje smoke test CUDA. |
+| `docling_ocr_engine` | str | `"auto"` | Silnik OCR Doclinga: `auto` (wybiera Docling), `rapidocr`, `easyocr`, `tesseract_cli` (program `tesseract`), `tesserocr`. Język `--lang` (np. `pol+eng`) jest przekładany na format silnika; język albo kombinacja, której silnik nie przeczyta, to błąd. Szczegóły: [ENGINES.md](ENGINES.md#docling). |
+| `docling_pipeline` | str | `"standard"` | `standard` (układ + OCR + tabele) albo `vlm` — eksperymentalny pipeline VLM z lokalnym modelem `granite_docling_v2_500m`, bez usług zdalnych i bez osobnego OCR. |
 
 ---
 

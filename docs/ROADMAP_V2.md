@@ -150,7 +150,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E08 | Silnik „VLM-OCR przez endpoint” | E04 | zrobione (PR #131) |
 | E09 | MinerU 4.x | E04 | zrobione (PR #133) |
 | E10 | Silnik LiteParse (OCRia-nano) | E04 | zrobione (PR #134) |
-| E11 | Docling: język OCR i aktualizacja | E04 | do zrobienia |
+| E11 | Docling: język OCR i aktualizacja | E04 | zrobione (PR #135) |
 | E12 | Marker 2.x jako dodatek, usunięcie Surya 0.17 | E08 | do zrobienia |
 | E13 | Wynik „PDF z warstwą tekstu” (OCRmyPDF) | E02 | do zrobienia |
 | E14 | Warstwa usługowa: kolejka zadań | E02 | do zrobienia |

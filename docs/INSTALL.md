@@ -267,6 +267,19 @@ działa na CPU — także pod natywnym Windows, więc ten krok nie wymaga WSL. A
 `mineru -p … -b …`) nadal działa: `basic` = backend `pipeline`; backend `vlm` (tylko Linux/WSL)
 wymaga `VLLM_USE_FLASHINFER_SAMPLER=0` (adapter ustawia to sam). Opis: ENGINES.md, „MinerU”.
 
+### 7.1a — LiteParse (opcjonalny CLI `lit`, CPU — także Windows)
+
+```bash
+npm install -g @llamaindex/liteparse   # wymaga Node.js; bez pakietów Pythona
+lit --version
+lit models pull ocria-nano             # pakiet modeli OCRia-nano — pobierasz sam
+lit models list                        # musi być wiersz: ocria-nano@<wersja>  <rozmiar>  <katalog>
+```
+Bez GPU i bez WSL. Silnik `liteparse` jest dostępny dopiero z pobranym pakietem `ocria-nano`;
+pdf2md niczego nie pobiera. Jeśli w `PATH` jest też `lit` z LLVM (np. z PyTorch/Triton),
+LiteParse musi być wcześniej w `PATH` — LLVM `lit` jest rozpoznawane i silnik zgłasza
+niedostępność. Licencja wag OCRia-nano (progi $2M): ENGINES.md, „LiteParse”.
+
 > Numer 7.2 jest wolny: opisywany tu dawniej silnik został usunięty z pdf2md (zob. ENGINES.md,
 > „Silniki usunięte”). Jego osobne środowisko możesz skasować; numeracja 7.3+ zostaje bez zmian,
 > bo odwołują się do niej komunikaty programu.

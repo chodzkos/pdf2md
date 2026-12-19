@@ -9,6 +9,16 @@
 | MinerU | Artykuły naukowe, CJK, wielokolumnowe układy | Tak | izolowany; poziom `basic` na CPU (też Windows) |
 | PaddleOCR-VL | Wielojęzyczny VLM-OCR (serwer vLLM); alias `vlm-endpoint` | Tak | izolowany — Linux/WSL |
 | VLM Endpoint (`vlm-endpoint`) | Klient własnego serwera VLM-OCR zgodnego z OpenAI (PaddleOCR-VL, DeepSeek-OCR, Chandra) | Tak | silnik-usługa |
+| LiteParse (`liteparse`) | Lokalny parser `lit` z OCR OCRia-nano, CPU | Tak | opcjonalny CLI, tylko na jawny wybór |
+
+**LiteParse** wymaga CLI `lit` (`npm install -g @llamaindex/liteparse`) i pakietu modeli
+pobranego przez Ciebie: `lit models pull ocria-nano`. Bez pakietu silnik jest niedostępny —
+pdf2md niczego nie pobiera i nie przechodzi na inny OCR. Konwertowany jest cały PDF, bez obrazów.
+Kod LiteParse: Apache-2.0. Wagi OCRia-nano mają licencję producenta: bezpłatnie do badań,
+do użytku osobistego i komercyjnie dla organizacji poniżej $2M rocznego przychodu i poniżej $2M
+łącznego finansowania; powyżej progów i w produktach konkurujących z LlamaParse/LlamaCloud
+potrzebna jest licencja komercyjna. Dokładne brzmienie: `docs/ENGINES.md` i
+https://huggingface.co/llamaindex/OCRia-nano.
 
 **VLM Endpoint** jest domyślnie wyłączony: pusty `vlm_endpoint_url` = żadnych połączeń. Każda
 strona przechodzi przez strażnika: strona z pętlą powtórzeń albo uciętą limitem tokenów jest
@@ -38,4 +48,4 @@ narzędzi i kluczy API — sprawdzisz komendą `pdf2md doctor`.
 
 **Kiedy który:** natywny tekst → PyMuPDF4LLM; skan / mieszane → Marker; tabele / biznes →
 Docling; kontrola layoutu → Surya; nauka / CJK / wielokolumnowe → MinerU; wielojęzyczny VLM →
-PaddleOCR-VL.
+PaddleOCR-VL; lekki lokalny OCR na CPU poza Pythonem → LiteParse.

@@ -29,6 +29,7 @@ Silniki oparte na vLLM dziela sie na dwie kategorie — co wprost przeklada sie 
   `basic` (MinerU 4.x) dziala na CPU, takze pod natywnym Windows — `doctor` pokazuje `✅ CPU`.
   Ciezsze tryby (np. backend `vlm` MinerU 3.x przez vLLM) nadal wymagaja Linuksa/WSL2 i GPU;
   katalog ocenia wykonalnosc dla domyslnego poziomu.
+  LiteParse (`liteparse`) tez jest osobnym procesem CLI (`lit`) i dziala na CPU — `✅ CPU`.
 
 ## PyMuPDF4LLM
 
@@ -297,6 +298,80 @@ Szczegoly (izolowany venv, nightly-vLLM na Blackwell) w INSTALL.md.
 **serwer** nie ruszy pod natywnym Windows, ale **klient (`pdf2md`) tak** — wystarczy
 `paddleocr_vl_url` wskazujacy serwer w WSL2/Linux. `doctor` sprawdza osiagalnosc serwera
 (GET /models), nie lokalne GPU — dlatego silnik jest wykonalny takze spod Windows.
+
+## LiteParse (`liteparse`, OCR OCRia-nano)
+
+**Opis:** adapter zewnętrznego CLI `lit` z pakietu LiteParse. Przetwarza PDF lokalnie, na CPU,
+z OCR OCRia-nano; nie wymaga GPU ani serwera. Silnik opcjonalny: używany tylko na jawny wybór
+(`--engine liteparse`, `default_engine`, `ocr_engines` w profilu skanu, wybór w GUI). Nie jest
+domyślnym silnikiem `bench`, nie jest zapasowym silnikiem Scan Pipeline, a w GUI stoi na liście za
+dotychczasowymi silnikami, więc wybór „pierwszy dostępny” go nie preferuje. Bez zależności
+Pythona.
+
+**Instalacja (poza pdf2md):**
+
+```bash
+npm install -g @llamaindex/liteparse   # CLI lit
+lit models pull ocria-nano             # pakiet modeli — pobierasz sam, pdf2md niczego nie pobiera
+lit models list                        # ocria-nano@<wersja>  <rozmiar>  <katalog>
+```
+
+**Dostępność** (`list-engines`, `doctor`, GUI, przed każdą konwersją):
+
+1. `lit` jest w `PATH` (`shutil.which`, także `lit.cmd`/`lit.exe` pod Windows);
+2. `lit --version` kończy się kodem 0 i podaje wersję (np. `2.26.0`); wynik z „LLVM” jest
+   odrzucany;
+3. `lit models list` kończy się kodem 0 i ma rekord pakietu na początku wiersza:
+   `ocria-nano@<wersja>  <rozmiar>  <katalog>`. Komunikat
+   ``No model packages installed (try `lit models pull ocria-nano`).``, rekord innego pakietu
+   (np. `ocria-nano-large@…`) albo rekord częściowo pobranego pakietu zakończony
+   `(incomplete: pull again)` oznacza „niedostępny”.
+
+`lit` z LLVM (narzędzie testowe, instalowane np. z PyTorch/Triton) ma podobne `--version`
+(`lit 18.1.8`), ale nie ma podkomendy `models`, więc nie przejdzie kroku 3 i nigdy nie zostanie
+uruchomione do konwersji.
+
+**Wywołanie:**
+
+```text
+lit parse <PDF> --format markdown --ocr-backend ocria-nano --image-mode off --max-pages <liczba stron> -o <świeży plik .md>
+```
+
+- `--ocr-backend ocria-nano` — jawnie; brak pakietu to błąd z podpowiedzią
+  `lit models pull ocria-nano`, a nie ciche przejście na inny OCR ani pobieranie.
+- `--max-pages` — liczba stron PDF (z `pypdf`); domyślny limit `lit parse` to 1000 stron,
+  a pdf2md zawsze konwertuje cały dokument.
+- `--image-mode off` — bez odnośników do obrazów, których pdf2md nie zachowuje.
+- `-o` — plik w nowym katalogu tymczasowym, usuwanym po odczycie. Brak pliku po kodzie 0 jest
+  błędem; stary `.md` obok PDF-a albo w katalogu wyjściowym nigdy nie trafia do wyniku.
+
+Niezerowy kod wyjścia → błąd z końcówką stderr. Opcja `--lang` nie jest przekazywana.
+`metadata` wyniku podaje `liteparse_version`, `ocr_backend` (`ocria-nano`)
+i `ocria_nano_version` (z rekordu `lit models list`) — do raportu `bench`.
+
+**Licencje — osobno kod i wagi.**
+
+- Kod LiteParse (CLI `lit`): Apache-2.0.
+- Wagi OCRia-nano: licencja producenta,
+  [karta modelu](https://huggingface.co/llamaindex/OCRia-nano) i
+  [LICENSE](https://huggingface.co/llamaindex/OCRia-nano/blob/main/LICENSE). Brzmienie z karty
+  modelu:
+  > Free for research: academic and non-profit research, teaching, evaluation and benchmarking
+  > by anyone (including publishing the results), and internal R&D that does not reach a product
+  > or production workflow.
+  >
+  > Free for personal use, and for commercial use by organizations under $2M in annual revenue
+  > and under $2M in total funding.
+  >
+  > Commercial license needed above those thresholds, and for any use in a document parsing,
+  > OCR or extraction product or service that competes with LlamaParse or LlamaCloud, whatever
+  > your size.
+
+pdf2md nie dołącza ani nie rozprowadza wag OCRia-nano; pobiera je użytkownik poleceniem
+`lit models pull ocria-nano`. Sprawdź, czy Twoje użycie mieści się w powyższych warunkach.
+
+**Znane ograniczenia:** sprawdzenie dostępności to dwa krótkie wywołania `lit` (wersja i lista
+modeli), także przed każdą konwersją. Wynik nie zawiera obrazów.
 
 ## Silniki usuniete
 

@@ -148,8 +148,8 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E06 | PyMuPDF 2.2 i lekki OCR | E04 | zrobione (PR #125) |
 | E07 | Dostawca LLM zgodny z OpenAI (własny adres) | E03 | zrobione (PR #126) |
 | E08 | Silnik „VLM-OCR przez endpoint” | E04 | zrobione (PR #131) |
-| E09 | MinerU 4.x | E04 | w toku — do sprawdzenia na CPU (D4) |
-| E10 | Silnik LiteParse (OCRia-nano) | E04 | do zrobienia |
+| E09 | MinerU 4.x | E04 | zrobione (PR #133) |
+| E10 | Silnik LiteParse (OCRia-nano) | E04 | zrobione (PR #134) |
 | E11 | Docling: język OCR i aktualizacja | E04 | do zrobienia |
 | E12 | Marker 2.x jako dodatek, usunięcie Surya 0.17 | E08 | do zrobienia |
 | E13 | Wynik „PDF z warstwą tekstu” (OCRmyPDF) | E02 | do zrobienia |

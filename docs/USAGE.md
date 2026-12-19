@@ -745,6 +745,7 @@ Najczestsze zmienne srodowiskowe:
 | PDF jest skanem albo ma slaba warstwe tekstowa | Marker | OCR i odtwarzanie ukladu sa glownym scenariuszem Markera. |
 | Dokument ma tabele, formularze albo ma isc do RAG | Docling | Dobrze radzi sobie ze struktura dokumentow biznesowych i tabelami. |
 | Artykul naukowy, wielokolumnowy layout, CJK | MinerU | Silnik celowany w publikacje naukowe i zlozony layout. |
+| Skan na CPU bez ciezkiego srodowiska Pythona | LiteParse (`liteparse`) | CLI `lit` z lokalnym OCR OCRia-nano; tylko na jawny wybor, wagi z licencja producenta (zob. ENGINES.md). |
 | Skanowana ksiazka albo natywny EPUB | pdf-craft | Ma workflow nastawiony na ksiazki i eksport EPUB/Markdown. |
 | Masz starsze GPU albo niepewne CUDA | Docling/Marker na CPU | `cuda_usable()` wykrywa niekompatybilne GPU i pozwala uniknac crasha. |
 
@@ -763,6 +764,7 @@ Silniki opcjonalne i CLI:
 ```bash
 uv pip install pdf-craft
 uv tool install mineru
+npm install -g @llamaindex/liteparse && lit models pull ocria-nano   # silnik liteparse
 ```
 
 LLM:

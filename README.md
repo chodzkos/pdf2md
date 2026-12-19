@@ -27,6 +27,7 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 | MinerU | Artykuly naukowe, CJK, wielokolumnowe uklady | Tak | `uv tool install mineru` |
 | Surya | Layout + OCR + reading order (GPU, in-process) | Tak | `uv pip install surya-ocr` |
 | PaddleOCR-VL | Wielojęzyczny VLM-OCR (serwer vLLM, izolowany) | Tak | serwer vLLM — zob. [INSTALL.md](INSTALL.md) |
+| LiteParse (`liteparse`) | Lokalny parser `lit` z OCR OCRia-nano (CPU) | Tak | `npm install -g @llamaindex/liteparse` + `lit models pull ocria-nano` |
 
 Pakiet `pdf2md` jest orkiestratorem MIT. Silniki, zwlaszcza copyleft albo bardzo ciezkie, instaluje u siebie uzytkownik; `pdf2md doctor` pokazuje, czego brakuje.
 
@@ -135,6 +136,7 @@ Docling      Dostępny/Niezainstalowany  Core
 MinerU       Dostępny/Niezainstalowany  Opc.
 Surya        Dostępny/Niezainstalowany  Opc.
 PaddleOCR-VL Dostępny/Niezainstalowany  Opc.
+LiteParse    Dostępny/Niezainstalowany  Opc.
 ```
 
 Konwersja pojedynczego pliku:

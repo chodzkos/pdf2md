@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -74,7 +75,7 @@ if args[:1] != ["parse"]:
     fail(f"error: unknown command '{args[0] if args else ''}'")
 
 positional, found = [], {}
-allowed = {"--format", "--ocr-backend", "--image-mode", "--max-pages", "-o"}
+allowed = {"--format", "--ocr-backend", "--image-mode", "--max-pages", "--target-pages", "-o"}
 index = 1
 while index < len(args):
     item = args[index]
@@ -104,8 +105,17 @@ if os.environ.get("FAKE_LIT_FAIL"):
 
 total = int(os.environ.get("FAKE_LIT_PAGES", "3"))
 last = min(total, int(found.get("--max-pages", "1000")))
+texts = os.environ.get("FAKE_LIT_PAGE_TEXTS")
+texts = json.loads(texts) if texts else [f"Strona {page}" for page in range(1, total + 1)]
 image_links = "" if found.get("--image-mode") == "off" else "\n\n![](images/page_1.png)"
-body = "\n\n".join(f"Strona {page}" for page in range(1, last + 1)) + image_links + "\n"
+# Format `lit parse --format markdown`: teksty stron złączone separatorem "\n\n-----\n\n",
+# bez końcowego znaku nowej linii (dwie puste strony → dokładnie "\n\n-----\n\n").
+body = "\n\n-----\n\n".join(texts[:last]) + image_links
+if "--target-pages" in found:  # jedna strona, numeracja od 1
+    target = int(found["--target-pages"])
+    if str(target) == os.environ.get("FAKE_LIT_FAIL_TARGET"):
+        fail("Error: page OCR failed", 4)
+    body = texts[target - 1] + image_links
 if found.get("--format", "text") != "markdown":
     body = "plain text\n"
 if os.environ.get("FAKE_LIT_NO_OUTPUT"):
@@ -136,11 +146,18 @@ class FakeLit:
             "FAKE_LIT_FAIL",
             "FAKE_LIT_NO_OUTPUT",
             "FAKE_LIT_PAGES",
+            "FAKE_LIT_PAGE_TEXTS",
+            "FAKE_LIT_FAIL_TARGET",
         ):
             monkeypatch.delenv(name, raising=False)
 
-    def install(self, *, pages: int = 3, flavour: str = "liteparse") -> None:
-        self._monkeypatch.setenv("FAKE_LIT_PAGES", str(pages))
+    def install(
+        self, *, pages: int = 3, flavour: str = "liteparse", texts: list[str] | None = None
+    ) -> None:
+        """`texts` — teksty kolejnych stron (domyślnie `Strona N` dla `pages` stron)."""
+        self._monkeypatch.setenv("FAKE_LIT_PAGES", str(pages if texts is None else len(texts)))
+        if texts is not None:
+            self._monkeypatch.setenv("FAKE_LIT_PAGE_TEXTS", json.dumps(texts))
         self._monkeypatch.setenv("FAKE_LIT_FLAVOUR", flavour)
         if os.name == "nt":
             path = self.bin_dir / "lit.cmd"
@@ -288,7 +305,8 @@ def test_converts_whole_pdf_with_ocria_nano_markdown(fake: FakeLit, pdf: Path) -
 
     assert result.engine_used == "LiteParse"
     assert result.pages == 3
-    assert result.markdown == "Strona 1\n\nStrona 2\n\nStrona 3\n"
+    assert result.markdown == "Strona 1\n\n-----\n\nStrona 2\n\n-----\n\nStrona 3"
+    assert result.page_markdowns == ["Strona 1", "Strona 2", "Strona 3"]
     assert "![" not in result.markdown
     assert result.metadata["liteparse_version"] == "2.26.0"
     assert result.metadata["ocria_nano_version"] == "1.5.2"
@@ -374,6 +392,251 @@ def test_ignores_scan_pipeline_kwargs(fake: FakeLit, pdf: Path, tmp_path: Path) 
     assert result.pages == 3
     [argv] = fake.runs()
     assert "--dpi" not in argv
+
+
+# --- granice stron -------------------------------------------------------------------------
+
+
+def test_blank_pages_give_truly_empty_markdown(fake: FakeLit, two_page_pdf: Path) -> None:
+    fake.install(texts=["", ""])  # lit zapisuje dokładnie "\n\n-----\n\n"
+    result = LiteParseEngine().convert(str(two_page_pdf))
+
+    assert result.markdown == ""
+    assert result.is_empty
+    assert result.page_markdowns == ["", ""]
+    assert result.pages == 2
+
+
+def test_page_list_keeps_blank_positions_and_in_page_rules(fake: FakeLit, pdf: Path) -> None:
+    texts = ["Pierwsza\n\n---\n\nnadal pierwsza", "", "Trzecia\n-----\nnadal trzecia"]
+    fake.install(texts=texts)
+    result = LiteParseEngine().convert(str(pdf))
+
+    assert result.page_markdowns == texts
+    assert result.markdown == "\n\n-----\n\n".join(texts)  # Markdown lit bez zmian
+    assert result.warnings == []
+
+
+def test_ambiguous_separators_reparse_each_page(fake: FakeLit, pdf: Path) -> None:
+    """Separator `-----` w treści strony: każda strona osobno przez `--target-pages N`."""
+    texts = ["Pierwsza\n\n-----\n\nnadal pierwsza", "", "Trzecia"]
+    fake.install(texts=texts)
+    result = LiteParseEngine().convert(str(pdf))
+
+    assert result.page_markdowns == texts
+    assert result.markdown == "\n\n-----\n\n".join(texts)
+    whole, *per_page = fake.runs()
+    assert _option(whole, "--max-pages") == "3"
+    assert [_option(argv, "--target-pages") for argv in per_page] == ["1", "2", "3"]
+    outputs = [Path(_option(argv, "-o")) for argv in fake.runs()]
+    assert len(set(outputs)) == 4
+    assert not any(out.parent.exists() for out in outputs)
+
+
+def test_ambiguous_separators_page_error_aborts(
+    fake: FakeLit, pdf: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.install(texts=["Pierwsza\n\n-----\n\nnadal pierwsza", "Druga", "Trzecia"])
+    monkeypatch.setenv("FAKE_LIT_FAIL_TARGET", "2")
+
+    with pytest.raises(RuntimeError, match="page OCR failed"):
+        LiteParseEngine().convert(str(pdf))
+    assert [_option(argv, "--target-pages") for argv in fake.runs()[1:]] == ["1", "2"]
+
+
+def test_single_page_with_exact_rule_is_one_page(fake: FakeLit, tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+
+    one_page = tmp_path / "jedna.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=595, height=842)
+    with one_page.open("wb") as stream:
+        writer.write(stream)
+    fake.install(texts=["Góra\n\n-----\n\ndół"])
+    result = LiteParseEngine().convert(str(one_page))
+
+    assert result.page_markdowns == ["Góra\n\n-----\n\ndół"]
+    assert result.markdown == "Góra\n\n-----\n\ndół"
+    assert len(fake.runs()) == 1
+
+
+# --- CLI: convert --json i scan --json z atrapą `lit` ------------------------------------
+
+#: Trzy różne strony o różnej długości; trzecia ma własną linię poziomą `---`.
+SCAN_TEXTS = [
+    "Pierwsza strona.",
+    "Druga strona jest dłuższa: zawiera całe zdanie o czymś ważnym.",
+    "Trzecia strona.\n\n---\n\nTekst pod linią poziomą.",
+]
+_REPORT_ROW_RE = re.compile(r"<tr[^>]*><td>(\d+)</td><td>(\d+)</td>")
+
+
+@pytest.fixture()
+def two_page_pdf(tmp_path: Path) -> Path:
+    """Prawdziwy 2-stronicowy PDF z pustymi stronami (A4)."""
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(2):
+        writer.add_blank_page(width=595, height=842)
+    path = tmp_path / "docs" / "puste.pdf"
+    path.parent.mkdir(exist_ok=True)
+    with path.open("wb") as stream:
+        writer.write(stream)
+    return path
+
+
+@pytest.fixture()
+def cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Izolowany config i profile; w rejestrze tylko LiteParse i Scan Pipeline."""
+    import pdf2md.engines  # noqa: F401 — rejestracja silników PRZED podmianą listy
+    from pdf2md.core import config
+    from pdf2md.core.registry import engine_registry
+    from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
+    from pdf2md.scan import profiles
+
+    config_dir = tmp_path / "config"
+    monkeypatch.setattr(config, "_CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config, "_CONFIG_FILE", config_dir / "config.toml")
+    monkeypatch.setattr(config, "_settings_cache", None)
+    monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False: None)
+    monkeypatch.setattr(engine_registry, "_engines", [LiteParseEngine(), ScanPipelineEngine()])
+    profile = tmp_path / "liteparse.yaml"
+    profile.write_text(
+        "name: liteparse-test\nocr: {engine: liteparse}\nllm_cleanup: {enabled: false}\n"
+        "output: {markdown: true, epub: false, quality_report: true}\n",
+        encoding="utf-8",
+    )
+    return profile
+
+
+def _cli(*args: str) -> tuple[int, dict[str, object]]:
+    from click.testing import CliRunner
+
+    from pdf2md.cli.main import cli
+
+    result = CliRunner().invoke(cli, [*args, "--json"])
+    payload = json.loads(result.stdout)
+    assert payload["exit_code"] == result.exit_code
+    return result.exit_code, payload
+
+
+def _file_entry(payload: dict[str, object], command: str) -> dict[str, object]:
+    data = payload["data"]
+    assert isinstance(data, dict)
+    if command == "convert":
+        (entry,) = data["files"]
+    else:
+        entry = data["file"]
+    assert isinstance(entry, dict)
+    return entry
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["nowy-cel", "istniejacy-cel"])
+def test_cli_convert_blank_pages_is_empty_output(
+    fake: FakeLit, cli_env: Path, two_page_pdf: Path, tmp_path: Path, existing: bool
+) -> None:
+    fake.install(texts=["", ""])
+    out = tmp_path / "wynik" / "puste.md"
+    previous = b"# poprzedni dobry wynik\n"
+    if existing:
+        out.parent.mkdir()
+        out.write_bytes(previous)
+
+    code, payload = _cli("convert", str(two_page_pdf), "--engine", "liteparse", "-o", str(out))
+
+    assert code == 1
+    entry = _file_entry(payload, "convert")
+    assert entry["status"] == "error"
+    assert entry["error"]["code"] == "empty_output"  # type: ignore[index]
+    if existing:
+        assert out.read_bytes() == previous
+    else:
+        assert not out.exists()
+    assert len(fake.runs()) == 1
+
+
+def test_cli_convert_blank_pages_allow_empty_writes_empty_file(
+    fake: FakeLit, cli_env: Path, two_page_pdf: Path, tmp_path: Path
+) -> None:
+    fake.install(texts=["", ""])
+    out = tmp_path / "wynik" / "puste.md"
+
+    code, payload = _cli(
+        "convert", str(two_page_pdf), "--engine", "liteparse", "-o", str(out), "--allow-empty"
+    )
+
+    assert code == 0
+    entry = _file_entry(payload, "convert")
+    assert entry["status"] == "ok"
+    assert entry["chars"] == 0
+    assert out.read_bytes() == b""
+
+
+@pytest.mark.parametrize("existing", [False, True], ids=["nowy-cel", "istniejacy-cel"])
+def test_cli_scan_blank_pages_is_empty_output(
+    fake: FakeLit, cli_env: Path, two_page_pdf: Path, tmp_path: Path, existing: bool
+) -> None:
+    fake.install(texts=["", ""])
+    out_dir = tmp_path / "skan"
+    seeded = {out_dir / "book.md": b"# poprzednia ksiazka\n", out_dir / "report.html": b"<p>"}
+    if existing:
+        out_dir.mkdir()
+        for path, content in seeded.items():
+            path.write_bytes(content)
+
+    code, payload = _cli("scan", str(two_page_pdf), "--profile", str(cli_env), "-o", str(out_dir))
+
+    assert code == 1
+    entry = _file_entry(payload, "scan")
+    assert entry["status"] == "error"
+    assert entry["error"]["code"] == "empty_output"  # type: ignore[index]
+    if existing:
+        for path, content in seeded.items():
+            assert path.read_bytes() == content
+        assert sorted(p.name for p in out_dir.iterdir()) == ["book.md", "report.html"]
+    else:
+        assert not (out_dir / "book.md").exists()
+        assert not (out_dir / "report.html").exists()
+
+
+def test_cli_scan_blank_pages_allow_empty_writes_empty_book(
+    fake: FakeLit, cli_env: Path, two_page_pdf: Path, tmp_path: Path
+) -> None:
+    fake.install(texts=["", ""])
+    out_dir = tmp_path / "skan"
+
+    code, payload = _cli(
+        "scan", str(two_page_pdf), "--profile", str(cli_env), "-o", str(out_dir), "--allow-empty"
+    )
+
+    assert code == 0
+    entry = _file_entry(payload, "scan")
+    assert entry["status"] == "ok"
+    assert entry["pages"] == 2
+    assert (out_dir / "book.md").read_bytes() == b""
+
+
+def test_cli_scan_report_has_one_row_per_page(
+    fake: FakeLit, cli_env: Path, pdf: Path, tmp_path: Path
+) -> None:
+    fake.install(texts=SCAN_TEXTS)
+    out_dir = tmp_path / "skan"
+
+    code, payload = _cli("scan", str(pdf), "--profile", str(cli_env), "-o", str(out_dir))
+
+    assert code == 0
+    entry = _file_entry(payload, "scan")
+    assert entry["status"] == "ok"
+    assert entry["pages"] == 3
+    report = (out_dir / "report.html").read_text(encoding="utf-8")
+    rows = [(int(page), int(chars)) for page, chars in _REPORT_ROW_RE.findall(report)]
+    assert rows == [(1, 16), (2, 62), (3, 46)]
+    assert [chars for _, chars in rows] == [len(text) for text in SCAN_TEXTS]
+    book = (out_dir / "book.md").read_text(encoding="utf-8")
+    assert "-----" not in book  # separator stron lit nie trafia do książki
+    assert "Tekst pod linią poziomą." in book
 
 
 # --- rejestracja, katalog, wybór ---------------------------------------------------------

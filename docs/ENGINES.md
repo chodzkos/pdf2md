@@ -346,6 +346,14 @@ lit parse <PDF> --format markdown --ocr-backend ocria-nano --image-mode off --ma
   błędem; stary `.md` obok PDF-a albo w katalogu wyjściowym nigdy nie trafia do wyniku.
 
 Niezerowy kod wyjścia → błąd z końcówką stderr. Opcja `--lang` nie jest przekazywana.
+
+**Granice stron.** `lit` łączy strony ciągiem `\n\n-----\n\n`. PDF z jedną stroną to zawsze
+jedna strona. Przy wielu stronach adapter dzieli wynik po tym ciągu; gdy części jest inaczej niż
+stron (ten sam ciąg w treści strony), parsuje każdą stronę osobno (`--target-pages N`, każda do
+świeżego pliku; błąd przerywa konwersję). Scan Pipeline dostaje listę stron
+(`ConversionResult.page_markdowns`), więc `report.html` ma wiersz na każdą stronę PDF. Same puste
+strony dają błąd `empty_output`; z `--allow-empty` — pusty plik.
+
 `metadata` wyniku podaje `liteparse_version`, `ocr_backend` (`ocria-nano`)
 i `ocria_nano_version` (z rekordu `lit models list`) — do raportu `bench`.
 

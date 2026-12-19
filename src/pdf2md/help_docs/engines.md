@@ -14,6 +14,8 @@
 **LiteParse** wymaga CLI `lit` (`npm install -g @llamaindex/liteparse`) i pakietu modeli
 pobranego przez Ciebie: `lit models pull ocria-nano`. Bez pakietu silnik jest niedostępny —
 pdf2md niczego nie pobiera i nie przechodzi na inny OCR. Konwertowany jest cały PDF, bez obrazów.
+Strony rozdziela separator `-----` z `lit`: same puste strony to błąd `empty_output`, a w `scan`
+raport ma wiersz na każdą stronę PDF.
 Kod LiteParse: Apache-2.0. Wagi OCRia-nano mają licencję producenta: bezpłatnie do badań,
 do użytku osobistego i komercyjnie dla organizacji poniżej $2M rocznego przychodu i poniżej $2M
 łącznego finansowania; powyżej progów i w produktach konkurujących z LlamaParse/LlamaCloud

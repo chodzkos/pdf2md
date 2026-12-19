@@ -10,6 +10,11 @@ Wywołanie: `lit parse <PDF> --format markdown --ocr-backend ocria-nano --image-
 * `-o` — plik w świeżym katalogu tymczasowym, usuwanym po odczycie; stary `.md` obok PDF-a
   albo w katalogu wyjściowym nigdy nie trafi do wyniku.
 
+Granice stron (`ConversionResult.page_markdowns`, dla Scan Pipeline): `lit` łączy strony
+ciągiem `PAGE_SEPARATOR`. PDF z jedną stroną to zawsze jedna strona. Gdy przy wielu stronach
+liczba części się nie zgadza (taki sam ciąg w treści strony), każda strona jest parsowana
+osobno (`--target-pages N`, numeracja od 1). Same puste strony dają pusty Markdown.
+
 Dostępność: `lit` w PATH, `lit --version` kończy się kodem 0 i podaje wersję (nie LLVM `lit`),
 a `lit models list` (kod 0) zawiera rekord zainstalowanego pakietu `ocria-nano@<wersja>`.
 LLVM `lit` nie ma podkomendy `models`, więc tej próby nie przejdzie. Adapter nigdy nie pobiera
@@ -37,6 +42,8 @@ from pdf2md.utils.subprocess_flags import NO_WINDOW_FLAGS
 INSTALL_HINT = "npm install -g @llamaindex/liteparse"
 MODEL_PACKAGE = "ocria-nano"
 MODEL_PULL_HINT = f"lit models pull {MODEL_PACKAGE}"
+#: Separator stron w `lit parse --format markdown` (dwie puste strony → dokładnie ten ciąg).
+PAGE_SEPARATOR = "\n\n-----\n\n"
 _PROBE_TIMEOUT_S = 60
 #: Wiersz `lit --version`: `2.26.0`, `lit 2.26.0`, `liteparse v2.26.0` (cały wiersz).
 _VERSION_RE = re.compile(
@@ -85,6 +92,44 @@ class LiteParseEngine(ConversionEngine):
         cli = self._detect_cli()
         path = Path(pdf_path)
         pages = self._page_count(path)
+        markdown = self._parse(cli, path, "--max-pages", str(max(pages, 1)))
+        if pages <= 1:
+            # Jedna strona źródła: cały wynik JEST tą stroną, nawet z linią `-----` w treści.
+            page_markdowns = [markdown]
+        else:
+            page_markdowns = markdown.split(PAGE_SEPARATOR)
+            if len(page_markdowns) != pages:
+                # `-----` w treści strony: granice ustala osobny przebieg każdej strony.
+                logger.info(
+                    "LiteParse: {} części zamiast {} stron — parsuję strony osobno "
+                    "(--target-pages).",
+                    len(page_markdowns),
+                    pages,
+                )
+                page_markdowns = [
+                    self._parse(cli, path, "--max-pages", str(pages), "--target-pages", str(number))
+                    for number in range(1, pages + 1)
+                ]
+                markdown = PAGE_SEPARATOR.join(page_markdowns)
+        if not any(page.strip() for page in page_markdowns):
+            # Same puste strony: lit zapisuje wtedy wyłącznie separatory, które nie są treścią.
+            markdown = ""
+
+        return ConversionResult(
+            markdown=markdown,
+            engine_used=self.name,
+            pages=pages,
+            page_markdowns=page_markdowns,
+            metadata={
+                "source": str(path),
+                "liteparse_version": cli.version,
+                "ocr_backend": MODEL_PACKAGE,
+                "ocria_nano_version": cli.model_version,
+            },
+        )
+
+    def _parse(self, cli: _LiteParseCli, path: Path, *page_args: str) -> str:
+        """Jedno `lit parse` do świeżego pliku tymczasowego; kod ≠ 0 albo brak pliku → wyjątek."""
         run_dir = Path(tempfile.mkdtemp(prefix="pdf2md-liteparse-"))
         out_path = run_dir / f"{path.stem[:80] or 'wynik'}.md"
         argv = [
@@ -97,8 +142,7 @@ class LiteParseEngine(ConversionEngine):
             MODEL_PACKAGE,
             "--image-mode",
             "off",
-            "--max-pages",
-            str(max(pages, 1)),
+            *page_args,
             "-o",
             str(out_path),
         ]
@@ -122,7 +166,7 @@ class LiteParseEngine(ConversionEngine):
             )
             if not out_path.is_file():
                 raise RuntimeError(f"LiteParse nie zapisał wyniku Markdown ({out_path.name}).")
-            markdown = out_path.read_text(encoding="utf-8")
+            return out_path.read_text(encoding="utf-8")
         except subprocess.CalledProcessError as e:
             logger.error(
                 "LiteParse zakończył się błędem (kod {}).\nstdout: {}\nstderr: {}",
@@ -134,18 +178,6 @@ class LiteParseEngine(ConversionEngine):
             raise RuntimeError(f"LiteParse failed (code {e.returncode}): {tail}") from e
         finally:
             shutil.rmtree(run_dir, ignore_errors=True)
-
-        return ConversionResult(
-            markdown=markdown,
-            engine_used=self.name,
-            pages=pages,
-            metadata={
-                "source": str(path),
-                "liteparse_version": cli.version,
-                "ocr_backend": MODEL_PACKAGE,
-                "ocria_nano_version": cli.model_version,
-            },
-        )
 
     # --- wykrywanie ---------------------------------------------------------------------------
 

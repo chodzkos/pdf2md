@@ -145,10 +145,16 @@ class ScanPipelineEngine(ConversionEngine):
             from pdf2md.core.converter import ConversionError
 
             raise ConversionError(f"ScanPipeline: błąd silnika OCR — {fatal_error}")
-        md_pages_dir = work_dir / "md_pages"
-        ocr_pages = self._read_pages(md_pages_dir)
-        if not ocr_pages:
-            ocr_pages = ocr_result.markdown.split("\n\n---\n\n")
+        # Jawna lista stron silnika (np. LiteParse) ma pierwszeństwo: granice z tego przebiegu,
+        # bez zgadywania po separatorze i bez plików md_pages (korekta wtedy w pamięci).
+        md_pages_dir: Path | None = work_dir / "md_pages"
+        if ocr_result.page_markdowns is not None:
+            ocr_pages = list(ocr_result.page_markdowns)
+            md_pages_dir = None
+        else:
+            ocr_pages = self._read_pages(work_dir / "md_pages")
+            if not ocr_pages:
+                ocr_pages = ocr_result.markdown.split("\n\n---\n\n")
         # Ostrzeżenia silnika OCR (numery stron, strony pominięte) trafiają do wyniku raz —
         # silnik już je zalogował, więc bez ponownego logowania.
         for message in ocr_result.warnings:
@@ -489,7 +495,7 @@ class ScanPipelineEngine(ConversionEngine):
     def _correct_pages(
         self,
         ocr_pages: list[str],
-        md_pages_dir: Path,
+        md_pages_dir: Path | None,
         work_dir: Path,
         llm_provider: Any,
         usage: CorrectionUsage,
@@ -500,7 +506,7 @@ class ScanPipelineEngine(ConversionEngine):
         from pdf2md.scan.correction import correct_pages_batch
 
         corrected_dir = work_dir / "corrected"
-        if md_pages_dir.is_dir():
+        if md_pages_dir is not None and md_pages_dir.is_dir():
             correct_pages_batch(str(md_pages_dir), llm_provider, str(corrected_dir), usage)
             corrected = self._read_pages(corrected_dir)
             if corrected:

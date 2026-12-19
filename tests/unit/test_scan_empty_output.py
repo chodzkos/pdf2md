@@ -6,6 +6,7 @@ więc testy nie wymagają `ebooklib`.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -164,6 +165,48 @@ def test_non_empty_scan_still_writes_book(tmp_path: Path, monkeypatch: pytest.Mo
     assert "Treść strony pierwszej." in (out / "book.md").read_text(encoding="utf-8")
     assert result.metadata["book_md_path"] == str(out / "book.md")
     assert result.metadata["report_path"] == str(out / "report.html")
+
+
+class _ExplicitPagesOCREngine(_FakeOCREngine):
+    """Silnik z jawną listą stron (jak LiteParse) — obok zostawia mylące md_pages."""
+
+    def __init__(self, pages: list[str], decoy: list[str]) -> None:
+        super().__init__(decoy)
+        self._explicit = pages
+
+    def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+        result = super().convert(pdf_path, **kwargs)  # zapisuje md_pages z `decoy`
+        result.markdown = "\n\n-----\n\n".join(self._explicit)
+        result.page_markdowns = list(self._explicit)
+        result.pages = len(self._explicit)
+        return result
+
+
+def test_explicit_page_list_wins_over_md_pages(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = ["Strona pierwsza.", "", "Trzecia\n\n---\n\nnadal trzecia strona."]
+
+    class _EchoLLM(_RecordingLLM):
+        def correct(self, text: str, *, system_prompt: str, temperature: float = 0.0) -> str:
+            self.calls.append(text)
+            return text
+
+    llm = _EchoLLM()
+    result = ScanPipelineEngine().convert(
+        str(tmp_path / "ksiazka.pdf"),
+        output_dir=str(tmp_path / "out"),
+        ocr_engine=_ExplicitPagesOCREngine(pages, decoy=["STARE MD_PAGES"]),
+        llm_provider=llm,
+        profile=dict(NO_EPUB_PROFILE),
+    )
+
+    assert result.pages == 3
+    assert llm.calls == [pages[0], pages[2]]  # korekta stron z listy; pusta strona pominięta
+    report = (tmp_path / "out" / "report.html").read_text(encoding="utf-8")
+    rows = re.findall(r"<tr[^>]*><td>(\d+)</td><td>(\d+)</td>", report)
+    assert rows == [("1", "16"), ("2", "0"), ("3", "35")]
+    assert "STARE MD_PAGES" not in result.markdown
 
 
 # --- Converter → PRAWDZIWY ScanPipelineEngine (atrapa OCR) -----------------------------

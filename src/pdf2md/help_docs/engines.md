@@ -23,9 +23,12 @@ potrzebna jest licencja komercyjna. Dokładne brzmienie: `docs/ENGINES.md` i
 https://huggingface.co/llamaindex/OCRia-nano.
 
 **Docling** przekazuje język OCR (`--lang`, domyślnie `pol+eng`) do swojego OCR. Silnik OCR
-wybierasz kluczem `docling_ocr_engine`: `auto` (domyślnie, wybiera Docling), `rapidocr`,
-`easyocr`, `tesseract_cli` (wymaga programu `tesseract` z językami `pol` i `eng`) albo `tesserocr`.
-Język, którego wybrany silnik nie przeczyta, kończy konwersję błędem: nie jest pomijany po cichu.
+wybierasz kluczem `docling_ocr_engine`: `auto` (domyślnie), `rapidocr`, `easyocr`,
+`tesseract_cli` (wymaga programu `tesseract` z językami `pol` i `eng`) albo `tesserocr`.
+W `auto` kilka języków czyta jeden silnik naraz: `pol+eng` → model łaciński RapidOCR, a pisma
+mieszane (`pol+rus`) → Tesseract, jeśli ma oba języki. Język, którego wybrany silnik nie
+przeczyta, kończy konwersję błędem: nie jest pomijany po cichu. Tekst rozpoznany na stronie
+skanu, którą Docling uznał za obraz, trafia do Markdown zaraz po obrazie.
 `docling_pipeline = vlm` to eksperymentalny tryb z lokalnym modelem VLM (granite-docling,
 Apache-2.0), bez usług zdalnych i bez osobnego OCR. Szczegóły: `docs/ENGINES.md`.
 

@@ -123,10 +123,10 @@ Doclinga w formacie silnika wybranego kluczem `docling_ocr_engine`:
 
 | `docling_ocr_engine` | Silnik OCR Doclinga | `pol+eng` jako | Uwagi |
 |---|---|---|---|
-| `auto` (domyślny) | wybiera Docling: RapidOCR (onnxruntime), EasyOCR, RapidOCR (torch) | `iso:pl`, `iso:en` | Silnik bez modelu dla języka jest pomijany. RapidOCR czyta jeden język, więc bierze pierwszy (`pl`; model łaciński zna też angielskie litery). Tesseract nigdy nie jest wybierany automatycznie. |
+| `auto` (domyślny) | jeden język: wybiera Docling; kilka: adapter, dla całego zestawu (niżej) | `rapidocr` z `latin` (jeden język: `iso:pl`) | Kilku języków nigdy nie obcina do pierwszego: `pol+eng` i `eng+pol` dają ten sam model łaciński. |
 | `rapidocr` | RapidOCR (instalowany z Doclingiem) | `latin` | Jeden model naraz: jeden język → tag `iso:`, kilka języków jednego pisma → model pisma (`latin`, `cyrillic`), pisma mieszane → błąd. Backend Doclinga to `onnxruntime` (np. dodatek `ocr-lite`). |
 | `easyocr` | EasyOCR (osobny pakiet `easyocr`) | `pl`, `en` | Cyrylicę można łączyć tylko z angielskim. |
-| `tesseract_cli` | program `tesseract` | `pol`, `eng` | Wymaga `tesseract` w PATH i plików traineddata (`pol`, `eng`); nieznana nazwa (własny traineddata) przechodzi bez zmian, a brak pliku zgłasza Docling. |
+| `tesseract_cli` | program `tesseract` | `pol`, `eng` | Wymaga `tesseract` w PATH i plików traineddata (`pol`, `eng`); nieznana nazwa (własny traineddata, `script/Latin`) przechodzi dokładnie tak, jak ją zapisano (z wielkością liter), znane kody są normalizowane (`PL` → `pol`), a brak pliku zgłasza Docling. |
 | `tesserocr` | wiązania `tesserocr` | `pol`, `eng` | Jak wyżej, przez pakiet `tesserocr`. |
 
 Język spoza listy adaptera (np. `xyz`) albo kombinacja, której silnik nie przeczyta, kończy
@@ -134,6 +134,31 @@ konwersję błędem: język nie jest pomijany po cichu. Obsługiwane kody: `pol`
 `spa`, `ita`, `por`, `nld`, `ces`, `slk`, `hun`, `ron`, `lit`, `lav`, `est`, `swe`, `dan`, `nor`,
 `hrv`, `slv`, `tur`, `rus`, `ukr`, `bel`, `bul` (także jako dwuliterowe kody ISO 639-1, np. `pl+en`).
 Bez `lang` (bezpośrednie wywołanie adaptera) zostają ustawienia domyślne Doclinga.
+
+**`auto` z kilkoma językami.** Docling w trybie auto bierze pierwszy dostępny silnik, a RapidOCR
+czyta jeden język i resztę pomija (tylko ostrzeżenie w dzienniku). Dlatego przy kilku językach
+silnik wybiera adapter — taki, który czyta cały zestaw naraz, w kolejności kandydatów Doclinga:
+
+1. RapidOCR (`onnxruntime`) — zestaw jednego pisma, jednym modelem pisma (`latin`, `cyrillic`);
+2. EasyOCR — gdy pakiet `easyocr` jest zainstalowany, a zestaw zgodny (cyrylica tylko z `eng`);
+3. RapidOCR (`torch`) — jak 1.;
+4. Tesseract CLI — gdy `tesseract --list-langs` ma wszystkie języki (np. `pol+rus`).
+
+Gdy żaden nie pasuje, konwersja kończy się błędem z powodem dla każdego kandydata, np.
+`tesseract_cli: brak danych języka: rus`. Adapter sprawdza tylko, co jest zainstalowane
+(`find_spec`, `tesseract --list-langs`) i nie dodaje nowych źródeł pobierania: RapidOCR i EasyOCR
+przy pierwszym użyciu pobierają swoje modele tak samo jak w trybie auto Doclinga. Nemotron
+i ocrmac (kandydaci Doclinga zależni od GPU/macOS) nie są brani pod uwagę przy kilku językach.
+
+**Bez OCR.** `do_ocr = False` (np. `engine_options={"do_ocr": False}`) pomija całą konfigurację
+OCR: bez walidacji języka, sprawdzania programu `tesseract` i sond silników.
+
+**Tekst OCR w obrazach.** Gdy układ Doclinga uzna stronę skanu (albo jej część) za obraz, tekst
+rozpoznany przez OCR wewnątrz obrazu Docling trzyma jako dzieci `PictureItem`, a jego eksport
+Markdown domyślnie je pomija. Jeśli OCR rozpoznał tekst w którymś obrazie, adapter eksportuje
+z `traverse_pictures=True`: tekst stoi zaraz po odnośniku do obrazu, na tej samej stronie, a
+podpisy i przypisy nie powtarzają się. PDF bez tekstu z OCR w obrazach (np. etykiety wykresu
+z warstwy tekstu) eksportuje się jak dotąd.
 
 **Pipeline VLM (eksperymentalny):** `docling_pipeline = "vlm"` przełącza Docling na `VlmPipeline`
 z presetem `granite_docling_v2_500m` i lokalnym silnikiem `AUTO_INLINE` (Transformers/MLX/vLLM),

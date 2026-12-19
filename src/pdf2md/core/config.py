@@ -48,8 +48,9 @@ VLM_ENDPOINT_CLEANUP_MODES = ("none", "text", "html")
 #: Konwencje współrzędnych ramek `<|det|>` (kopia `engines.page_image_check.DET_BOX_MODES`).
 VLM_ENDPOINT_DET_BOX_MODES = ("off", "norm1000")
 
-#: Silniki OCR Doclinga obsługiwane przez adapter (E11). `auto` = Docling wybiera sam
-#: (RapidOCR/EasyOCR); `tesseract_cli` = binarka `tesseract`, `tesserocr` = wiązania Pythona.
+#: Silniki OCR Doclinga obsługiwane przez adapter (E11). `auto` = jeden język wybiera Docling,
+#: kilka — adapter (silnik czytający cały zestaw); `tesseract_cli` = binarka `tesseract`,
+#: `tesserocr` = wiązania Pythona.
 DOCLING_OCR_ENGINES = ("auto", "rapidocr", "easyocr", "tesseract_cli", "tesserocr")
 #: Pipeline Doclinga: `standard` (układ + OCR + tabele) albo eksperymentalny `vlm` (lokalny VLM).
 DOCLING_PIPELINES = ("standard", "vlm")
@@ -108,7 +109,8 @@ marker_table_rec_batch_size = 0
 
 [docling]
 docling_device = "auto"
-# Silnik OCR Doclinga: auto (Docling wybiera sam), rapidocr, easyocr, tesseract_cli, tesserocr.
+# Silnik OCR Doclinga: auto (silnik czytający cały zestaw języków), rapidocr, easyocr,
+# tesseract_cli, tesserocr.
 # Język OCR (--lang, np. pol+eng) jest przekładany na format wybranego silnika.
 docling_ocr_engine = "auto"
 # Pipeline: standard (domyślny) albo vlm (eksperymentalny, lokalny model VLM, bez usług zdalnych)

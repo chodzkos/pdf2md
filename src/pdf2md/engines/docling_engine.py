@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import importlib.util
 import os
 import shutil
+import subprocess
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, ClassVar, NamedTuple
 
@@ -16,8 +19,10 @@ from pdf2md.core.staging import StagedOutput, atomic_write_text, commit_output
 from pdf2md.detection.hardware import cuda_usable
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 
-#: Haczyk na testy: binarka Tesseracta jest opcjonalna i zależy od maszyny.
+#: Haczyki na testy: binarka Tesseracta i pakiety OCR są opcjonalne i zależą od maszyny.
 _which = shutil.which
+_find_spec = importlib.util.find_spec
+_run = subprocess.run
 
 #: Preset modelu dla eksperymentalnego pipeline'u VLM (wagi: granite-docling, Apache-2.0).
 VLM_PRESET = "granite_docling_v2_500m"
@@ -75,16 +80,20 @@ _OCR_OPTION_CLASSES = {
 
 
 def _split_lang(lang: str) -> list[str]:
-    return [part.strip().lower() for part in lang.replace(",", "+").split("+") if part.strip()]
+    """Kody z `pol+eng` (albo `pol,eng`) w pisowni użytkownika — wielkość liter zostaje."""
+    return [part.strip() for part in lang.replace(",", "+").split("+") if part.strip()]
 
 
 def docling_ocr_lang(ocr_engine: str, lang: str) -> list[str]:
     """Przekłada język OCR w formacie `pol+eng` na `OcrOptions.lang` wybranego silnika Doclinga.
 
-    * ``auto`` — tagi BCP-47 (``iso:pl``), bo silnik wybiera dopiero Docling;
+    * ``auto`` — tagi BCP-47 (``iso:pl``); z jednym językiem silnik wybiera Docling, a kilka
+      języków adapter rozstrzyga sam (``select_auto_ocr``), bo Docling czytałby tylko pierwszy;
     * ``easyocr`` — kody EasyOCR (``pl``, ``en``); cyrylicę łączy tylko z angielskim;
-    * ``tesseract_cli`` / ``tesserocr`` — nazwy plików traineddata (``pol``, ``eng``); nieznana
-      nazwa przechodzi bez zmian (własny traineddata), a brak pliku zgłasza Docling;
+    * ``tesseract_cli`` / ``tesserocr`` — nazwy plików traineddata (``pol``, ``eng``); znane
+      kody są normalizowane bez względu na wielkość liter (``PL`` → ``pol``), a każda inna nazwa
+      (``script/Latin``, własny traineddata) przechodzi dokładnie tak, jak ją zapisano —
+      brak pliku zgłasza Docling;
     * ``rapidocr`` — jeden język: tag ``iso:``; kilka języków jednego pisma: model pisma
       (``latin``), bo RapidOCR czyta jednym modelem naraz.
 
@@ -97,8 +106,35 @@ def docling_ocr_lang(ocr_engine: str, lang: str) -> list[str]:
         raise ValueError(f"Pusty język OCR dla Docling: {lang!r}")
 
     if ocr_engine in _TESSERACT_ENGINES:
-        return [_lookup_language(code).tesseract if _known(code) else code for code in codes]
+        return list(
+            dict.fromkeys(
+                _lookup_language(code).tesseract if _known(code) else code for code in codes
+            )
+        )
 
+    languages = _known_languages(ocr_engine, codes)
+
+    if ocr_engine == "auto":
+        return [f"iso:{language.iso}" for language in languages]
+    if ocr_engine == "easyocr":
+        problem = _easyocr_problem(languages)
+        if problem:
+            raise ValueError(f"easyocr nie łączy tych języków ({lang}): {problem}")
+        return [language.iso for language in languages]
+    if ocr_engine == "rapidocr":
+        if len(languages) == 1:
+            return [f"iso:{languages[0].iso}"]
+        if _rapidocr_problem(languages):
+            raise ValueError(
+                f"rapidocr czyta jednym modelem naraz, a {lang} miesza pisma "
+                "(łacińskie i cyrylicę). Wybierz języki jednego pisma albo inny silnik OCR "
+                "(docling_ocr_engine = easyocr / tesseract_cli)"
+            )
+        return [_RAPIDOCR_SCRIPT_MODELS[languages[0].script]]
+    raise ValueError(_choice_error("docling_ocr_engine", DOCLING_OCR_ENGINES, ocr_engine))
+
+
+def _known_languages(ocr_engine: str, codes: list[str]) -> list[_OcrLanguage]:
     unknown = [code for code in codes if not _known(code)]
     if unknown:
         supported = ", ".join(sorted(_OCR_LANGUAGES))
@@ -106,39 +142,196 @@ def docling_ocr_lang(ocr_engine: str, lang: str) -> list[str]:
             f"Nieznany język OCR dla Docling ({ocr_engine}): {', '.join(unknown)}. "
             f"Obsługiwane: {supported}"
         )
-    languages = list(dict.fromkeys(_lookup_language(code) for code in codes))
+    return list(dict.fromkeys(_lookup_language(code) for code in codes))
 
-    if ocr_engine == "auto":
-        return [f"iso:{language.iso}" for language in languages]
-    if ocr_engine == "easyocr":
-        # EasyOCR: modele cyrylicy znają też angielski, ale nie inne języki łacińskie.
-        scripts = {language.script for language in languages if language.iso != "en"}
-        if len(scripts) > 1:
-            raise ValueError(
-                f"easyocr nie łączy tych języków ({lang}): cyrylicę można łączyć tylko "
-                "z angielskim (eng)"
-            )
-        return [language.iso for language in languages]
-    if ocr_engine == "rapidocr":
-        if len(languages) == 1:
-            return [f"iso:{languages[0].iso}"]
-        scripts = {language.script for language in languages}
-        if len(scripts) > 1:
-            raise ValueError(
-                f"rapidocr czyta jednym modelem naraz, a {lang} miesza pisma "
-                "(łacińskie i cyrylicę). Wybierz języki jednego pisma albo inny silnik OCR "
-                "(docling_ocr_engine = easyocr / tesseract_cli)"
-            )
-        return [_RAPIDOCR_SCRIPT_MODELS[scripts.pop()]]
-    raise ValueError(_choice_error("docling_ocr_engine", DOCLING_OCR_ENGINES, ocr_engine))
+
+def _easyocr_problem(languages: list[_OcrLanguage]) -> str:
+    """Dlaczego EasyOCR nie przeczyta zestawu naraz (pusty napis = przeczyta)."""
+    # EasyOCR: modele cyrylicy znają też angielski, ale nie inne języki łacińskie.
+    scripts = {language.script for language in languages if language.iso != "en"}
+    if len(scripts) > 1:
+        return "cyrylicę można łączyć tylko z angielskim (eng)"
+    return ""
+
+
+def _rapidocr_problem(languages: list[_OcrLanguage]) -> str:
+    """Dlaczego RapidOCR nie przeczyta zestawu jednym modelem (pusty napis = przeczyta)."""
+    if len({language.script for language in languages}) > 1:
+        return "czyta jednym modelem pisma naraz, a zestaw miesza pismo łacińskie i cyrylicę"
+    return ""
 
 
 def _known(code: str) -> bool:
-    return code in _OCR_LANGUAGES or code in _OCR_LANGUAGES_BY_ISO
+    normalized = code.lower()
+    return normalized in _OCR_LANGUAGES or normalized in _OCR_LANGUAGES_BY_ISO
 
 
 def _lookup_language(code: str) -> _OcrLanguage:
-    return _OCR_LANGUAGES.get(code) or _OCR_LANGUAGES_BY_ISO[code]
+    normalized = code.lower()
+    return _OCR_LANGUAGES.get(normalized) or _OCR_LANGUAGES_BY_ISO[normalized]
+
+
+class OcrEnvironment(NamedTuple):
+    """Co jest zainstalowane — wejście wyboru silnika OCR w trybie ``auto`` (atrapa w testach)."""
+
+    has_module: Callable[[str], bool]
+    #: Języki zainstalowane w Tesseract (``tesseract --list-langs``); ``None`` = brak programu.
+    tesseract_languages: Callable[[], frozenset[str] | None]
+
+
+class AutoOcrSelection(NamedTuple):
+    """Silnik OCR Doclinga wybrany dla całego zestawu języków."""
+
+    engine: str  # klucz _OCR_OPTION_CLASSES
+    lang: list[str]  # OcrOptions.lang w formacie tego silnika
+    options: dict[str, object]  # dodatkowe pola opcji (np. backend RapidOCR)
+    label: str  # nazwa do dziennika i komunikatów
+
+
+def _module_available(name: str) -> bool:
+    try:
+        return _find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _installed_tesseract_languages() -> frozenset[str] | None:
+    """Języki z ``tesseract --list-langs`` (bez pobierania czegokolwiek); ``None`` = brak."""
+    binary = _which("tesseract")
+    if binary is None:
+        return None
+    try:
+        completed = _run(
+            [binary, "--list-langs"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logger.warning(f"Nie udało się odczytać języków Tesseracta: {exc}")
+        return None
+    if completed.returncode != 0:
+        logger.warning(f"tesseract --list-langs: kod wyjścia {completed.returncode}")
+        return None
+    # Tesseract 3 wypisywał listę na stderr; nagłówek „List of available languages …”.
+    output = completed.stdout or completed.stderr or ""
+    return frozenset(
+        line.strip().replace("\\", "/")
+        for line in output.splitlines()
+        if line.strip() and not line.lower().startswith("list of available languages")
+    )
+
+
+def default_ocr_environment() -> OcrEnvironment:
+    return OcrEnvironment(_module_available, _installed_tesseract_languages)
+
+
+def select_auto_ocr(lang: str, environment: OcrEnvironment) -> AutoOcrSelection:
+    """Wybiera silnik OCR, który czyta naraz **wszystkie** języki z `lang` (tryb ``auto``).
+
+    Docling w trybie auto bierze pierwszy dostępny silnik, a RapidOCR (pierwszy na liście)
+    czyta jeden język i po cichu odrzuca resztę. Tu wybór obejmuje cały zestaw, w kolejności
+    kandydatów Doclinga i bez nowych źródeł pobierania:
+
+    1. RapidOCR (onnxruntime) — zestaw jednego pisma, jednym modelem pisma (``latin``);
+    2. EasyOCR — gdy zainstalowany i zestaw zgodny (cyrylica tylko z angielskim);
+    3. RapidOCR (torch) — jak 1.;
+    4. Tesseract CLI — gdy ``tesseract --list-langs`` ma wszystkie języki.
+
+    Raises:
+        ValueError: żaden zainstalowany silnik nie czyta całego zestawu; komunikat podaje
+            powód dla każdego kandydata, w tym brakujące języki Tesseracta.
+    """
+    languages = _known_languages("auto", _split_lang(lang))
+    requested = "+".join(language.tesseract for language in languages)
+    rejected: list[str] = []
+
+    rapidocr_problem = _rapidocr_problem(languages)
+    rapidocr_lang = [] if rapidocr_problem else docling_ocr_lang("rapidocr", requested)
+    rapidocr_installed = environment.has_module("rapidocr")
+
+    def rapidocr(backend: str) -> AutoOcrSelection | None:
+        label = f"rapidocr ({backend})"
+        if not (rapidocr_installed and environment.has_module(backend)):
+            rejected.append(f"{label}: niezainstalowany (pakiety rapidocr i {backend})")
+        elif rapidocr_problem:
+            rejected.append(f"{label}: {rapidocr_problem}")
+        else:
+            return AutoOcrSelection("rapidocr", rapidocr_lang, {"backend": backend}, label)
+        return None
+
+    def easyocr() -> AutoOcrSelection | None:
+        problem = _easyocr_problem(languages)
+        if not environment.has_module("easyocr"):
+            rejected.append("easyocr: niezainstalowany (pakiet easyocr)")
+        elif problem:
+            rejected.append(f"easyocr: {problem}")
+        else:
+            return AutoOcrSelection(
+                "easyocr", [language.iso for language in languages], {}, "easyocr"
+            )
+        return None
+
+    def tesseract() -> AutoOcrSelection | None:
+        codes = [language.tesseract for language in languages]
+        installed = environment.tesseract_languages()
+        if installed is None:
+            rejected.append(
+                f"tesseract_cli: brak programu `tesseract` w PATH (potrzebne języki: "
+                f"{', '.join(codes)})"
+            )
+            return None
+        missing = [code for code in codes if code not in installed]
+        if missing:
+            rejected.append(
+                f"tesseract_cli: brak danych języka: {', '.join(missing)} "
+                f"(zainstaluj traineddata, np. pakiet tesseract-ocr-{missing[0]})"
+            )
+            return None
+        return AutoOcrSelection("tesseract_cli", codes, {}, "tesseract_cli")
+
+    candidates: Iterable[Callable[[], AutoOcrSelection | None]] = (
+        lambda: rapidocr("onnxruntime"),
+        easyocr,
+        lambda: rapidocr("torch"),
+        tesseract,
+    )
+    for candidate in candidates:
+        selection = candidate()
+        if selection is not None:
+            return selection
+    reasons = "\n".join(f"  - {reason}" for reason in rejected)
+    raise ValueError(
+        f"Docling OCR (auto): żaden dostępny silnik nie czyta naraz wszystkich języków "
+        f"{requested}:\n{reasons}\nDoinstaluj brakujący silnik albo dane języka, wybierz "
+        "docling_ocr_engine ręcznie albo zmień --lang. Język nie jest pomijany po cichu."
+    )
+
+
+def _ocr_text_in_pictures(result: object) -> bool:
+    """Czy OCR rozpoznał tekst wewnątrz obrazu (figury) choć na jednej stronie.
+
+    Docling zostawia w ``ConversionResult.pages[*].assembled`` elementy figur z klastrem
+    układu: tekst wewnątrz figury to klastry-dzieci (w dokumencie: dzieci ``PictureItem``),
+    a komórki z OCR mają ``from_ocr = True``. Sam dokument nie mówi, skąd tekst pochodzi,
+    więc PDF z tekstem (np. etykiety wykresu z warstwy tekstu) zostaje eksportowany jak dotąd.
+    """
+    for page in getattr(result, "pages", None) or ():
+        assembled = getattr(page, "assembled", None)
+        for element in getattr(assembled, "elements", None) or ():
+            label = getattr(element, "label", None)
+            if getattr(label, "value", label) != "picture":
+                continue
+            cluster = getattr(element, "cluster", None)
+            for child in getattr(cluster, "children", None) or ():
+                for cell in getattr(child, "cells", None) or ():
+                    if (
+                        getattr(cell, "from_ocr", False) is True
+                        and str(getattr(cell, "text", "")).strip()
+                    ):
+                        return True
+    return False
 
 
 def _choice_error(key: str, allowed: tuple[str, ...], value: object) -> str:
@@ -227,7 +420,9 @@ class DoclingEngine(ConversionEngine):
             convert_kwargs = self._extract_convert_kwargs(kwargs)
             logger.info(f"Konwertuję {path} przez Docling")
             result = converter.convert(str(path), **convert_kwargs)
-            markdown, staged = self._export_markdown(result.document, output_path)
+            markdown, staged = self._export_markdown(
+                result.document, output_path, traverse_pictures=_ocr_text_in_pictures(result)
+            )
             pages = self._page_count(result, path)
             if staged is not None and not defer_commit:
                 if markdown.strip():
@@ -284,7 +479,11 @@ class DoclingEngine(ConversionEngine):
         pipeline_options.generate_picture_images = True
         pipeline_options.images_scale = 2.0
         pipeline_options.accelerator_options = accelerator_options
-        if lang:
+        if not kwargs.get("do_ocr", True):
+            # Bez OCR nie ma czego konfigurować: żadnej walidacji języka, zależności ani
+            # sondowania silników (np. brak programu `tesseract` nie blokuje PDF z tekstem).
+            logger.info("Docling: do_ocr = False — pomijam konfigurację OCR")
+        elif lang:
             # Przed budową konwertera: nieznany język to błąd, nie ciche pominięcie.
             pipeline_options.ocr_options = self._ocr_options(
                 pipeline_options_module, ocr_engine, lang
@@ -314,6 +513,14 @@ class DoclingEngine(ConversionEngine):
 
     def _ocr_options(self, pipeline_options_module: Any, ocr_engine: str, lang: str = "") -> Any:
         """Opcje OCR Doclinga dla wybranego silnika, z językiem w jego formacie."""
+        if ocr_engine == "auto" and lang and len(docling_ocr_lang("auto", lang)) > 1:
+            # Kilka języków: Docling (auto) wziąłby pierwszy — wybieramy silnik dla całości.
+            selection = select_auto_ocr(lang, default_ocr_environment())
+            logger.info(
+                f"Docling OCR auto: język {lang} → {selection.label}, lang={selection.lang}"
+            )
+            options_cls = getattr(pipeline_options_module, _OCR_OPTION_CLASSES[selection.engine])
+            return options_cls(lang=selection.lang, **selection.options)
         if ocr_engine == "tesseract_cli" and _which("tesseract") is None:
             raise RuntimeError(
                 "docling_ocr_engine = tesseract_cli wymaga programu `tesseract` w PATH "
@@ -402,16 +609,23 @@ class DoclingEngine(ConversionEngine):
         return convert_kwargs
 
     def _export_markdown(
-        self, document: Any, output_path: object
+        self, document: Any, output_path: object, *, traverse_pictures: bool = False
     ) -> tuple[str, StagedOutput | None]:
         """Eksportuje Markdown; ze ścieżką wyniku — do katalogu tymczasowego (bez zapisu celu).
+
+        ``traverse_pictures``: tekst rozpoznany przez OCR wewnątrz obrazu (np. skan strony,
+        którą układ uznał za obraz) Docling trzyma jako dzieci ``PictureItem``, a serializer
+        Markdown domyślnie je pomija — zostałby sam obraz. Z flagą tekst trafia zaraz po
+        obrazie, na tej samej stronie; podpisy i przypisy serializer wypisuje raz.
 
         Returns:
             Markdown z odwołaniami do obrazów względem katalogu wyniku oraz otwarty
             ``StagedOutput`` z obrazami (``None``, gdy nie podano ``output_path``).
         """
+        # Bez flagi wywołanie jest identyczne jak dotąd (PDF z tekstem bez zmian).
+        extra: dict[str, object] = {"traverse_pictures": True} if traverse_pictures else {}
         if output_path in (None, ""):
-            return str(document.export_to_markdown()), None
+            return str(document.export_to_markdown(**extra)), None
 
         output = Path(str(output_path))
         image_ref_mode_module: Any = importlib.import_module("docling_core.types.doc.base")
@@ -425,6 +639,7 @@ class DoclingEngine(ConversionEngine):
                 staged_markdown,
                 artifacts_dir=artifacts_dir,
                 image_mode=image_ref_mode_module.ImageRefMode.REFERENCED,
+                **extra,
             )
             markdown = staged_markdown.read_text(encoding="utf-8")
             markdown = self._make_artifact_refs_relative(markdown, staged.stage_dir)

@@ -345,3 +345,49 @@ def test_per_run_model_override_does_not_mutate_settings(isolated_config: Path) 
 
     assert bound.model_override == "tymczasowy-model"
     assert get_settings().ollama_model == before  # override nie przeciekł do configu
+
+
+# --- E11: Docling — silnik OCR i pipeline ------------------------------------------------
+
+
+def test_docling_ocr_engine_and_pipeline_defaults(isolated_config: Path) -> None:
+    """Domyślnie Docling sam wybiera silnik OCR (`auto`) i działa pipeline `standard`."""
+    settings = get_settings()
+
+    assert settings.docling_ocr_engine == "auto"
+    assert settings.docling_pipeline == "standard"
+    data = tomllib.loads(isolated_config.read_text(encoding="utf-8"))
+    assert data["docling"]["docling_ocr_engine"] == "auto"
+    assert data["docling"]["docling_pipeline"] == "standard"
+
+
+def test_docling_ocr_engine_and_pipeline_round_trip(isolated_config: Path) -> None:
+    """Oba klucze przechodzą zapis i ponowny odczyt (z normalizacją wielkości liter)."""
+    data = get_settings().model_dump()
+    data.update(docling_ocr_engine="EasyOCR", docling_pipeline="VLM")
+    save_settings(Settings(**data))
+
+    saved = tomllib.loads(isolated_config.read_text(encoding="utf-8"))
+    assert saved["docling"]["docling_ocr_engine"] == "easyocr"
+    assert saved["docling"]["docling_pipeline"] == "vlm"
+    config._settings_cache = None
+    reloaded = get_settings()
+    assert reloaded.docling_ocr_engine == "easyocr"
+    assert reloaded.docling_pipeline == "vlm"
+
+
+@pytest.mark.parametrize("value", ["auto", "rapidocr", "easyocr", "tesseract_cli", "tesserocr"])
+def test_docling_ocr_engine_accepts_supported_engines(value: str) -> None:
+    assert Settings(docling_ocr_engine=value).docling_ocr_engine == value
+
+
+@pytest.mark.parametrize("value", ["tesseract", "ocrmac", "surya", ""])
+def test_docling_ocr_engine_rejects_unsupported_engines(value: str) -> None:
+    with pytest.raises(ValueError, match="docling_ocr_engine"):
+        Settings(docling_ocr_engine=value)
+
+
+@pytest.mark.parametrize("value", ["fast", "", "api"])
+def test_docling_pipeline_rejects_unknown_values(value: str) -> None:
+    with pytest.raises(ValueError, match="docling_pipeline"):
+        Settings(docling_pipeline=value)

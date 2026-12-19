@@ -43,7 +43,9 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "scope": "Core",
         "ocr": True,
         "llm": False,
-        "license": "MIT",
+        # Eksperymentalny docling_pipeline = vlm: wagi ibm-granite/granite-docling-v2-500m
+        # (Apache-2.0 wg karty modelu), pobiera je sam Docling — zob. ENGINES.md.
+        "license": "MIT; wagi VLM Apache-2.0",
         "hint": "uv pip install docling",
         "min_vram_gb": 2,  # przybliżone; działa też na CPU (wolno)
         "description": "Enterprise parser dokumentów, tabele, RAG.",

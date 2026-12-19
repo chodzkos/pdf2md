@@ -199,6 +199,8 @@ class MinerUEngine(ConversionEngine):
 
         Niezerowy kod wyjścia unieważnia sondę, nawet jeśli wypisała wersję MinerU. Przy kodzie 0
         liczy się tylko wiersz z etykietą MinerU — nie wersja Pythona ani zależności.
+        Sonda dostaje kopię środowiska z `MINERU_LANG=en`, bo etykieta jest angielska; środowisko
+        rodzica i konwersji pozostaje nietknięte.
         """
         try:
             completed = subprocess.run(
@@ -206,6 +208,7 @@ class MinerUEngine(ConversionEngine):
                 check=False,
                 capture_output=True,
                 text=True,
+                env={**os.environ, "MINERU_LANG": "en"},
                 timeout=_VERSION_TIMEOUT_S,
                 creationflags=NO_WINDOW_FLAGS,
             )

@@ -38,6 +38,7 @@ if log:
             "prog": prog,
             "args": args,
             "flashinfer": os.environ.get("VLLM_USE_FLASHINFER_SAMPLER"),
+            "lang": os.environ.get("MINERU_LANG"),
         }
         handle.write(json.dumps(entry) + "\n")
 
@@ -50,6 +51,8 @@ if args == ["--version"]:
         sys.exit(spec.get("code", 0))
     if os.environ.get("FAKE_MINERU_VERSION_GARBAGE"):
         print("cos zupelnie innego")
+    elif os.environ.get("MINERU_LANG") == "zh" and version.startswith("4."):
+        print(f"MinerU 版本: {version}\nPython 版本: 3.12.16")
     else:
         print(f"MinerU version: {version}\nPython version: 3.12.16" if version.startswith("4.") else f"mineru, version {version}")
     sys.exit(0)
@@ -146,6 +149,7 @@ class FakeMinerU:
             "FAKE_MINERU_PROBE_MINERU",
             "FAKE_MINERU_PROBE_MINERU_KIT",
             "VLLM_USE_FLASHINFER_SAMPLER",
+            "MINERU_LANG",
         ):
             monkeypatch.delenv(name, raising=False)
 
@@ -388,6 +392,35 @@ def test_mineru_3_labelled_version_forms_select_legacy_syntax(
     assert run["args"][0] == "-p" and run["args"][-2:] == ["-b", "pipeline"]
     assert result.metadata["mineru_version"] == "3.1.0"
     assert "Strona 12" in result.markdown
+
+
+@pytest.mark.parametrize("kit", [True, False], ids=["kit-and-mineru", "mineru-only"])
+def test_version_probe_pins_english_without_touching_parent_or_conversion(
+    fake: FakeMinerU,
+    use_tier: Any,
+    pdf: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    kit: bool,
+) -> None:
+    """`MINERU_LANG=zh` u rodzica: sonda `--version` dostaje `en` (kopia env), konwersja — `zh`."""
+    fake.install("4.4.6", kit=kit)
+    monkeypatch.setenv("MINERU_LANG", "zh")
+
+    if kit:
+        result = MinerUEngine().convert(str(pdf))
+        assert result.metadata["mineru_version"] == "4.4.6"
+        assert result.metadata["mineru_cli"] == "mineru-kit"
+        probe, run = fake.calls()
+        assert (probe["prog"], probe["args"], probe["lang"]) == ("mineru", ["--version"], "en")
+        assert run["prog"] == "mineru-kit"
+        assert run["lang"] == "zh"
+    else:
+        missing_kit = r"MinerU 4\.4\.6 nie udostępnia polecenia mineru-kit"
+        with pytest.raises(RuntimeError, match=missing_kit):
+            MinerUEngine().convert(str(pdf))
+        assert fake.runs() == []
+        assert [call["lang"] for call in fake.calls()] == ["en"]
+    assert os.environ["MINERU_LANG"] == "zh"
 
 
 # --- MinerU 3.x (stara składnia) ------------------------------------------------------------

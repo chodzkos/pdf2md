@@ -122,6 +122,26 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "description": "Layout + OCR + reading order, kontrola/fallback.",
     },
     {
+        "key": "liteparse",
+        "name": "LiteParse",
+        # Bez pakietu Pythona: CLI `lit` z npm; dostępność zna tylko obiekt silnika.
+        "package": "",
+        "scope": "Opc.",
+        "ocr": True,
+        "llm": False,
+        "gpu": False,
+        # Kod LiteParse: Apache-2.0. Wagi OCRia-nano: licencja producenta (llamaindex) —
+        # bezpłatnie do badań, użytku osobistego i dla firm poniżej progu $2M przychodu
+        # i finansowania; dokładne brzmienie w docs/ENGINES.md. pdf2md wag nie rozprowadza.
+        "license": "Apache-2.0 (kod); wagi OCRia-nano: licencja producenta (progi $2M)",
+        "hint": "npm install -g @llamaindex/liteparse, potem: lit models pull ocria-nano",
+        "min_vram_gb": 0,  # CPU
+        "description": (
+            "Lokalny parser LiteParse z OCR OCRia-nano (CPU). Tylko na jawny wybór; "
+            "wymaga pobranego pakietu modeli."
+        ),
+    },
+    {
         "key": "scan-pipeline",
         "name": "Scan Pipeline (premium)",
         "package": "surya-ocr",

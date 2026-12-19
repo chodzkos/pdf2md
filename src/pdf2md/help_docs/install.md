@@ -52,5 +52,16 @@ MinerU i PaddleOCR-VL są izolowane w osobnych środowiskach. MinerU 4.x w domy�
 oparte na vLLM (PaddleOCR-VL, MinerU 3.x `vlm`) działają **tylko w WSL/Linux** — vLLM nie
 wspiera natywnego Windows. Szczegóły w INSTALL.md.
 
+## LiteParse (opcjonalny CLI, CPU)
+
+```
+npm install -g @llamaindex/liteparse
+lit models pull ocria-nano
+lit models list
+```
+
+`lit models list` musi pokazać wiersz `ocria-nano@<wersja>`. Potem: `pdf2md convert plik.pdf
+--engine liteparse`. Silnik nie wymaga GPU ani pakietów Pythona; modele pobierasz sam.
+
 Pełna instrukcja krok po kroku: **INSTALL.md** w repozytorium (przycisk „Strona projektu” w
 oknie **O programie**).

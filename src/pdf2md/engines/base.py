@@ -28,6 +28,10 @@ class ConversionResult:
     #: razem z ostatecznym dokumentem (``pdf2md.core.staging.commit_output``) — robi to
     #: ``Converter`` albo, przy ``defer_commit=True``, wołający (CLI).
     staged_output: StagedOutput | None = field(default=None, repr=False, compare=False)
+    #: Markdown kolejnych stron źródła (puste strony zachowują swoją pozycję), gdy silnik
+    #: zna granice stron tego przebiegu; ``None`` — granice nieznane. Scan Pipeline
+    #: używa tej listy zamiast ``md_pages``/separatora w Markdown.
+    page_markdowns: list[str] | None = field(default=None, repr=False, compare=False)
 
     @property
     def is_empty(self) -> bool:

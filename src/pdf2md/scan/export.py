@@ -24,7 +24,9 @@ def _chapters_to_markdown(chapters: list[Chapter], *, with_toc: bool = True) -> 
         parts.append(f"{heading} {ch.title}".rstrip())
         if ch.body.strip():
             parts.append(ch.body.strip())
-    return "\n\n".join(parts).strip() + "\n"
+    text = "\n\n".join(parts).strip()
+    # Pusta książka (`--allow-empty`) to naprawdę pusty plik, a nie sam znak nowej linii.
+    return text + "\n" if text else ""
 
 
 def render_markdown(chapters: list[Chapter]) -> str:

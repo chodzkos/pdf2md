@@ -43,8 +43,9 @@ Zasada: **silniki rdzeniowe** (PyMuPDF4LLM, Marker, Docling, Surya) idą do venv
 **Ciężkie silniki-usługi** (MinerU, PaddleOCR-VL) są izolowane w osobnych środowiskach, bo
 ich zależności (vLLM, PaddlePaddle, transformers) konfliktują ze sobą i z projektem. Serwer vLLM
 działa tylko pod Linux/WSL. Rozróżnij jednak dwa tryby (zob. ENGINES.md):
-**proces lokalny** (MinerU) uruchamia vLLM u siebie i pod natywnym
-Windows nie ruszy; **silnik-usługa/klient HTTP** (PaddleOCR-VL)
+**proces lokalny** (MinerU) w domyślnym poziomie `basic` (MinerU 4.x) działa na CPU także pod
+natywnym Windows, ale jego tryby z vLLM (np. `vlm` w MinerU 3.x) pod natywnym Windows nie ruszą;
+**silnik-usługa/klient HTTP** (PaddleOCR-VL)
 działa też spod Windows, gdy serwer stoi w WSL2/Linux. Marker/Surya na GPU pod Windows działają.
 
 > **Inna karta niż RTX 5090, mniej VRAM albo starszy sterownik?** Patrz **sekcja 12** — co działa na
@@ -202,7 +203,7 @@ uv run pdf2md-gui          # GUI działa natywnie na Windows
 
 ### 5.6 — ciężkie silniki → w WSL
 
-MinerU/PaddleOCR-VL nie instaluj natywnie. Wejdź do WSL (`wsl` w PowerShell) i zrób
+MinerU 4.x `basic` można zainstalować natywnie. Dla lokalnego serwera vLLM wejdź do WSL (`wsl` w PowerShell) i zrób
 sekcje 6–7. GUI na Windows + silniki-usługi w WSL to normalny, działający układ.
 
 ---
@@ -257,11 +258,14 @@ Te silniki mają konfliktujące zależności (vLLM/PaddlePaddle/transformers), w
 ### 7.1 — MinerU (izolowany, subprocess)
 
 ```bash
-uv tool install mineru --with mineru[all]
-mineru --version
+uv tool install mineru
+mineru --version      # 4.x: jest też mineru-kit
 ```
-Pierwsze uruchomienie pobierze modele. Tryb domyślny to `pipeline` (pewny). Tryb `vlm` wymaga
-`VLLM_USE_FLASHINFER_SAMPLER=0` przy uruchomieniu (adapter ustawia to sam).
+Pierwsze uruchomienie pobierze modele. MinerU 4.x: domyślny poziom `basic` (`mineru_tier`)
+działa na CPU — także pod natywnym Windows, więc ten krok nie wymaga WSL. Adapter woła
+`mineru-kit parse … --tier basic --pages all` (cały dokument). MinerU 3.x (stara składnia
+`mineru -p … -b …`) nadal działa: `basic` = backend `pipeline`; backend `vlm` (tylko Linux/WSL)
+wymaga `VLLM_USE_FLASHINFER_SAMPLER=0` (adapter ustawia to sam). Opis: ENGINES.md, „MinerU”.
 
 > Numer 7.2 jest wolny: opisywany tu dawniej silnik został usunięty z pdf2md (zob. ENGINES.md,
 > „Silniki usunięte”). Jego osobne środowisko możesz skasować; numeracja 7.3+ zostaje bez zmian,
@@ -486,7 +490,7 @@ skopiuj cache `~/.cache/huggingface/`, ale to opcjonalne).
 - **Konwersja skanów daje pusty/zły tekst** → brak OCR; zainstaluj Tesseract (+`pol`) i dodaj do
   PATH. `doctor` podpowie.
 - **MinerU nie instaluje się na Pythonie 3.13** → zależność `ray` nie wspiera 3.13; instaluj na
-  3.12: `uv tool install mineru --with mineru[all] --python 3.12`.
+  3.12: `uv tool install mineru --python 3.12`.
 - **MinerU: „Failed to find C compiler"** → brak `build-essential` (sekcja 6.1).
 - **MinerU: „Could not find nvcc"** → uruchom z `VLLM_USE_FLASHINFER_SAMPLER=0`.
 
@@ -565,5 +569,6 @@ Architektura decyduje „czy GPU w ogóle", a **VRAM decyduje, które silniki**.
 | ~≥20 GB | pełna Faza 2 bez dostrajania |
 
 Progi to szacunki — na granicy próbuj z niższym `--gpu_memory_utilization` i mniejszym `--max_model_len`.
-**MinerU** ma dwa backendy: `pipeline` (lekki, działa na skromnym VRAM) i `vlm` (ciężki, jak inne
-serwowane VLM-y) — na mniejszej karcie trzymaj się `pipeline`.
+**MinerU** 4.x w poziomie `basic` działa na CPU (bez GPU). W MinerU 3.x są dwa backendy: `pipeline`
+(lekki, = `basic`) i `vlm` (ciężki, jak inne serwowane VLM-y) — na mniejszej karcie trzymaj się
+`pipeline`/`basic`.

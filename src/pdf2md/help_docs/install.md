@@ -47,8 +47,10 @@ uv sync --extra engines-core --extra gui
 
 ## Silniki-usługi (zaawansowane)
 
-MinerU i PaddleOCR-VL są izolowane w osobnych środowiskach i działają
-**tylko w WSL** — vLLM nie wspiera natywnego Windows. Szczegóły w INSTALL.md.
+MinerU i PaddleOCR-VL są izolowane w osobnych środowiskach. MinerU 4.x w domyślnym poziomie
+`basic` działa na CPU, także pod Windows (`uv tool install mineru`). Tryby
+oparte na vLLM (PaddleOCR-VL, MinerU 3.x `vlm`) działają **tylko w WSL/Linux** — vLLM nie
+wspiera natywnego Windows. Szczegóły w INSTALL.md.
 
 Pełna instrukcja krok po kroku: **INSTALL.md** w repozytorium (przycisk „Strona projektu” w
 oknie **O programie**).

@@ -86,7 +86,7 @@ marker_table_rec_batch_size = 0
 docling_device = "auto"
 
 [mineru]
-mineru_backend = "pipeline"
+mineru_tier = "basic"
 
 [paddleocr_vl]
 paddleocr_vl_url = "http://localhost:8000/v1"
@@ -235,9 +235,11 @@ marker_table_rec_batch_size = 8
 
 | Klucz | Typ | Domyślnie | Opis |
 |---|---|---|---|
-| `mineru_backend` | str | `"pipeline"` | Backend MinerU: `pipeline` (bezpieczny, torch bez vLLM) lub `vlm` (maksymalna jakość, wymaga vLLM + flashinfer). |
+| `mineru_tier` | str | `"basic"` | Poziom MinerU 4.x (`--tier`); `basic` działa na CPU, także pod Windows. Dla MinerU 3.x `basic` = backend `pipeline`, a nazwy backendów 3.x (`vlm`, `vlm-…`, `hybrid-…`) są przekazywane jako `-b`. Dozwolone: małe litery, cyfry, `.`, `_`, `-`. |
 
-Backend `pipeline` działa na GPU przez PyTorch bez potrzeby kompilatora CUDA (nvcc). Backend `vlm` daje lepsze wyniki na skanach, ale wymaga sprawnego stosu vLLM + flashinfer. Przy uruchomieniu `vlm` adapter automatycznie ustawia `VLLM_USE_FLASHINFER_SAMPLER=0`, co pozwala ominąć JIT-kompilację przez nvcc na nowym GPU (np. Blackwell sm_120).
+**Alias `mineru_backend` (przestarzały, działa do wydania 2.0 włącznie).** Stara nazwa jest czytana z ostrzeżeniem: `pipeline` → `basic`, inne wartości bez zmian (np. `vlm` dla MinerU 3.x). W jednym źródle wygrywa `mineru_tier` (alias jest wtedy ignorowany z ostrzeżeniem); między źródłami obowiązuje zwykły priorytet — np. `MINERU_BACKEND` w środowisku nadpisuje `mineru_tier` z pliku. Odczyt nie zmienia pliku; zapis (`pdf2md config set …`) zapisuje już tylko `mineru_tier`. `pdf2md config set mineru_backend pipeline` zapisuje `mineru_tier = "basic"`.
+
+Z MinerU 4.x nazwa backendu 3.x (np. `vlm`) jest błędem zgłaszanym przed uruchomieniem — ustaw poziom 4.x. Z MinerU 3.x poziom inny niż `basic`, który nie jest nazwą backendu 3.x, też jest błędem. Przy backendzie `vlm…` (3.x) adapter ustawia `VLLM_USE_FLASHINFER_SAMPLER=0`. Szczegóły wywołania: [ENGINES.md](ENGINES.md#mineru).
 
 ---
 
@@ -299,7 +301,8 @@ Wszystkie pola konfiguracji można nadpisać zmienną środowiskową o nazwie od
 | `LLM_MODE` | `llm.mode` |
 | `DEFAULT_ENGINE` | `conversion.default_engine` |
 | `EPUB_BACKEND` | `conversion.epub_backend` |
-| `MINERU_BACKEND` | `mineru.mineru_backend` |
+| `MINERU_TIER` | `mineru.mineru_tier` |
+| `MINERU_BACKEND` | alias `mineru.mineru_tier` (przestarzały, do 2.0) |
 
 ---
 

@@ -24,7 +24,7 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 | PyMuPDF4LLM | Natywne PDF-y z warstwa tekstowa; skany z dodatkiem `ocr-lite` | Opcjonalnie (RapidOCR) | `uv sync --extra pymupdf` (z OCR: `uv sync --extra ocr-lite`) |
 | Marker | Skanowane i mieszane PDF-y, OCR, layout | Tak | `uv pip install marker-pdf` |
 | Docling | Tabele, dokumenty biznesowe, RAG | Tak | `uv pip install docling` |
-| MinerU | Artykuly naukowe, CJK, wielokolumnowe uklady | Tak | `uv tool install mineru --with mineru[all]` |
+| MinerU | Artykuly naukowe, CJK, wielokolumnowe uklady | Tak | `uv tool install mineru` |
 | Surya | Layout + OCR + reading order (GPU, in-process) | Tak | `uv pip install surya-ocr` |
 | PaddleOCR-VL | Wielojęzyczny VLM-OCR (serwer vLLM, izolowany) | Tak | serwer vLLM — zob. [INSTALL.md](INSTALL.md) |
 
@@ -98,7 +98,7 @@ uv tool install pdf2md --with pymupdf4llm --with docling
 MinerU:
 
 ```bash
-uv tool install mineru --with mineru[all]
+uv tool install mineru
 mineru --help
 ```
 
@@ -201,7 +201,7 @@ Najwazniejsze ustawienia:
 | `marker.marker_max_pages` | Limit stron dla Markera, `0` oznacza brak limitu |
 | `marker.marker_recognition_batch_size` | Rozmiar batcha GPU surya (0 = auto) |
 | `docling.docling_device` | `auto`, `cpu` albo `cuda`; `auto` uzywa smoke testu CUDA |
-| `mineru.mineru_backend` | `pipeline` (domyslny) albo `vlm` (max jakosc, wymaga vLLM) |
+| `mineru.mineru_tier` | Poziom MinerU 4.x: `basic` (domyslny, CPU); dla MinerU 3.x `basic` = `pipeline`, `vlm` = backend vLLM. Stara nazwa `mineru_backend` dziala jako alias do 2.0 |
 | `llm.provider` | `none`, `ollama`, `local`, `claude`, `openai`, `gemini` |
 | `llm.mode` | `none`, `whole_document`, `by_page`, `by_chunk`, `by_heading` |
 

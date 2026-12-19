@@ -55,11 +55,17 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "scope": "Opc.",
         "ocr": True,
         "llm": False,
-        "linux_only_local": True,  # lokalny proces vLLM — tylko Linux/WSL
-        "license": "AGPL",
-        "hint": "uv tool install mineru --with mineru[all]",
-        "min_vram_gb": 6,  # backend pipeline; backend vlm ~12 GB (cięższy)
-        "description": "Dokumenty naukowe, layout, CJK. Backend pipeline (lekki) lub vlm (~12 GB).",
+        # MinerU 4.x: LicenseRef-MinerU-Open-Source-License (Apache-2.0 + dodatkowe warunki;
+        # wcześniej AGPL). Wagi pobiera samo MinerU — licencje wg kart modeli, zob. ENGINES.md.
+        "license": "MinerU OSL (Apache-2.0 + warunki); wagi wg modelu",
+        "hint": "uv tool install mineru",
+        # Poziom `basic` (domyślny) działa na CPU, także pod Windows; wykonalność ocenia
+        # katalog dla domyślnego poziomu. Cięższe poziomy/backendy (np. vlm w 3.x) — zob. docs.
+        "min_vram_gb": 0,
+        "description": (
+            "Dokumenty naukowe, layout, CJK. MinerU 4.x: poziom basic (CPU, domyślny); "
+            "MinerU 3.x: backend pipeline lub vlm."
+        ),
     },
     {
         "key": "vlm-endpoint",

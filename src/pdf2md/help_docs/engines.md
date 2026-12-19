@@ -6,7 +6,7 @@
 | Marker | Skany, dokumenty mieszane, trudniejszy layout; opcjonalny LLM | Tak (CPU) | główne |
 | Docling | Tabele, dokumenty biznesowe, struktura, RAG | Tak | główne |
 | Surya | Layout + OCR + reading order, GPU, in-process | Tak | GPU (też Windows) |
-| MinerU | Artykuły naukowe, CJK, wielokolumnowe układy | Tak | izolowany — Linux/WSL |
+| MinerU | Artykuły naukowe, CJK, wielokolumnowe układy | Tak | izolowany; poziom `basic` na CPU (też Windows) |
 | PaddleOCR-VL | Wielojęzyczny VLM-OCR (serwer vLLM); alias `vlm-endpoint` | Tak | izolowany — Linux/WSL |
 | VLM Endpoint (`vlm-endpoint`) | Klient własnego serwera VLM-OCR zgodnego z OpenAI (PaddleOCR-VL, DeepSeek-OCR, Chandra) | Tak | silnik-usługa |
 
@@ -19,10 +19,10 @@ weryfikacja treści przez drugi OCR. Szczegóły: `docs/ENGINES.md`.
 
 Silniki dzielą się na trzy grupy: **główne** (PyMuPDF4LLM / Marker / Docling — działają
 wszędzie), **Surya** (GPU, ale dzieli środowisko projektu — działa też pod Windows) oraz
-**izolowane usługi VLM-OCR** (MinerU / PaddleOCR-VL) oparte na vLLM. Tu liczy się tryb:
-**proces lokalny** (MinerU) uruchamia vLLM u siebie i **działa tylko pod Linux/WSL**;
-**silnik-usługa / klient HTTP** (PaddleOCR-VL) **działa też spod Windows**, gdy serwer stoi
-w WSL2/Linux. Dla skanów po polsku użyj PaddleOCR-VL lub Surya.
+**izolowane** (MinerU / PaddleOCR-VL — osobne środowiska). MinerU 4.x w domyślnym poziomie
+`basic` (`mineru_tier`) działa na CPU, także pod Windows; jego ciężkie tryby z vLLM (np. backend
+`vlm` w MinerU 3.x) wymagają Linux/WSL. **Silnik-usługa / klient HTTP** (PaddleOCR-VL)
+**działa też spod Windows**, gdy serwer stoi w WSL2/Linux. Dla skanów po polsku użyj PaddleOCR-VL lub Surya.
 
 **Silnik usunięty z pdf2md** (wpisany jeszcze jako domyślny w starym `config.toml`) nie jest
 podmieniany po cichu: okno główne pokazuje ostrzeżenie z zamiennikiem i nie konwertuje, dopóki

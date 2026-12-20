@@ -123,7 +123,8 @@ def test_rendered_image_src_opens_extracted_file(tmp_path: Path, stem: str) -> N
         ("Raport%20roczny", "Raport%2520roczny_images/page1_img1.png"),
         ("Raport #1", "Raport %231_images/page1_img1.png"),
         ("Raport?1", "Raport%3F1_images/page1_img1.png"),
-        ("a:b", "a%3Ab_images/page1_img1.png"),
+        # „a:b” jest ścieżką względem dysku A: na Windows, nawet bez zapisu pliku.
+        ("raport:1", "raport%3A1_images/page1_img1.png"),
         ("Raport%231", "Raport%25231_images/page1_img1.png"),
     ],
 )

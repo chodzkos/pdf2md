@@ -1272,7 +1272,8 @@ def convert(
             staged: StagedOutput | None = None
             try:
                 engine_options: dict[str, object] = {}
-                if selected_engine.name.lower() in {"docling", "marker"}:
+                if selected_engine.name.lower() in {"docling", "marker"} or is_scan_engine:
+                    # Scan Pipeline: katalog roboczy i ilustracje obok wyniku (nie w CWD).
                     engine_options["output_path"] = str(output_path)
                 # defer_commit: dokument zapisuje dopiero _export_result — obrazy silnika
                 # (Docling) czekają w katalogu tymczasowym i wchodzą razem z dokumentem.

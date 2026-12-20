@@ -6,16 +6,20 @@ bez niego (wtedy EPUB idzie przez Pandoc).
 
 from __future__ import annotations
 
-import os
+import hashlib
 import re
-import tempfile
+import shutil
 from collections.abc import Mapping
 from html import escape
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from loguru import logger
 
 from pdf2md.scan.assembly import Chapter, build_toc
+
+if TYPE_CHECKING:
+    from pdf2md.core.staging import StagedOutput
 
 #: Obraz Markdown ``![alt](cel)`` albo ``![alt](<cel>)``, opcjonalnie z tytułem w cudzysłowie.
 _MD_IMAGE_RE = re.compile(
@@ -63,41 +67,68 @@ def collect_local_images(markdown: str, base_dir: str | Path) -> dict[str, Path]
     return found
 
 
-def publish_images(images: Mapping[str, Path], output_dir: str | Path) -> list[str]:
-    """Kopiuje ilustracje pod tym samym względnym celem obok book.md (``output_dir``).
+def document_images_dir(document_path: str | Path) -> str:
+    """Katalog ilustracji dokumentu ``convert``: ``<nazwa bez rozszerzenia>_images``.
 
-    Zapis atomowy (plik tymczasowy + ``os.replace``): dowiązanie pod docelową nazwą jest
-    zastępowane, a nie śledzone, więc kopia nigdy nie trafia poza ``output_dir``. Inne pliki
-    katalogu wyniku zostają nietknięte. Zwraca zapisane ścieżki.
+    Jak ``image_output_dir`` (``--extract-images``); znaki, których odnośnik względny nie może
+    zawierać (``:``, ``\\``, ``<``, ``>``, ``#``, ``?``), zastępuje ``_``. Spacje zostają.
     """
-    root = Path(output_dir).resolve()
-    written: list[str] = []
+    return re.sub(r"[:\\<>#?\n\r]", "_", f"{Path(document_path).stem}_images")
+
+
+def relocate_images(
+    markdown: str, images: Mapping[str, Path], directory: str
+) -> tuple[str, dict[str, Path]]:
+    """Przenosi odnośniki ilustracji do ``directory`` pod niezmienne nazwy z treści.
+
+    Każdy cel z ``images`` staje się ``<directory>/<sha256>.<ext>`` (w nawiasach ostrych,
+    więc działa ze spacjami), alt i tytuł zostają. Ta sama nazwa oznacza zawsze te same
+    bajty: dwa dokumenty w jednym katalogu (także ``x.md`` i ``x.epub``) nie nadpisują
+    sobie ilustracji innymi treściami. Zwraca nowy Markdown i mapę nowy cel → plik źródłowy.
+    """
+    new_refs: dict[str, str] = {}
+    relocated: dict[str, Path] = {}
+    for ref, source in images.items():
+        digest = hashlib.sha256(source.read_bytes()).hexdigest()[:32]
+        new_ref = f"{directory}/{digest}{PurePosixPath(ref).suffix.lower()}"
+        new_refs[ref] = new_ref
+        relocated[new_ref] = source
+
+    def rewrite(match: re.Match[str]) -> str:
+        new_ref = new_refs.get(_image_target(match))
+        if new_ref is None:
+            return match.group(0)
+        group = "angle" if match.group("angle") else "src"
+        start, end = match.span(group)
+        if group == "angle":
+            start, end = start - 1, end + 1
+        offset = match.start()
+        text = match.group(0)
+        return f"{text[: start - offset]}<{new_ref}>{text[end - offset :]}"
+
+    return _MD_IMAGE_RE.sub(rewrite, markdown), relocated
+
+
+def stage_images(images: Mapping[str, Path], staged: StagedOutput) -> list[str]:
+    """Kopiuje ilustracje do zestawu ``staged`` pod tym samym względnym celem.
+
+    Do katalogu wyniku trafiają dopiero razem z resztą zestawu (``StagedOutput.publish`` /
+    ``commit_output``): plik albo dowiązanie zamiast katalogu ``images`` lub katalog pod
+    nazwą ilustracji przerywa publikację i wycofuje cały zestaw, więc poprzedni wynik zostaje
+    bajt w bajt. Zwraca względne cele skopiowanych plików.
+    """
+    staged_refs: list[str] = []
     for ref, source in images.items():
         relative = _safe_relative_ref(ref)
         if relative is None:
             continue
-        target = root / relative
-        if not target.parent.resolve().is_relative_to(root):
-            logger.warning(f"ScanPipeline: pomijam ilustrację poza katalogiem wyniku: {ref!r}")
-            continue
-        if target.is_dir() and not target.is_symlink():
-            logger.warning(
-                f"ScanPipeline: pomijam ilustrację — w miejscu pliku jest katalog: {ref}"
-            )
-            continue
+        target = staged.path_for(relative.as_posix())
         target.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp_name = tempfile.mkstemp(prefix=".pdf2md_img_", dir=str(target.parent))
-        try:
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(source.read_bytes())
-            os.replace(tmp_name, target)
-        except BaseException:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
-        written.append(str(target))
-    if written:
-        logger.info(f"Zapisano ilustracje książki: {len(written)} plik(ów) w {root}")
-    return written
+        shutil.copyfile(source, target)
+        staged_refs.append(relative.as_posix())
+    if staged_refs:
+        logger.info(f"Przygotowano ilustracje książki: {len(staged_refs)} plik(ów)")
+    return staged_refs
 
 
 def _chapters_to_markdown(chapters: list[Chapter], *, with_toc: bool = True) -> str:

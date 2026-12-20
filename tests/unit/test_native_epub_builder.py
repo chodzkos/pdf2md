@@ -63,3 +63,87 @@ def test_from_markdown_splits_headings_and_rewrites_embedded_image_refs() -> Non
     assert data.images["pic.png"] == b"png"
     assert data.metadata.authors == ("Ada",)
     assert data.metadata.language == "en"
+
+
+# ── NativeEpubExporter: obrazy z wyrenderowanego HTML, zapis atomowy ─────────
+
+
+def _chapter_srcs(epub_path: Path) -> list[str]:
+    import re
+
+    with zipfile.ZipFile(epub_path) as zf:
+        return [
+            src
+            for name in sorted(zf.namelist())
+            if name.endswith(".xhtml") and "chap_" in name
+            for src in re.findall(r'<img[^>]*\ssrc="([^"]+)"', zf.read(name).decode("utf-8"))
+        ]
+
+
+def test_native_exporter_packs_only_rendered_img_sources(tmp_path: Path) -> None:
+    from pdf2md.exporters.native_epub_exporter import NativeEpubExporter
+
+    base = tmp_path / "out"
+    (base / "ryc dir").mkdir(parents=True)
+    (base / "ryc dir" / "fig.png").write_bytes(b"FIGURE")
+    (base / "secret.png").write_bytes(b"SECRET-IN-CODE")
+    (tmp_path / "outside.png").write_bytes(b"OUTSIDE")
+    (base / "link.png").symlink_to(tmp_path / "outside.png")
+    markdown = (
+        "# Rozdział\n\n"
+        "![Ryc][fig]\n\n"
+        "[fig]: <ryc dir/fig.png>\n\n"
+        "```markdown\n![przykład](secret.png)\n```\n\n"
+        "Kod `![inline](secret.png)` też nie.\n\n"
+        "![poza](../outside.png) ![link](link.png)\n"
+    )
+    output = base / "wynik.epub"
+
+    NativeEpubExporter().export(markdown, output)
+
+    with zipfile.ZipFile(output) as zf:
+        payloads = {zf.read(name) for name in zf.namelist() if name.startswith("EPUB/images/")}
+    assert payloads == {b"FIGURE"}
+    srcs = _chapter_srcs(output)
+    assert srcs[0].startswith("images/") and srcs[0].endswith(".png")
+    assert "../outside.png" in srcs and "link.png" in srcs  # nietknięte, niespakowane
+
+
+@pytest.mark.parametrize("failure", ["truncate_and_raise", "silent_false"])
+def test_native_exporter_keeps_previous_epub_on_write_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from pdf2md.exporters.epub import builder
+    from pdf2md.exporters.native_epub_exporter import NativeEpubExporter
+
+    output = tmp_path / "wynik.epub"
+    output.write_bytes(b"POPRZEDNI-EPUB")
+
+    def broken_write(name: str, book: object, options: object = None) -> bool:
+        Path(name).write_bytes(b"PK")
+        if failure == "truncate_and_raise":
+            raise OSError(28, "No space left on device (atrapa)")
+        return False
+
+    monkeypatch.setattr(builder.epub, "write_epub", broken_write)
+
+    with pytest.raises(OSError):
+        NativeEpubExporter().export("# Tytuł\n\nTekst.\n", output)
+
+    assert output.read_bytes() == b"POPRZEDNI-EPUB"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["wynik.epub"]
+
+
+def test_build_epub_rejects_invalid_container(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.exporters.epub import builder
+
+    def garbage_write(name: str, book: object, options: object = None) -> bool:
+        Path(name).write_bytes(b"not a zip")
+        return True
+
+    monkeypatch.setattr(builder.epub, "write_epub", garbage_write)
+
+    with pytest.raises(OSError, match="EPUB"):
+        build_epub(EpubInput(chapters=(EpubChapter("A", "<p>a</p>"),)), tmp_path / "x.epub")

@@ -558,12 +558,17 @@ class PagesOCR(ConversionEngine):
 
 
 def _fail_book_md_write(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Zapis ``book.md`` WEWNĄTRZ pipeline'u kończy się ``OSError`` (np. pełny dysk)."""
+    """Zapis wyniku po korekcie kończy się ``OSError`` (np. pełny dysk).
+
+    ``convert -e scan-pipeline`` nie pisze już ``book.md`` — jedynym zapisem jest dokument
+    ``-o`` (``_export_result``); ``scan`` dalej pisze ``book.md`` (``export_markdown``).
+    """
 
     def _raise(*_args: object, **_kwargs: object) -> str:
         raise OSError(WRITE_ERROR)
 
     monkeypatch.setattr("pdf2md.scan.export.export_markdown", _raise)
+    monkeypatch.setattr("pdf2md.cli.main._export_result", _raise)
 
 
 def _convert_scan_json(pdf: Path, tmp_path: Path, *selection: str) -> Result:

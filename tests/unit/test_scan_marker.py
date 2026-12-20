@@ -60,6 +60,7 @@ def _scan(
     llm: object = None,
     epub: bool = False,
     should_cancel: Any = None,
+    keep_work: bool = False,
 ) -> ConversionResult:
     return ScanPipelineEngine().convert(
         str(pdf),
@@ -67,6 +68,7 @@ def _scan(
         ocr_engine=MarkerEngine(),
         llm_provider=llm,
         should_cancel=should_cancel,
+        keep_work=keep_work,
         profile={"output": {"epub": epub, "quality_report": True}},
     )
 
@@ -272,10 +274,14 @@ def test_scan_keeps_marker_illustrations_in_book_md_and_epub(
     assert 'media-type="image/png"' in opf
 
 
+@pytest.mark.parametrize("keep_work", [False, True])
 def test_cancelled_marker_scan_publishes_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, keep_work: bool
 ) -> None:
-    """Anulowanie po stronie 1: poprzednie book.md/EPUB nietknięte, żadnych nowych obrazów."""
+    """Anulowanie po stronie 1: poprzednie book.md/EPUB nietknięte, żadnych nowych obrazów.
+
+    Katalog roboczy znika, chyba że ``keep_work`` — wtedy zostaje z pracą 1. strony.
+    """
     out = tmp_path / "out"
     out.mkdir()
     previous = {out / "book.md": b"# poprzednia\n", out / "book.epub": b"POPRZEDNI-EPUB"}
@@ -293,6 +299,7 @@ def test_cancelled_marker_scan_publishes_nothing(
             out,
             epub=True,
             should_cancel=lambda: bool(fake.rendered_pages),
+            keep_work=keep_work,
         )
 
     assert fake.rendered_pages == [0]
@@ -301,6 +308,14 @@ def test_cancelled_marker_scan_publishes_nothing(
         assert path.read_bytes() == content
     assert not (out / "images").exists()
     assert not (out / "report.html").exists()
+    work_dirs = list(out.glob("pdf2md_scanpipe_*"))
+    # Poza katalogiem roboczym w wyniku nie przybył ani nie zmienił się żaden plik.
+    assert sorted(p.name for p in out.iterdir() if p not in work_dirs) == ["book.epub", "book.md"]
+    if keep_work:
+        (work,) = work_dirs
+        assert (work / "images" / "_page_0_Picture_1.png").is_file()  # praca 1. strony
+    else:
+        assert work_dirs == []
 
 
 def test_already_cancelled_marker_scan_loads_no_models(
@@ -314,3 +329,312 @@ def test_already_cancelled_marker_scan_loads_no_models(
 
     assert fake.api_loads == 0
     assert fake.model_dict_calls == 0
+
+
+# ── 3. `convert -e scan-pipeline` z osobnego CWD i `-o` w innym katalogu ─────
+
+FIXTURE_PDF = Path(__file__).resolve().parents[1] / "fixtures" / "marker_bars.pdf"
+FIGURE_REF = "images/_page_0_Figure_2.png"
+
+
+def _tree(root: Path) -> dict[str, bytes | None]:
+    """Migawka katalogu: ścieżka względna → bajty pliku (``None`` dla katalogu)."""
+    return {
+        path.relative_to(root).as_posix(): (None if path.is_dir() else path.read_bytes())
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def _bars_marker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[FakeMarker, Path]:
+    """Publiczny ``marker_bars.pdf`` z atrapą wnioskowania: strona 1 ma wykres (PNG)."""
+    from pypdf import PdfReader
+
+    pdf = tmp_path / "zrodlo" / "marker_bars.pdf"
+    pdf.parent.mkdir()
+    pdf.write_bytes(FIXTURE_PDF.read_bytes())
+    total = len(PdfReader(str(pdf)).pages)
+    texts = {page: f"Strona {page + 1}: tekst pod wykresem." for page in range(total)}
+    texts[0] = "# Słupki\n\n![](_page_0_Figure_2.jpeg)\n\nWykres słupkowy z pliku testowego."
+    fake = FakeMarker(
+        page_texts=texts,
+        page_images={0: {"_page_0_Figure_2.jpeg": _png((10, 200, 30), (8, 5))}},
+    )
+    _patch_marker(monkeypatch, fake)
+    return fake, pdf
+
+
+def _xhtml_images(epub_path: Path) -> list[tuple[str, bytes]]:
+    """(cel ``<img src>``, bajty spakowanego pliku) dla każdego obrazu w XHTML rozdziałów."""
+    import posixpath
+
+    found: list[tuple[str, bytes]] = []
+    with zipfile.ZipFile(epub_path) as epub:
+        names = set(epub.namelist())
+        for name in sorted(names):
+            if not re.fullmatch(r"EPUB/chap_\d+\.xhtml", name):
+                continue
+            for src in re.findall(r'<img[^>]*\ssrc="([^"]+)"', epub.read(name).decode("utf-8")):
+                packaged = posixpath.normpath(posixpath.join(posixpath.dirname(name), src))
+                assert packaged in names, f"{src} z {name} nie jest spakowany"
+                found.append((src, epub.read(packaged)))
+    return found
+
+
+@pytest.mark.parametrize("suffix", [".md", ".epub"])
+def test_cli_convert_scan_pipeline_publishes_figure_next_to_output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_marker_profile: Path, suffix: str
+) -> None:
+    """CWD ≠ katalog `-o`: ilustracja obok wyniku, w CWD nic; natywny EPUB z tym samym PNG."""
+    from click.testing import CliRunner
+
+    from pdf2md.cli.main import cli
+
+    if suffix == ".epub":
+        pytest.importorskip("ebooklib")
+    fake, pdf = _bars_marker(monkeypatch, tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / "book.md").write_text("cudzy book.md w CWD", encoding="utf-8")
+    (cwd / "images").mkdir()
+    (cwd / "images" / "_page_0_Figure_2.png").write_bytes(b"cudzy obraz w CWD")
+    cwd_before = _tree(cwd)
+    monkeypatch.chdir(cwd)
+    dest = tmp_path / "dest"
+    output = dest / f"wynik{suffix}"
+
+    result = CliRunner().invoke(
+        cli,
+        [
+            "convert",
+            str(pdf),
+            "--engine",
+            "scan-pipeline",
+            "-o",
+            str(output),
+            "--epub-backend",
+            "native",
+            "--json",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    entry = json.loads(result.stdout)["data"]["files"][0]
+    assert entry["status"] == "ok", entry
+    assert Path(entry["output"]) == output
+    assert fake.rendered_pages[0] == 0
+    # CWD bez zmian: ani book.md/EPUB/raportu, ani obrazów, ani katalogu roboczego.
+    assert _tree(cwd) == cwd_before
+    # Katalog wyniku: tylko dokument i jego ilustracja w `<nazwa>_images/` pod nazwą
+    # z treści — bez book.*, raportu i śmieci.
+    tree = _tree(dest)
+    assert tree["wynik_images"] is None
+    (figure_ref,) = [name for name in tree if name.startswith("wynik_images/")]
+    assert re.fullmatch(r"wynik_images/[0-9a-f]{32}\.png", figure_ref)
+    assert sorted(tree) == sorted(["wynik_images", figure_ref, output.name])
+    figure = (dest / figure_ref).read_bytes()
+    published = _decode_png(figure)
+    assert published.size == (8, 5) and published.getpixel((0, 0)) == (10, 200, 30)
+    if suffix == ".md":
+        assert f"![](<{figure_ref}>)" in output.read_text(encoding="utf-8")
+    else:
+        ((src, packaged),) = _xhtml_images(output)
+        assert re.fullmatch(r"images/[0-9a-f]{32}\.png", src) and packaged == figure
+
+
+def _convert_cli(pdf: Path, output: Path) -> Any:
+    from click.testing import CliRunner
+
+    from pdf2md.cli.main import cli
+
+    return CliRunner().invoke(
+        cli,
+        [
+            "convert",
+            str(pdf),
+            "-e",
+            "scan-pipeline",
+            "-o",
+            str(output),
+            "--epub-backend",
+            "native",
+            "--json",
+        ],
+    )
+
+
+def test_cli_convert_scan_pipeline_documents_in_one_dir_keep_own_figures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_marker_profile: Path
+) -> None:
+    """Dwa dokumenty (ze spacją w nazwie) i MD+EPUB o tym samym stemie: każdy widzi swój obraz."""
+    pytest.importorskip("ebooklib")
+    pdf = _blank_pdf(tmp_path / "skan.pdf", 1)
+    dest = tmp_path / "dest"
+    colors = {
+        "moja książka.md": (200, 0, 0),
+        "moja książka.epub": (0, 200, 0),
+        "inna.md": (0, 0, 200),
+    }
+    for name, color in colors.items():
+        fake = FakeMarker(
+            page_texts={0: "# Rozdział\n\n![Ryc. 1](_page_0_Figure_2.jpeg)\n\nTekst."},
+            page_images={0: {"_page_0_Figure_2.jpeg": _png(color, (3, 3))}},
+        )
+        _patch_marker(monkeypatch, fake)
+        result = _convert_cli(pdf, dest / name)
+        assert result.exit_code == 0, result.output
+
+    for name in ("moja książka.md", "inna.md"):
+        text = (dest / name).read_text(encoding="utf-8")
+        (ref,) = re.findall(r"!\[Ryc\. 1\]\(<([^>]+)>\)", text)
+        assert ref.startswith(f"{Path(name).stem}_images/")
+        assert _decode_png((dest / ref).read_bytes()).getpixel((0, 0)) == colors[name]
+    ((_, packaged),) = _xhtml_images(dest / "moja książka.epub")
+    assert _decode_png(packaged).getpixel((0, 0)) == colors["moja książka.epub"]
+    assert len(list((dest / "moja książka_images").iterdir())) == 2  # MD i EPUB obok siebie
+
+
+# ── 4. `scan --json`: błąd publikacji nie narusza poprzedniego wyniku ─────────
+
+
+def _previous_scan_output(out: Path) -> dict[str, bytes | None]:
+    """Komplet poprzedniego wyniku (z plikami towarzyszącymi) i jego migawka."""
+    out.mkdir()
+    (out / "book.md").write_text("# poprzednia książka\n", encoding="utf-8")
+    (out / "book.epub").write_bytes(b"POPRZEDNI-EPUB")
+    (out / "report.html").write_text("<p>poprzedni raport</p>", encoding="utf-8")
+    (out / "notatki.txt").write_text("moje notatki", encoding="utf-8")
+    return _tree(out)
+
+
+def _scan_cli(pdf: Path, out: Path, profile: Path) -> Any:
+    from click.testing import CliRunner
+
+    from pdf2md.cli.main import cli
+
+    return CliRunner().invoke(
+        cli, ["scan", str(pdf), "--profile", str(profile), "-o", str(out), "--json"]
+    )
+
+
+def _figure_marker(monkeypatch: pytest.MonkeyPatch) -> FakeMarker:
+    fake = FakeMarker(
+        page_texts={0: "# Rozdział\n\n![](_page_0_Figure_2.jpeg)\n\nTekst.", 1: "Druga strona."},
+        page_images={0: {"_page_0_Figure_2.jpeg": _png((200, 0, 0), (4, 4))}},
+    )
+    _patch_marker(monkeypatch, fake)
+    return fake
+
+
+def _assert_failed_json(result: Any, mentioned: Path) -> None:
+    assert result.exit_code != 0, result.output
+    document = json.loads(result.stdout)
+    assert document["ok"] is False
+    entry = document["data"]["file"]
+    assert entry["status"] == "error"
+    message = entry["error"]["message"]
+    assert str(mentioned) in message, message  # wskazuje ścieżkę do poprawienia
+    assert "usuń" in message.lower() or "przenieś" in message.lower(), message
+
+
+@pytest.mark.parametrize("variant", ["images_is_file", "figure_is_dir"])
+def test_cli_scan_json_keeps_previous_outputs_when_images_cannot_be_published(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_marker_profile: Path, variant: str
+) -> None:
+    pytest.importorskip("ebooklib")
+    _figure_marker(monkeypatch)
+    out = tmp_path / "out"
+    _previous_scan_output(out)
+    if variant == "images_is_file":
+        (out / "images").write_bytes(b"plik zamiast katalogu")
+        blocker = out / "images"
+    else:
+        blocker = out / FIGURE_REF
+        blocker.mkdir(parents=True)
+        (blocker / "cudzy.txt").write_text("cudza zawartość", encoding="utf-8")
+    before = _tree(out)
+
+    result = _scan_cli(_blank_pdf(tmp_path / "skan.pdf", 2), out, cli_marker_profile)
+
+    _assert_failed_json(result, blocker)
+    assert _tree(out) == before  # bajt w bajt, bez katalogu roboczego i stagingu
+
+
+def test_cli_scan_mid_publication_failure_rolls_back_all_outputs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_marker_profile: Path
+) -> None:
+    """Awaria w połowie publikacji (po book.md/EPUB): wszystko wraca do poprzedniej wersji."""
+    import os
+
+    from pdf2md.core import staging
+
+    pytest.importorskip("ebooklib")
+    _figure_marker(monkeypatch)
+    out = tmp_path / "out"
+    before = _previous_scan_output(out)
+    real_replace = os.replace
+    moved: list[str] = []
+
+    def flaky_replace(src: Any, dst: Any) -> None:
+        if Path(dst).name == "_page_0_Figure_2.png":
+            raise OSError(28, "No space left on device (atrapa)")
+        real_replace(src, dst)
+        moved.append(Path(dst).name)
+
+    monkeypatch.setattr(staging.os, "replace", flaky_replace)
+
+    result = _scan_cli(_blank_pdf(tmp_path / "skan.pdf", 2), out, cli_marker_profile)
+
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stdout)["data"]["file"]["status"] == "error"
+    assert "book.md" in moved  # publikacja faktycznie ruszyła przed awarią
+    assert _tree(out) == before
+
+
+# ── 5. `scan`: błąd EPUB-u — IO przerywa zestaw, brak ebooklib zostawia book.md ─
+
+
+def test_cli_scan_epub_write_error_publishes_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_marker_profile: Path
+) -> None:
+    pytest.importorskip("ebooklib")
+    from pdf2md.exporters.epub import builder
+
+    _figure_marker(monkeypatch)
+    out = tmp_path / "out"
+    before = _previous_scan_output(out)
+
+    def failing_write(name: str, book: Any, options: Any = None) -> bool:
+        Path(name).write_bytes(b"PK-obciete")
+        raise OSError(28, "No space left on device (atrapa)")
+
+    monkeypatch.setattr(builder.epub, "write_epub", failing_write)
+
+    result = _scan_cli(_blank_pdf(tmp_path / "skan.pdf", 2), out, cli_marker_profile)
+
+    assert result.exit_code != 0, result.output
+    entry = json.loads(result.stdout)["data"]["file"]
+    assert entry["status"] == "error" and entry["error"]["code"] == "io_error", entry
+    assert _tree(out) == before  # bajt w bajt, bez katalogu roboczego i stagingu
+
+
+def test_scan_epub_non_io_failure_keeps_markdown_and_previous_epub(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Brak opcjonalnego ebooklib: book.md i raport powstają, poprzedni book.epub zostaje."""
+    from pdf2md.scan import export
+
+    _figure_marker(monkeypatch)
+    out = tmp_path / "out"
+    _previous_scan_output(out)
+
+    def missing_ebooklib(*args: Any, **kwargs: Any) -> str:
+        raise ModuleNotFoundError("No module named 'ebooklib'")
+
+    monkeypatch.setattr(export, "_export_epub_native", missing_ebooklib)
+
+    result = _scan(_blank_pdf(tmp_path / "skan.pdf", 2), out, epub=True)
+
+    assert result.metadata["epub_path"] == ""
+    assert "Tekst." in (out / "book.md").read_text(encoding="utf-8")
+    assert (out / "book.epub").read_bytes() == b"POPRZEDNI-EPUB"
+    assert (out / FIGURE_REF).is_file()

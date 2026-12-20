@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import mimetypes
 import re
+import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
@@ -58,7 +59,11 @@ class EpubInput:
 
 
 def build_epub(data: EpubInput, output_path: str | Path) -> None:
-    """Build an EPUB from structured chapter HTML."""
+    """Build an EPUB from structured chapter HTML.
+
+    Raises:
+        OSError: ebooklib failed to write, or the result is empty / not a valid EPUB ZIP.
+    """
 
     path = Path(output_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -111,7 +116,32 @@ def build_epub(data: EpubInput, output_path: str | Path) -> None:
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
     book.spine = ["nav", *epub_chapters]
-    epub.write_epub(str(path), book)
+    # Zapis bezpośrednio pod ``path`` — wołający, który podmienia istniejący plik, pisze
+    # do pliku tymczasowego (``atomic_write_file`` / katalog ``StagedOutput``).
+    _write_checked(path, book)
+
+
+def _write_checked(path: Path, book: epub.EpubBook) -> None:
+    """Zapis ebooklib z wymuszonym zgłaszaniem błędów i sprawdzeniem kontenera.
+
+    ``ebooklib.write_epub`` bez ``raise_exceptions`` połyka ``OSError`` i zwraca ``False``;
+    tu każdy taki przypadek, pusty plik albo uszkodzony ZIP kończy się ``OSError``.
+    """
+    if epub.write_epub(str(path), book, {"raise_exceptions": True}) is False:
+        raise OSError(f"ebooklib nie zapisał EPUB: {path}")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            valid = (
+                bool(names)
+                and names[0] == "mimetype"
+                and archive.read("mimetype") == b"application/epub+zip"
+                and archive.testzip() is None
+            )
+    except (zipfile.BadZipFile, KeyError) as exc:
+        raise OSError(f"Uszkodzony kontener EPUB: {path}: {exc}") from exc
+    if not valid:
+        raise OSError(f"Uszkodzony kontener EPUB: {path}")
 
 
 def from_markdown(

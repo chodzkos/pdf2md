@@ -86,6 +86,38 @@ def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -
     return target
 
 
+def atomic_write_file(path: str | Path, write: Callable[[Path], None]) -> Path:
+    """Jak ``atomic_write_text``, ale treść zapisuje ``write(tmp_path)`` (np. kontener ZIP).
+
+    ``write`` dostaje ścieżkę pliku tymczasowego w prywatnym katalogu (0700) obok celu;
+    cel jest podmieniany jednym ``os.replace`` dopiero po powrocie ``write`` bez wyjątku
+    i tylko gdy plik tymczasowy istnieje i nie jest pusty. Przy błędzie (także obcięciu
+    pliku przed ``OSError``) poprzednia zawartość celu zostaje bajt w bajt. Istniejący cel
+    zachowuje swój tryb.
+
+    Raises:
+        OSError: Zapis nie powiódł się albo nie dał niepustego pliku — cel nietknięty.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        previous_mode: int | None = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        previous_mode = None
+    tmp_dir = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=str(target.parent)))  # 0700
+    try:
+        tmp_path = tmp_dir / target.name
+        write(tmp_path)
+        if not tmp_path.is_file() or tmp_path.stat().st_size == 0:
+            raise OSError(f"Zapis nie utworzył niepustego pliku: {target}")
+        if previous_mode is not None:
+            os.chmod(tmp_path, previous_mode)
+        os.replace(tmp_path, target)
+    finally:
+        _remove_tree(tmp_dir)
+    return target
+
+
 def _remove_tree(path: Path) -> None:
     """Usuwa własny katalog tymczasowy; nie rzuca wyjątków."""
     try:
@@ -161,7 +193,8 @@ class StagedOutput:
                 if destination.is_dir():
                     # Cudzy katalog pod nazwą pliku: nie przenosimy go ani nie nadpisujemy.
                     raise IsADirectoryError(
-                        f"Pod nazwą pliku wyniku istnieje katalog: {destination}"
+                        f"Pod nazwą pliku wyniku istnieje katalog: {destination} — usuń go "
+                        "lub przenieś i uruchom konwersję ponownie."
                     )
                 if destination.is_file():
                     # Nadaj prawa w stagingu, zanim nowa treść będzie widoczna pod celem.
@@ -179,11 +212,24 @@ class StagedOutput:
             raise
 
     def _make_dirs(self, directory: Path) -> None:
+        """Tworzy brakujące katalogi; istniejący przodek musi być katalogiem w ``final_dir``.
+
+        Plik pod nazwą katalogu albo dowiązanie wychodzące poza katalog wyniku przerywa
+        publikację (``NotADirectoryError``) — zapis nigdy nie idzie śladem takiej ścieżki.
+        """
         missing: list[Path] = []
         current = directory
-        while current != self.final_dir and not current.exists():
+        while current != self.final_dir and not (current.exists() or current.is_symlink()):
             missing.append(current)
             current = current.parent
+        if current != self.final_dir and (
+            not current.is_dir() or not current.resolve().is_relative_to(self.final_dir.resolve())
+        ):
+            raise NotADirectoryError(
+                f"Nie można opublikować wyniku: {current} nie jest katalogiem w {self.final_dir} "
+                "(plik albo dowiązanie poza katalog wyniku) — usuń lub przenieś tę ścieżkę "
+                "i uruchom konwersję ponownie."
+            )
         for path in reversed(missing):
             path.mkdir()
             self._created_dirs.append(path)

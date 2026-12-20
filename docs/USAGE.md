@@ -318,6 +318,14 @@ Kody wyjscia: `0` — sukces, `1` — konwersja nieudana (takze pusty wynik) alb
 `2` — blad uzycia. Przy `empty_output` Scan Pipeline niczego nie eksportuje: `book.md`, EPUB
 i raport nie powstaja, a pliki istniejace z wczesniejszego uruchomienia nie sa nadpisywane.
 
+`book.md`, `report.html`, `book.epub` i ilustracje (`images/`) sa publikowane razem. Gdy
+publikacja sie nie uda (np. `images` jest plikiem, pod nazwa ilustracji istnieje katalog,
+dowiazanie prowadzi poza katalog wyniku albo zabraknie miejsca), komenda konczy sie bledem
+`io_error` (kod 1; w `--json` komunikat wskazuje sciezke do usuniecia lub przeniesienia),
+a poprzednie wyniki zostaja bajt w bajt. Tak samo konczy sie blad zapisu `book.epub`; brak
+opcjonalnego ebooklib tylko pomija EPUB (poprzedni `book.epub` zostaje). Anulowanie albo blad
+usuwa katalog roboczy, chyba ze podano `--keep-work`.
+
 Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
 
 - silnik OCR z profilu jest dopasowywany wylacznie po kluczu katalogu; nieznana nazwa to blad
@@ -333,6 +341,13 @@ Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
 To samo dotyczy `pdf2md convert --engine scan-pipeline --profile <profil>`: profil trafia do
 silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-processing
 (`--llm-mode`, preset `conversion.llm`) nie jest dla tego silnika uruchamiany. Dodatkowo:
+
+- `convert -e scan-pipeline` zapisuje tylko plik `-o` (`.md` albo `.epub`) i jego ilustracje
+  w `<nazwa>_images/` obok niego, pod nazwami z tresci (`<sha256>.png`) — inny dokument
+  w tym samym katalogu (takze `x.md` obok `x.epub`) ich nie nadpisze; nazwy ze spacjami
+  dzialaja (odnosnik `![](<...>)`). Katalog roboczy powstaje obok
+  pliku wyniku i jest usuwany. Do utworzenia zestawu `book.md`, `book.epub` i `report.html`
+  sluzy `pdf2md scan`. `convert` nie zostawia w biezacym katalogu ksiazki ani ilustracji.
 
 - `convert -e scan-pipeline --dry-run` (tekst i `--json`) pokazuje dostawce korekty **wskazanego**
   przez profil albo flage (wiersz `LLM` / pole `llm`; `none` / `null`, gdy korekta jest

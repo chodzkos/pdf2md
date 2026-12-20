@@ -77,9 +77,18 @@ wywołana — także gdy plik skończył się potem błędem (`null`, gdy żadna
 wysłana, np. korekta pominięta albo błąd przed pierwszym wywołaniem). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Marker (dodatek `marker`), konwersja nie
 startuje (`engine_unavailable`).
 
-`--keep-work` zachowuje katalog roboczy `work/` (debug). Profile: patrz „Profile skanowania”.
+`--keep-work` zachowuje katalog roboczy `work/` (debug) — także po anulowaniu albo błędzie;
+bez flagi katalog roboczy jest wtedy usuwany. Profile: patrz „Profile skanowania”.
 Pusty wynik to błąd `empty_output` (kod 1), chyba że podasz `--allow-empty`; `--json` daje wynik
 maszynowy.
+
+`scan` publikuje `book.md`, `report.html`, `book.epub` i `images/` razem: gdy się nie da (np.
+`images` jest plikiem albo pod nazwą ilustracji jest katalog), kończy się błędem `io_error`
+z komunikatem, co usunąć lub przenieść, a poprzednie wyniki zostają bez zmian — tak samo przy
+błędzie zapisu `book.epub` (brak opcjonalnego ebooklib tylko pomija EPUB).
+`convert -e scan-pipeline` zapisuje tylko plik `-o` i jego ilustracje w `<nazwa>_images/`
+obok niego (nazwy z treści, więc dwa dokumenty w jednym katalogu ich sobie nie nadpiszą) —
+bez `book.md`, EPUB-u i raportu w bieżącym katalogu.
 
 ## compare — porównywarka silników
 

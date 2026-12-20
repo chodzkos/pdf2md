@@ -190,13 +190,16 @@ class ScanPipelineEngine(ConversionEngine):
         # book.md/book.epub/report.html z poprzedniego przebiegu zostają nietknięte. ---
         from pdf2md.core.converter import empty_output_warning
         from pdf2md.scan.export import (
+            collect_local_images,
             export_epub,
             export_markdown,
             export_quality_report,
+            publish_images,
             render_markdown,
         )
 
-        book_is_empty = not render_markdown(chapters).strip()
+        book_markdown = render_markdown(chapters)
+        book_is_empty = not book_markdown.strip()
         if book_is_empty and not allow_empty:
             logger.warning("ScanPipeline: pusty wynik — pomijam eksport (book.md/EPUB/raport)")
             if keep_work:
@@ -230,7 +233,12 @@ class ScanPipelineEngine(ConversionEngine):
         want_report = bool(output_cfg.get("quality_report") or output_cfg.get("html_report", True))
 
         metadata = self._book_metadata(pdf_path, chapters, kwargs)
+        # Ilustracje silnika OCR (np. Marker: work/images/*.png) — tylko odnośniki względne
+        # wewnątrz katalogu roboczego; kopiowane obok book.md pod tym samym celem, zanim
+        # katalog roboczy zostanie usunięty, i pakowane do EPUB.
+        book_images = collect_local_images(book_markdown, work_dir)
         book_md = export_markdown(chapters, out_base / "book.md")
+        publish_images(book_images, out_base)
         report = (
             export_quality_report(validation_results, out_base / "report.html")
             if want_report
@@ -240,7 +248,8 @@ class ScanPipelineEngine(ConversionEngine):
         epub_path = ""
         if want_epub:
             try:
-                epub_path = export_epub(chapters, metadata, out_base / "book.epub")
+                epub_images = {ref: path.read_bytes() for ref, path in book_images.items()}
+                epub_path = export_epub(chapters, metadata, out_base / "book.epub", epub_images)
                 epub_ok = True
             except Exception as exc:
                 logger.error(f"ScanPipeline: budowa EPUB nie powiodła się: {exc}")

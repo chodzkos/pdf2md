@@ -78,9 +78,11 @@ _FILE_LIST_TEXTS = FileListTexts(
 )
 
 _EXTRACT_IMAGES_TOOLTIP = (
-    "Dla silników OCR (VLM Endpoint, PaddleOCR-VL). Marker i Docling osadzają obrazy automatycznie."
+    "Dopisuje do Markdownu obrazy wycięte z PDF — dla silników OCR (VLM Endpoint, PaddleOCR-VL) "
+    "i Markera. Marker może pominąć część ilustracji. Obraz wykryty również przez Markera "
+    "może pojawić się dwa razy. Docling osadza obrazy sam."
 )
-_EXTRACT_IMAGES_IN_PLACE_TOOLTIP = "Marker/Docling osadzają obrazy in-place — ekstrakcja zbędna."
+_EXTRACT_IMAGES_IN_PLACE_TOOLTIP = "Docling osadza obrazy in-place — ekstrakcja zbędna."
 _RETIRED_DEFAULT_HINT = (
     "Wybierz silnik z listy przed konwersją, a domyślny zmień w Ustawieniach (⚙) albo poleceniem "
     "`pdf2md config set default_engine <silnik>`."
@@ -132,7 +134,8 @@ def _resolve_epub_backend(preferred_backend: str) -> tuple[str | None, str | Non
 
 
 def _has_in_place_images(engine_name: str) -> bool:
-    return engine_name.strip().lower() in {"docling", "marker"}
+    # Marker może pominąć część ilustracji.
+    return engine_name.strip().lower() == "docling"
 
 
 def _collect_pdf_passwords(

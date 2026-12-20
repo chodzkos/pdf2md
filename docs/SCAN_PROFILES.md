@@ -40,6 +40,9 @@ docelowy przebieg, ale silnik ich jeszcze nie czyta — zob.
 - Kolejność prób: `ocr.engine` (albo `ocr.primary`) → `ocr.secondary` → silnik zapasowy
   **Marker** (dodatek `marker`; tryb z `marker_mode`, domyślnie `fast` na CPU, bez serwera;
   do E12 była nim Surya 0.17). Użycie innego silnika niż pierwszy z profilu jest zgłaszane ostrzeżeniem.
+  Marker konwertuje strona po stronie (wiersz raportu i osobna korekta LLM na każdą stronę,
+  anulowanie przed każdą stroną), a jego ilustracje trafiają do `images/` obok `book.md` i do
+  `book.epub` — zob. [ENGINES.md](ENGINES.md#marker).
 - **Dostępność pipeline'u** jest liczona dla profilu konkretnego wywołania: `pdf2md scan` i
   `pdf2md convert -e scan-pipeline` działają, gdy dostępny jest którykolwiek silnik OCR
   z wybranego profilu albo zapasowy; gdy żaden — błąd `engine_unavailable` i nic nie jest

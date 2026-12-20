@@ -36,7 +36,11 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         # Kod Apache-2.0. Wagi Datalab (Indra ONNX, Surya 2.5) — zmodyfikowana AI Pubs
         # OpenRAIL-M: bezpłatnie do badań, użytku osobistego i dla firm do 5 mln USD
         # przychodu/finansowania; szczegóły w docs/ENGINES.md. pdf2md wag nie rozprowadza.
-        "license": "Apache-2.0 (kod); wagi: mod. AI Pubs OpenRAIL-M (progi 5 mln USD)",
+        "license": (
+            "Apache-2.0 (kod); wagi Indra: mod. AI Pubs OpenRAIL-M — progi 5 mln USD "
+            "oraz odrębne ograniczenie dla dostawców konkurencyjnych produktów lub usług. "
+            "Warunki: https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE"
+        ),
         "hint": "uv sync --extra marker",
         # Domyślny tryb `fast` (i `no_ocr`) działa na CPU; `balanced` potrzebuje serwera
         # inferencji Surya (vLLM na GPU albo llama.cpp na CPU) — zob. docs/ENGINES.md.

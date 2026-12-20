@@ -24,7 +24,8 @@ from pdf2md.llm.base import LLMProvider
 
 
 def _has_in_place_images(engine_name: str) -> bool:
-    return engine_name.strip().lower() in {"docling", "marker"}
+    # Marker może pominąć część ilustracji.
+    return engine_name.strip().lower() == "docling"
 
 
 class ConversionWorker(QThread):

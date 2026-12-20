@@ -16,6 +16,13 @@ korzysta Marker 2.x, to jego zależność — nie ma nic wspólnego z usuniętym
 
 Bez cichej chmury: ``use_llm`` Markera domyślnie woła chmurowe Gemini, więc adapter włącza LLM
 tylko z jawnie podaną usługą (``llm_service``). Import Markera następuje dopiero w ``convert``.
+
+Wywołanie z ``should_cancel`` (Scan Pipeline podaje je zawsze, także ``None``) konwertuje
+strona po stronie: modele ładowane raz, każda strona to osobny ``PdfConverter`` z
+``page_range="i"``. Wynik ma ``page_markdowns`` (puste strony zachowują pozycję), anulowanie
+działa przed importem i ładowaniem modeli oraz przed każdą stroną, a ilustracje trafiają do
+``<output_dir>/images/`` z odnośnikiem względnym ``images/<nazwa>.png``. Bez ``should_cancel``
+(``convert`` w CLI/GUI) Marker dostaje cały dokument jednym przebiegiem, jak dotąd.
 """
 
 from __future__ import annotations
@@ -23,15 +30,17 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import os
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any
+from pathlib import Path, PurePosixPath
+from typing import Any, cast
 
 from loguru import logger
 from packaging.version import InvalidVersion, Version
 
 from pdf2md.core.config import MARKER_MODES, get_settings
-from pdf2md.engines.base import ConversionEngine, ConversionResult
+from pdf2md.engines.base import ConversionCancelled, ConversionEngine, ConversionResult
 
 #: Pakiet i minimalna wersja (API 2.x: ``mode``, Indra ONNX, serwer inferencji Surya).
 MARKER_PACKAGE = "marker-pdf"
@@ -61,6 +70,9 @@ _MARKER_1X_BATCH_SETTINGS = (
     "marker_layout_batch_size",
     "marker_table_rec_batch_size",
 )
+
+#: Podkatalog ilustracji w trybie strona po stronie (względem ``output_dir``).
+PAGE_IMAGES_DIR = "images"
 
 
 @dataclass(frozen=True)
@@ -138,6 +150,9 @@ class MarkerEngine(ConversionEngine):
         marker_max_pages = self._coerce_optional_positive_int(
             kwargs.pop("marker_max_pages", settings.marker_max_pages)
         )
+        # Scan Pipeline podaje should_cancel zawsze (także None): wtedy strona po stronie.
+        paged = "should_cancel" in kwargs
+        should_cancel = cast("Callable[[], bool] | None", kwargs.pop("should_cancel", None))
         for key in _PDF2MD_ONLY_OPTIONS:
             kwargs.pop(key, None)
 
@@ -148,8 +163,10 @@ class MarkerEngine(ConversionEngine):
         else:
             marker_output_path = path.with_suffix(".md")
 
+        self._raise_if_cancelled(should_cancel, "przed załadowaniem Markera")
         model_dict: dict[str, Any] | None = None
         api: MarkerApi | None = None
+        page_markdowns: list[str] | None = None
         try:
             self._configure_worker_env(marker_workers)
             self._configure_marker_env(settings)
@@ -165,23 +182,36 @@ class MarkerEngine(ConversionEngine):
                 workers=marker_workers,
                 max_pages=marker_max_pages,
             )
-            config_parser = api.config_parser(config)
+            selected = self._selected_pages(path, config) if paged else None
+            self._raise_if_cancelled(should_cancel, "przed załadowaniem modeli")
             model_dict = api.create_model_dict(load_indra=True, no_server=mode != "balanced")
-            converter = api.pdf_converter(
-                config=config_parser.generate_config_dict(),
-                artifact_dict=model_dict,
-                processor_list=config_parser.get_processors(),
-                renderer=config_parser.get_renderer(),
-                llm_service=llm_service,
-            )
 
             logger.info(f"Konwertuję {path} przez Marker {version} (tryb {mode})")
-            rendered = converter(str(path))
-            markdown, _, images = api.text_from_rendered(rendered)
-            markdown = self._save_inline_images(
-                images, marker_output_path, api.convert_if_not_rgb, str(markdown)
-            )
-            pages = self._converted_page_count(converter, path)
+            if selected is not None:
+                page_markdowns, metadata = self._convert_pages(
+                    api,
+                    path,
+                    config,
+                    model_dict,
+                    llm_service,
+                    selected,
+                    marker_output_path.parent,
+                    should_cancel,
+                )
+                markdown = "\n\n".join(page for page in page_markdowns if page.strip())
+                pages = len(page_markdowns)
+            else:
+                converter = self._make_converter(api, config, model_dict, llm_service)
+                rendered = converter(str(path))
+                markdown, _, images = api.text_from_rendered(rendered)
+                markdown = self._save_inline_images(
+                    images, marker_output_path, api.convert_if_not_rgb, str(markdown)
+                )
+                pages = self._converted_page_count(converter, path)
+                metadata = self._extract_metadata(rendered)
+        except ConversionCancelled:
+            logger.info(f"Marker: konwersja anulowana ({path.name})")
+            raise
         except Exception:
             logger.exception(f"Marker nie zdołał przekonwertować pliku: {path}")
             raise
@@ -189,7 +219,6 @@ class MarkerEngine(ConversionEngine):
             if api is not None and model_dict is not None:
                 self._shutdown(api, model_dict)
 
-        metadata = self._extract_metadata(rendered)
         metadata["marker_mode"] = mode
         return ConversionResult(
             markdown=str(markdown),
@@ -197,7 +226,97 @@ class MarkerEngine(ConversionEngine):
             pages=pages,
             warnings=warnings,
             metadata=metadata,
+            page_markdowns=page_markdowns,
         )
+
+    @staticmethod
+    def _raise_if_cancelled(should_cancel: Callable[[], bool] | None, where: str) -> None:
+        if should_cancel is not None and should_cancel():
+            raise ConversionCancelled(f"Marker: anulowano {where}")
+
+    @staticmethod
+    def _make_converter(
+        api: MarkerApi,
+        config: dict[str, object],
+        model_dict: dict[str, Any],
+        llm_service: str | None,
+    ) -> Any:
+        """``PdfConverter`` dla danego configu; modele (``artifact_dict``) współdzielone."""
+        config_parser = api.config_parser(config)
+        return api.pdf_converter(
+            config=config_parser.generate_config_dict(),
+            artifact_dict=model_dict,
+            processor_list=config_parser.get_processors(),
+            renderer=config_parser.get_renderer(),
+            llm_service=llm_service,
+        )
+
+    def _selected_pages(self, path: Path, config: dict[str, object]) -> list[int] | None:
+        """Strony (od 0) do konwersji strona po stronie; ``None`` — jeden przebieg.
+
+        ``page_range`` z configu zawiera już limit ``marker_max_pages`` (``_build_config``);
+        strony spoza dokumentu są pomijane (Marker odrzuciłby taki zakres asercją). Bez
+        liczby stron z pypdf (np. obraz podany wprost) albo przy zakresie, którego adapter
+        nie umie odczytać, zostaje jeden przebieg całego dokumentu.
+        """
+        try:
+            from pypdf import PdfReader
+
+            total = len(PdfReader(str(path)).pages)
+        except Exception as exc:
+            logger.info(f"Marker: brak liczby stron ({exc}) — jeden przebieg całego dokumentu")
+            return None
+        page_range = config.get("page_range")
+        if page_range in (None, ""):
+            return list(range(total))
+        pages = self._parse_page_range(page_range)
+        if pages is None:
+            return None
+        return [page for page in pages if 0 <= page < total]
+
+    def _convert_pages(
+        self,
+        api: MarkerApi,
+        path: Path,
+        config: dict[str, object],
+        model_dict: dict[str, Any],
+        llm_service: str | None,
+        selected: list[int],
+        output_base: Path,
+        should_cancel: Callable[[], bool] | None,
+    ) -> tuple[list[str], dict[str, object]]:
+        """Każda strona osobnym przebiegiem (te same modele); anulowanie przed każdą stroną."""
+        page_markdowns: list[str] = []
+        metadata: dict[str, object] = {}
+        for number, page in enumerate(selected, 1):
+            self._raise_if_cancelled(should_cancel, f"przed stroną {page + 1}")
+            converter = self._make_converter(
+                api, {**config, "page_range": str(page)}, model_dict, llm_service
+            )
+            rendered = converter(str(path))
+            markdown, _, images = api.text_from_rendered(rendered)
+            page_markdowns.append(
+                self._save_inline_images(
+                    images,
+                    output_base / "page.md",
+                    api.convert_if_not_rgb,
+                    str(markdown),
+                    subdir=PAGE_IMAGES_DIR,
+                )
+            )
+            self._merge_metadata(metadata, self._extract_metadata(rendered))
+            logger.debug(f"Marker: strona {page + 1} ({number}/{len(selected)})")
+        return page_markdowns, metadata
+
+    @staticmethod
+    def _merge_metadata(target: dict[str, object], page: dict[str, object]) -> None:
+        """Listy (np. ``page_stats``, ``table_of_contents``) łączy; resztę bierze z 1. strony."""
+        for key, value in page.items():
+            current = target.get(key)
+            if isinstance(value, list) and isinstance(current, list):
+                current.extend(value)
+            elif key not in target:
+                target[key] = list(value) if isinstance(value, list) else value
 
     @staticmethod
     def _marker_mode(override: object, settings: Any) -> str:
@@ -317,12 +436,16 @@ class MarkerEngine(ConversionEngine):
         output_path: Path,
         convert_if_not_rgb: Any,
         markdown: str,
+        *,
+        subdir: str = "",
     ) -> str:
         """Zapisuje obrazy Markera jako prawdziwe PNG i przepisuje referencje w Markdown.
 
         Marker nazywa obrazy z rozszerzeniem ``.jpeg``, ale zwraca je jako obrazy PIL zapisywane
         tutaj w formacie PNG. Zapisujemy pod nazwą z suffixem ``.png`` (zgodnym z faktycznym
-        formatem) i podmieniamy każdą referencję w Markdownie. Zwraca zaktualizowany Markdown.
+        formatem), opcjonalnie w podkatalogu ``subdir``, i podmieniamy referencje w Markdownie.
+        Nazwy bezwzględne albo z ``..`` są pomijane — obraz nigdy nie trafia poza katalog
+        wyniku. Zwraca zaktualizowany Markdown.
         """
         if not isinstance(images, dict) or not images:
             return markdown
@@ -332,10 +455,14 @@ class MarkerEngine(ConversionEngine):
         for img_name, img in images.items():
             if not isinstance(img_name, str):
                 continue
+            relative = self._safe_relative_image_name(img_name)
+            if relative is None:
+                logger.warning(f"Marker: pomijam obraz o niebezpiecznej nazwie: {img_name!r}")
+                continue
             # Zachowaj strukturę podkatalogów, zmień wyłącznie suffix. as_posix() — referencje
             # w Markdownie zawsze z ukośnikiem, także na Windows.
-            png_name = Path(img_name).with_suffix(".png").as_posix()
-            image_path = self._inline_image_path(output_path, png_name)
+            png_name = (PurePosixPath(subdir) / relative.with_suffix(".png")).as_posix()
+            image_path = output_path.parent / png_name
             image_path.parent.mkdir(parents=True, exist_ok=True)
             converted = convert_if_not_rgb(img)
             converted.save(image_path, format="PNG")
@@ -345,14 +472,26 @@ class MarkerEngine(ConversionEngine):
         if saved:
             logger.info(f"Zapisano obrazy Markera: {saved} plik(ów)")
         for old_name, new_name in renames.items():
-            markdown = markdown.replace(old_name, new_name)
+            markdown = self._rewrite_image_ref(markdown, old_name, new_name)
         return markdown
 
-    def _inline_image_path(self, output_path: Path, img_name: str) -> Path:
-        image_path = Path(img_name)
-        if image_path.is_absolute():
-            return image_path
-        return output_path.parent / image_path
+    @staticmethod
+    def _safe_relative_image_name(name: str) -> PurePosixPath | None:
+        """Nazwa obrazu jako ścieżka względna bez ``..``; bezwzględna/z dyskiem → ``None``."""
+        if not name or "\\" in name or ":" in name or name.startswith("/"):
+            return None
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or any(part in ("", "..") for part in relative.parts):
+            return None
+        return relative
+
+    @staticmethod
+    def _rewrite_image_ref(markdown: str, old: str, new: str) -> str:
+        """Podmienia cel odnośnika obrazu (``](old``, ``](<old``, ``src="old"``), nie tekst."""
+        pattern = re.compile(
+            r"(\]\(<?|src=[\"'])" + re.escape(old) + r"(?=[>)\s\"'])",
+        )
+        return pattern.sub(lambda match: match.group(1) + new, markdown)
 
     def _converted_page_count(self, converter: object, path: Path) -> int:
         """Liczba stron przetworzonych przez Marker; zapasowo z pypdf (bez PyMuPDF)."""

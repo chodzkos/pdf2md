@@ -11,11 +11,12 @@ import os
 import tomllib
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from pdf2md.engines import marker_engine
+from pdf2md.engines.base import ConversionCancelled
 from pdf2md.engines.marker_engine import MarkerEngine
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -49,26 +50,39 @@ class FakeMarker:
         page_count: object = 2,
         metadata: object = None,
         fail_on_call: Exception | None = None,
+        page_texts: dict[int, str] | None = None,
+        page_images: dict[int, dict[str, object]] | None = None,
+        fail_on_page: int | None = None,
     ) -> None:
         self.markdown = markdown
         self.images = images or {}
         self.page_count = page_count
         self.metadata = {"title": "Doc"} if metadata is None else metadata
         self.fail_on_call = fail_on_call
+        #: Atrapa wnioskowania per strona: treść zależy od `page_range` przebiegu (jak w
+        #: Markerze, który z `page_range="i"` renderuje tylko stronę i).
+        self.page_texts = page_texts
+        self.page_images = page_images or {}
+        self.fail_on_page = fail_on_page
         self.config: dict[str, object] | None = None
+        self.configs: list[dict[str, object]] = []
         self.converter_kwargs: dict[str, object] | None = None
         self.model_dict_calls = 0
         self.model_options: tuple[bool, bool] | None = None
         self.shutdown_calls: list[object] = []
         self.converted: list[object] = []
         self.paths: list[str] = []
+        self.rendered_pages: list[int] = []
+        self.api_loads = 0
 
     def api(self) -> Any:
         fake = self
+        fake.api_loads += 1
 
         class FakeConfigParser:
             def __init__(self, config: dict[str, object]) -> None:
                 fake.config = dict(config)
+                fake.configs.append(dict(config))
                 self.cli_options = config
 
             def generate_config_dict(self) -> dict[str, object]:
@@ -91,14 +105,26 @@ class FakeMarker:
         class FakePdfConverter:
             def __init__(self, **kwargs: object) -> None:
                 fake.converter_kwargs = kwargs
+                self.config = cast("dict[str, object]", kwargs["config"])
                 self.page_count: object = None
 
             def __call__(self, path: str) -> object:
                 fake.paths.append(path)
                 if fake.fail_on_call is not None:
                     raise fake.fail_on_call
-                self.page_count = fake.page_count
-                return SimpleNamespace(metadata=fake.metadata)
+                if fake.page_texts is None:
+                    self.page_count = fake.page_count
+                    return SimpleNamespace(metadata=fake.metadata)
+                page = int(str(self.config["page_range"]))
+                if page == fake.fail_on_page:
+                    raise RuntimeError(f"awaria Markera na stronie {page}")
+                fake.rendered_pages.append(page)
+                self.page_count = 1
+                return SimpleNamespace(
+                    metadata={"page_stats": [{"page_id": page}]},
+                    markdown=fake.page_texts[page],
+                    images=fake.page_images.get(page, {}),
+                )
 
         def create_model_dict(*, load_indra: bool, no_server: bool) -> dict[str, object]:
             fake.model_options = (load_indra, no_server)
@@ -106,7 +132,11 @@ class FakeMarker:
             return {"inference_manager": "atrapa"}
 
         def text_from_rendered(rendered: object) -> tuple[str, str, dict[str, object]]:
-            return fake.markdown, "md", fake.images
+            return (
+                getattr(rendered, "markdown", fake.markdown),
+                "md",
+                getattr(rendered, "images", fake.images),
+            )
 
         def convert_if_not_rgb(image: Any) -> Any:
             fake.converted.append(image)
@@ -496,6 +526,213 @@ def test_images_go_to_output_dir_when_no_output_path(
 
     assert (work / "a.png").is_file()
     assert not (pdf.parent / "a.png").exists()
+
+
+def test_absolute_or_parent_image_names_are_never_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf: Path
+) -> None:
+    """Nazwa obrazu z Markera nie może wskazać pliku poza katalogiem wyniku."""
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    outside = tmp_path / "poza.jpeg"
+    fake = FakeMarker(
+        markdown=f"![]({outside})\n\n![](../ucieczka.jpeg)\n\n![](ok.jpeg)",
+        images={
+            str(outside): pil_image.new("RGB", (4, 4)),
+            "../ucieczka.jpeg": pil_image.new("RGB", (4, 4)),
+            "ok.jpeg": pil_image.new("RGB", (4, 4)),
+        },
+    )
+    engine = _engine(monkeypatch, fake)
+    out = tmp_path / "out" / "doc.md"
+
+    result = engine.convert(str(pdf), output_path=str(out))
+
+    assert (tmp_path / "out" / "ok.png").is_file()
+    assert not outside.with_suffix(".png").exists()
+    assert not (tmp_path / "ucieczka.png").exists()
+    assert "![](ok.png)" in result.markdown
+
+
+# ── strona po stronie (Scan Pipeline: should_cancel) ─────────────────────────
+
+
+def _blank_pdf(path: Path, pages: int) -> Path:
+    """Prawdziwy PDF z ``pages`` pustymi stronami — liczba stron dla pypdf."""
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    for _ in range(pages):
+        writer.add_blank_page(width=595, height=842)
+    with path.open("wb") as stream:
+        writer.write(stream)
+    return path
+
+
+@pytest.fixture
+def pdf3(tmp_path: Path) -> Path:
+    return _blank_pdf(tmp_path / "trzy.pdf", 3)
+
+
+THREE_PAGES = {0: "Pierwsza strona.", 1: "", 2: "Trzecia strona, dłuższa od pierwszej."}
+
+
+def test_scan_call_returns_one_markdown_per_page_including_blanks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    """Granice stron z przebiegu (także pusta strona 2), a nie zgadywanie po separatorze."""
+    fake = FakeMarker(page_texts=THREE_PAGES)
+    engine = _engine(monkeypatch, fake)
+
+    result = engine.convert(str(pdf3), output_dir=str(tmp_path / "work"), should_cancel=None)
+
+    assert result.page_markdowns == [THREE_PAGES[0], "", THREE_PAGES[2]]
+    assert result.pages == 3
+    assert fake.rendered_pages == [0, 1, 2]
+    assert [config["page_range"] for config in fake.configs] == ["0", "1", "2"]
+    assert result.markdown == f"{THREE_PAGES[0]}\n\n{THREE_PAGES[2]}"
+    assert result.metadata["marker_mode"] == "fast"
+
+
+def test_scan_call_loads_models_once_and_releases_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    fake = FakeMarker(page_texts=THREE_PAGES)
+    engine = _engine(monkeypatch, fake)
+
+    engine.convert(str(pdf3), output_dir=str(tmp_path / "work"), should_cancel=lambda: False)
+
+    assert fake.model_dict_calls == 1
+    assert fake.converter_kwargs is not None
+    assert fake.converter_kwargs["artifact_dict"] == {"inference_manager": "atrapa"}
+    assert fake.shutdown_calls == [{"inference_manager": "atrapa"}]
+
+
+def test_scan_call_already_cancelled_loads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    fake = FakeMarker(page_texts=THREE_PAGES)
+    engine = _engine(monkeypatch, fake)
+
+    with pytest.raises(ConversionCancelled):
+        engine.convert(str(pdf3), output_dir=str(tmp_path / "work"), should_cancel=lambda: True)
+
+    assert fake.api_loads == 0
+    assert fake.model_dict_calls == 0
+    assert fake.rendered_pages == []
+    assert fake.shutdown_calls == []
+
+
+def test_scan_call_cancelled_after_first_page_stops_and_releases_models(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    fake = FakeMarker(page_texts=THREE_PAGES)
+    engine = _engine(monkeypatch, fake)
+
+    with pytest.raises(ConversionCancelled):
+        engine.convert(
+            str(pdf3),
+            output_dir=str(tmp_path / "work"),
+            should_cancel=lambda: bool(fake.rendered_pages),
+        )
+
+    assert fake.rendered_pages == [0]
+    assert fake.model_dict_calls == 1
+    assert fake.shutdown_calls == [{"inference_manager": "atrapa"}]
+
+
+def test_scan_call_failure_on_a_page_releases_models(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    fake = FakeMarker(page_texts=THREE_PAGES, fail_on_page=1)
+    engine = _engine(monkeypatch, fake)
+
+    with pytest.raises(RuntimeError, match="stronie 1"):
+        engine.convert(str(pdf3), output_dir=str(tmp_path / "work"), should_cancel=None)
+
+    assert fake.rendered_pages == [0]
+    assert fake.shutdown_calls == [{"inference_manager": "atrapa"}]
+
+
+@pytest.mark.parametrize(
+    ("settings", "options", "expected"),
+    [
+        ({"marker_max_pages": 2}, {}, [0, 1]),
+        ({}, {"page_range": "2,0"}, [0, 2]),
+        ({}, {"page_range": "0-9"}, [0, 1, 2]),
+        ({"marker_max_pages": 1}, {"page_range": "1-2"}, [1]),
+    ],
+    ids=["limit", "page_range", "zakres-poza-dokumentem", "limit-i-zakres"],
+)
+def test_scan_call_respects_page_limit_and_page_range(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    pdf3: Path,
+    settings: dict[str, object],
+    options: dict[str, object],
+    expected: list[int],
+) -> None:
+    fake = FakeMarker(page_texts=THREE_PAGES)
+    engine = _engine(monkeypatch, fake, **settings)
+
+    result = engine.convert(
+        str(pdf3), output_dir=str(tmp_path / "work"), should_cancel=None, **options
+    )
+
+    assert fake.rendered_pages == expected
+    assert result.page_markdowns == [THREE_PAGES[page] for page in expected]
+    assert result.pages == len(expected)
+
+
+def test_direct_convert_stays_one_whole_document_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    """Bez ``should_cancel`` (CLI/GUI convert) Marker dostaje cały dokument jednym przebiegiem."""
+    fake = FakeMarker(page_count=3)
+    engine = _engine(monkeypatch, fake)
+
+    result = engine.convert(str(pdf3), output_path=str(tmp_path / "out.md"))
+
+    assert result.page_markdowns is None
+    assert len(fake.paths) == 1
+    assert len(fake.configs) == 1
+    assert "page_range" not in fake.configs[0]
+    assert result.pages == 3
+
+
+def test_scan_call_saves_page_images_under_images_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    """Ilustracje stron trafiają do ``<output_dir>/images`` z odnośnikiem względnym."""
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    picture = pil_image.new("RGB", (6, 4), color=(0, 0, 255))
+    fake = FakeMarker(
+        page_texts={0: "![](_page_0_Picture_1.jpeg)\n\nPodpis.", 1: "", 2: "Koniec."},
+        page_images={0: {"_page_0_Picture_1.jpeg": picture}},
+    )
+    engine = _engine(monkeypatch, fake)
+    work = tmp_path / "work"
+
+    result = engine.convert(str(pdf3), output_dir=str(work), should_cancel=None)
+
+    assert result.page_markdowns is not None
+    assert result.page_markdowns[0] == "![](images/_page_0_Picture_1.png)\n\nPodpis."
+    saved = work / "images" / "_page_0_Picture_1.png"
+    with pil_image.open(saved) as image:
+        assert image.format == "PNG"
+        assert image.size == (6, 4)
+
+
+def test_scan_call_on_unreadable_pdf_falls_back_to_one_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf: Path
+) -> None:
+    """Gdy pypdf nie poda liczby stron, jeden przebieg Markera — granice stron nieznane."""
+    fake = FakeMarker()
+    engine = _engine(monkeypatch, fake)
+
+    result = engine.convert(str(pdf), output_dir=str(tmp_path / "work"), should_cancel=None)
+
+    assert result.page_markdowns is None
+    assert len(fake.paths) == 1
 
 
 # ── limity stron i pomocnicze ────────────────────────────────────────────────

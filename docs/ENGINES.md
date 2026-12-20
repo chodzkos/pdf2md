@@ -87,6 +87,19 @@ każdej stronie) adapter nie udostępnia.
 i dokumenty mieszane (`fast`, a przy dostępnym GPU `balanced`). Marker jest też silnikiem
 zapasowym Scan Pipeline (zob. [SCAN_PROFILES.md](SCAN_PROFILES.md)).
 
+**Obrazy:** w `convert` Marker zapisuje rozpoznane ilustracje jako PNG obok pliku `.md`,
+także w trybie `no_ocr`. Nie gwarantuje wykrycia wszystkich obrazów. Aby dodatkowo wydobyć
+obrazy osadzone w PDF, użyj `--extract-images` (w GUI „Ekstrahuj obrazy z PDF”). Obraz
+wykryty przez obie metody może pojawić się dwa razy.
+
+**W Scan Pipeline** Marker konwertuje każdą stronę osobnym przebiegiem z tymi samymi modelami
+(ładowanymi raz), więc pipeline zna granice stron, także pustych: `report.html` ma wiersz na
+stronę, a korekta LLM dostaje strony osobno. Anulowanie działa przed załadowaniem modeli i przed
+każdą stroną; modele są zwalniane także po anulowaniu i błędzie. `marker_max_pages` i
+`page_range` obowiązują. Ilustracje trafiają do `images/` obok `book.md` (odnośnik
+`images/<nazwa>.png`) i do `book.epub`. Przebiegi po stronie wyłączają obróbkę Markera między
+stronami (łączenie tabel i akapitów przez granicę strony) — w pipeline składa strony pdf2md.
+
 **Instalacja:**
 
 ```bash
@@ -105,8 +118,13 @@ z CLI ani GUI. Opcja `--lang` nie trafia do Markera 2.x (nie ma odpowiednika —
 wielojęzyczny, Indra działa bez wyboru języka).
 
 **Licencja:** kod Markera — Apache-2.0. Wagi modeli Datalab (Indra ONNX, Surya 2.5) — według
-Datalab zmodyfikowana licencja AI Pubs OpenRAIL-M: bezpłatnie do badań, użytku osobistego i dla
-firm do 5 mln USD przychodu lub finansowania; szersze użycie komercyjne wymaga licencji Datalab.
+Datalab zmodyfikowana licencja AI Pubs OpenRAIL-M. Dla domyślnych wag Indra próg 5 mln USD
+odnosi się osobno do przychodu brutto w poprzednim roku i do łącznego pozyskanego finansowania.
+Wyjątek dla badań i użytku osobistego dotyczy tych progów. **Niezależnie od kwoty** licencja
+nie zezwala na użycie wag, jeśli użytkownik, jego pracodawca lub podmiot, z którym jest związany,
+oferuje produkt lub usługę konkurującą z ofertą Datalab lub jego podmiotów powiązanych.
+Zob. [pełne warunki dla wag Indra](https://huggingface.co/datalab-to/indra-ocr/blob/main/LICENSE)
+i [kartę modelu](https://huggingface.co/datalab-to/indra-ocr).
 Wagi pobiera sam Marker przy pierwszym użyciu (z Hugging Face / serwerów Datalab) do
 `~/.cache`; pdf2md ich nie rozprowadza.
 

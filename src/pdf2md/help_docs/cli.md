@@ -49,8 +49,9 @@ OCR), plik jest **nieudany** — błąd `empty_output`, kod wyjścia 1, wynik ni
 **Wejścia obrazkowe:** `convert` przyjmuje też zdjęcia dokumentów (JPG/PNG/TIFF, w tym
 wielostronicowy TIFF) — trafiają tą samą ścieżką OCR co skany PDF (wymaga silnika OCR).
 
-**Ekstrakcja obrazów:** silniki layoutowe (Marker, Docling) osadzają obrazy **in-place**
-automatycznie; dla pozostałych użyj `--extract-images`.
+**Ekstrakcja obrazów:** Docling osadza obrazy **in-place** automatycznie. Marker może pominąć część ilustracji.
+Użyj `--extract-images`, aby dodatkowo wydobyć obrazy osadzone w PDF. Obrazy wykryte
+przez obie metody mogą się powtórzyć.
 
 ## scan — skanowana książka
 
@@ -186,8 +187,8 @@ pdf2md config edit                  # otwórz config.toml w edytorze
 To samo z poziomu okna:
 
 - **Silnik / LLM / profil** — selektory nad przyciskiem KONWERTUJ.
-- **Ekstrahuj obrazy z PDF** — checkbox per-sesja (wyszarzony dla Marker/Docling, które robią
-  to in-place).
+- **Ekstrahuj obrazy z PDF** — checkbox per-sesja (wyszarzony dla Doclinga, który robi to
+  in-place; dla Markera dostępny, bo automatyczne wykrywanie może pominąć część ilustracji).
 - **Folder wyjściowy** — pole ze ścieżką (puste = obok pliku źródłowego).
 - **Zaszyfrowany PDF** — przy starcie konwersji pojawia się dialog hasła (maskowane echo,
   ponawianie przy złym haśle).

@@ -123,16 +123,19 @@ class ScanPipelineEngine(ConversionEngine):
         allow_empty = bool(kwargs.pop("allow_empty", False))
         should_cancel = cast("Callable[[], bool] | None", kwargs.pop("should_cancel", None))
 
+        # ``output_dir`` (``scan``, GUI z profilem): zestaw książki w tym katalogu; puste
+        # albo ``None`` znaczy to samo co brak. Bez niego, z ``output_path`` (``convert``):
+        # jeden dokument z ilustracjami obok — katalog roboczy nigdy nie trafia wtedy do CWD.
+        # Dokument zapisuje wołający (``defer_commit``) albo ten silnik.
         output_dir = kwargs.pop("output_dir", None)
-        # `convert` (CLI/API): jeden dokument pod ``output_path``, zapisywany przez wołającego
-        # (``defer_commit``) albo tutaj; katalog roboczy i ilustracje obok niego, nie w CWD.
         output_path = kwargs.pop("output_path", None)
         defer_commit = bool(kwargs.pop("defer_commit", False))
         document_path = Path(str(output_path)) if output_path else None
-        if document_path is not None:
-            out_base = document_path.parent
+        book_set = bool(output_dir) or document_path is None
+        if output_dir:
+            out_base = Path(str(output_dir))
         else:
-            out_base = Path(str(output_dir)) if output_dir else Path.cwd()
+            out_base = document_path.parent if document_path is not None else Path.cwd()
         out_base.mkdir(parents=True, exist_ok=True)
         work_dir = Path(tempfile.mkdtemp(prefix="pdf2md_scanpipe_", dir=str(out_base)))
         try:
@@ -140,6 +143,7 @@ class ScanPipelineEngine(ConversionEngine):
                 pdf_path,
                 work_dir,
                 out_base=out_base,
+                book_set=book_set,
                 document_path=document_path,
                 defer_commit=defer_commit,
                 ocr_engine=ocr_engine,
@@ -170,6 +174,7 @@ class ScanPipelineEngine(ConversionEngine):
         work_dir: Path,
         *,
         out_base: Path,
+        book_set: bool,
         document_path: Path | None,
         defer_commit: bool,
         ocr_engine: ConversionEngine,
@@ -187,10 +192,13 @@ class ScanPipelineEngine(ConversionEngine):
     ) -> ConversionResult:
         """OCR → korekta → walidacja → składanie → eksport w istniejącym ``work_dir``.
 
-        Z ``document_path`` (``convert``) wynikiem jest jeden dokument: bez book.md, EPUB-u
-        i raportu, ilustracje w zestawie ``StagedOutput`` obok dokumentu. Bez niego (``scan``,
-        GUI) book.md, raport, EPUB i ilustracje powstają w zestawie publikowanym naraz —
-        błąd publikacji wycofuje wszystko, więc poprzedni wynik zostaje bajt w bajt.
+        Bez ``book_set`` (``convert``) wynikiem jest jeden dokument ``document_path``: bez
+        book.md, EPUB-u i raportu, ilustracje w zestawie ``StagedOutput`` obok dokumentu.
+        Z ``book_set`` (``scan``, GUI, jawne ``output_dir``) book.md, raport, EPUB i ilustracje
+        powstają w ``out_base`` jako zestaw publikowany naraz — błąd publikacji wycofuje
+        wszystko, więc poprzedni wynik zostaje bajt w bajt. Gdy podano też ``document_path``,
+        dokument dostaje Markdown książki z odnośnikami ilustracji wskazującymi pliki zestawu
+        i jest zatwierdzany razem z nim (``commit_output``).
         """
         from pdf2md.scan.preprocessing import cleanup_work_dir
 
@@ -262,6 +270,7 @@ class ScanPipelineEngine(ConversionEngine):
             export_epub,
             export_markdown,
             export_quality_report,
+            rebase_images,
             relocate_images,
             render_markdown,
             stage_images,
@@ -309,7 +318,7 @@ class ScanPipelineEngine(ConversionEngine):
         staged_output: StagedOutput | None = None
         book_md = report = epub_path = ""
         epub_ok = False
-        if document_path is not None:
+        if document_path is not None and not book_set:
             # `convert`: jedynym dokumentem jest `output_path` — book.md/EPUB/raport nie
             # powstają (inaczej dwóch pisarzy i obce pliki obok wyniku). Ilustracje czekają
             # w zestawie i wchodzą razem z dokumentem (commit_output) — w katalogu
@@ -358,9 +367,21 @@ class ScanPipelineEngine(ConversionEngine):
                         logger.error(f"ScanPipeline: budowa EPUB nie powiodła się: {exc}")
                         staged.path_for("book.epub").unlink(missing_ok=True)
                 markdown = staged_md.read_text(encoding="utf-8")
-                staged.commit()
-            finally:
+                if document_path is None:
+                    staged.commit()
+                else:
+                    # Jawne `output_dir` i `output_path`: dokument poza katalogiem zestawu
+                    # wskazuje ilustracje zestawu (w tym samym katalogu odnośniki bez zmian)
+                    # i wchodzi razem z zestawem — błąd jego zapisu wycofuje publikację.
+                    markdown = rebase_images(markdown, book_images, out_base, document_path.parent)
+                    if defer_commit:
+                        staged_output = staged
+                    else:
+                        target, text = document_path, markdown
+                        commit_output(staged, lambda: atomic_write_text(target, text))
+            except BaseException:
                 staged.discard()
+                raise
             book_md = str(out_base / "book.md")
             build_ok = epub_ok or not want_epub
 

@@ -91,8 +91,10 @@ class Converter:
             llm: Opcjonalny dostawca LLM do post-processingu.
             output_path: Ścieżka wyjściowa pliku .md (None = nie zapisuj). Zapisuje ją
                 wyłącznie Converter; silnik z ``supports_deferred_output`` dostaje ją też
-                (o ile ``engine_kwargs``/``engine_options`` nie podają ``output_dir``)
-                i przygotowuje obok niej pliki towarzyszące, publikowane razem z dokumentem.
+                i przygotowuje pliki towarzyszące, publikowane razem z dokumentem — obok
+                niej albo, dla Scan Pipeline z niepustym ``output_dir`` w ``engine_kwargs``,
+                jako zestaw książki w tym katalogu (dokument wskazuje jego ilustracje;
+                ``output_dir=None`` znaczy to samo co brak klucza).
             llm_mode: Tryb post-processingu LLM.
             engine_kwargs: Opcje specyficzne dla silnika konwersji.
             engine_options: Opcje przekazywane bezpośrednio do silnika konwersji.
@@ -188,12 +190,11 @@ class Converter:
                 options = {**(engine_kwargs or {}), **(engine_options or {})}
                 deferred = getattr(engine, "supports_deferred_output", False) is True
                 if output_path is not None and (
-                    engine.name.lower() in {"docling", "marker"}
-                    # Silnik z zestawem (Scan Pipeline) dostaje cel dokumentu, więc pliki
-                    # pomocnicze powstają obok niego, a nie w CWD. Jawne ``output_dir``
-                    # (GUI z profilem skanu: book.md/EPUB/raport) zostaje nietknięte.
-                    or (deferred and "output_dir" not in options)
+                    engine.name.lower() in {"docling", "marker"} or deferred
                 ):
+                    # Silnik z zestawem (Scan Pipeline) zawsze dostaje cel dokumentu: pliki
+                    # pomocnicze powstają obok niego (nie w CWD), a z jawnym ``output_dir``
+                    # (book.md/EPUB/raport tam) dokument wskazuje ilustracje zestawu.
                     options.setdefault("output_path", output_path)
                 if deferred and options.get("output_path"):
                     # Silnik, który sam pisze pliki (Docling), przygotowuje je w katalogu

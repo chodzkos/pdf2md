@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from html import escape
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
@@ -70,8 +70,8 @@ def collect_local_images(markdown: str, base_dir: str | Path) -> dict[str, Path]
 def document_images_dir(document_path: str | Path) -> str:
     """Katalog ilustracji dokumentu ``convert``: ``<nazwa bez rozszerzenia>_images``.
 
-    Jak ``image_output_dir`` (``--extract-images``); znaki, których odnośnik względny nie może
-    zawierać (``:``, ``\\``, ``<``, ``>``, ``#``, ``?``), zastępuje ``_``. Spacje i ``%``
+    Jak ``image_output_dir`` (``--extract-images``), ale znaki kłopotliwe w nazwie katalogu
+    i odnośniku (``:``, ``\\``, ``<``, ``>``, ``#``, ``?``) zastępuje ``_``. Spacje i ``%``
     zostają — w odnośniku koduje je ``markdown_url_path`` (zob. ``relocate_images``).
     """
     return re.sub(r"[:\\<>#?\n\r]", "_", f"{Path(document_path).stem}_images")
@@ -97,6 +97,31 @@ def relocate_images(
         new_path = f"{directory}/{digest}{PurePosixPath(ref).suffix.lower()}"
         new_refs[ref] = markdown_url_path(new_path)
         relocated[new_path] = source
+    return _rewrite_image_refs(markdown, new_refs), relocated
+
+
+def rebase_images(
+    markdown: str, refs: Iterable[str], base_dir: str | Path, document_dir: str | Path
+) -> str:
+    """Markdown zestawu książki (``base_dir``) dla dokumentu leżącego w ``document_dir``.
+
+    Tylko cele z ``refs`` (ilustracje tego przebiegu, względne wobec ``base_dir``) dostają
+    nowy cel z ``markdown_link_target`` — ścieżkę względną z katalogu dokumentu, a na innym
+    dysku bezwzględną; alt i tytuł zostają, pozostałe odnośniki są nietknięte. Ten sam
+    katalog (GUI: dokument obok ``book.md``) zwraca Markdown bez zmian.
+    """
+    from pdf2md.core.image_extraction import markdown_link_target
+
+    base = Path(base_dir)
+    if base.resolve() == Path(document_dir).resolve():
+        return markdown
+    return _rewrite_image_refs(
+        markdown, {ref: markdown_link_target(base / ref, document_dir) for ref in refs}
+    )
+
+
+def _rewrite_image_refs(markdown: str, new_refs: Mapping[str, str]) -> str:
+    """Podmienia cele obrazów z ``new_refs`` na ``<nowy cel>``; reszta treści bez zmian."""
 
     def rewrite(match: re.Match[str]) -> str:
         new_ref = new_refs.get(_image_target(match))
@@ -110,7 +135,7 @@ def relocate_images(
         text = match.group(0)
         return f"{text[: start - offset]}<{new_ref}>{text[end - offset :]}"
 
-    return _MD_IMAGE_RE.sub(rewrite, markdown), relocated
+    return _MD_IMAGE_RE.sub(rewrite, markdown)
 
 
 def stage_images(images: Mapping[str, Path], staged: StagedOutput) -> list[str]:

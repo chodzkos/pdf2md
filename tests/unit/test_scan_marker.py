@@ -562,11 +562,38 @@ def test_public_converter_scan_pipeline_write_error_rolls_back_figures(
     assert _tree(cwd) == {}
 
 
-@pytest.mark.parametrize("with_output_path", [False, True])
+_BOOK_PROFILE = {"output": {"epub": False, "quality_report": True}}
+
+
+def _assert_bars_figure(document: Path, book_figure: Path) -> None:
+    """Jedyny ``<img src>`` wyrenderowanego ``document`` otwiera PNG Markera z zestawu książki."""
+    from tests.unit.test_image_extraction import rendered_image_files
+
+    (linked,) = rendered_image_files(document.read_text(encoding="utf-8"), document.parent)
+    assert linked.resolve() == book_figure.resolve()
+    payload = linked.read_bytes()
+    published = _decode_png(payload)
+    source = _png((10, 200, 30), (8, 5))  # obraz wydany przez atrapę Markera (`_bars_marker`)
+    reference = io.BytesIO()
+    source.save(reference, format="PNG")
+    assert payload == reference.getvalue()
+    assert published.size == source.size
+    assert published.convert("RGB").tobytes() == source.tobytes()
+
+
+@pytest.mark.parametrize(
+    "document",
+    [None, "dest/raport.md", "ksiazka/raport.md", "ksiazka/book.md"],
+    ids=["no-document", "other-dir", "same-dir", "book-md-itself"],
+)
 def test_public_converter_scan_pipeline_explicit_output_dir_keeps_book_set(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_output_path: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, document: str | None
 ) -> None:
-    """Jawne ``output_dir`` (GUI z profilem skanu) wygrywa: book.md/raport w nim, jak dotąd."""
+    """Jawne ``output_dir`` wygrywa: pełny zestaw książki w nim, także z ``output_path``.
+
+    Odnośniki ilustracji z OBU dokumentów (``book.md`` i ``output_path``) po wyrenderowaniu
+    otwierają ten sam PNG Markera; dokument w katalogu zestawu (GUI) ma odnośnik bez zmian.
+    """
     from pdf2md.core.converter import Converter
 
     _, pdf = _bars_marker(monkeypatch, tmp_path)
@@ -574,23 +601,185 @@ def test_public_converter_scan_pipeline_explicit_output_dir_keeps_book_set(
     cwd.mkdir()
     monkeypatch.chdir(cwd)
     out_dir = tmp_path / "ksiazka"
-    output = tmp_path / "dest" / "wynik.md" if with_output_path else None
+    output = tmp_path / document if document else None
 
     result = Converter().convert(
         str(pdf),
         ScanPipelineEngine(),
         output_path=str(output) if output else None,
-        engine_kwargs={
-            "output_dir": str(out_dir),
-            "profile": {"output": {"epub": False, "quality_report": True}},
-        },
+        engine_kwargs={"output_dir": str(out_dir), "profile": _BOOK_PROFILE},
     )
 
     assert result.metadata["book_md_path"] == str(out_dir / "book.md")
-    assert {"book.md", "report.html", FIGURE_REF} <= set(_tree(out_dir))
+    book_set = {"book.md", "report.html", "images", FIGURE_REF}
+    if output is not None and output.parent == out_dir:
+        book_set.add(output.name)
+    assert set(_tree(out_dir)) == book_set  # komplet, bez katalogu roboczego i śmieci
     assert _tree(cwd) == {}
-    if output is not None:
-        assert output.read_text(encoding="utf-8") == result.markdown
+    book_figure = out_dir / FIGURE_REF
+    _assert_bars_figure(out_dir / "book.md", book_figure)
+    assert f"![]({FIGURE_REF})" in (out_dir / "book.md").read_text(encoding="utf-8")
+    if output is None:
+        return
+    assert output.read_text(encoding="utf-8") == result.markdown
+    _assert_bars_figure(output, book_figure)
+    if output.parent == out_dir:
+        # Ten sam katalog (GUI): treść i odnośnik dokładnie jak w book.md.
+        assert result.markdown == (out_dir / "book.md").read_text(encoding="utf-8")
+    else:
+        # Inny katalog: sam dokument, ilustracje nie są kopiowane drugi raz.
+        assert set(_tree(output.parent)) == {output.name}
+        assert "![](<../ksiazka/images/_page_0_Figure_2.png>)" in result.markdown
+
+
+def test_public_converter_scan_pipeline_document_link_keeps_url_semantics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Katalog zestawu z ``#``, ``%`` i spacją: odnośnik z ``output_path`` dalej otwiera PNG."""
+    from pdf2md.core.converter import Converter
+
+    _, pdf = _bars_marker(monkeypatch, tmp_path)
+    out_dir = tmp_path / "Książka #1 50%20"
+    output = tmp_path / "dest" / "pod katalog" / "Raport #1.md"
+
+    Converter().convert(
+        str(pdf),
+        ScanPipelineEngine(),
+        output_path=str(output),
+        engine_kwargs={"output_dir": str(out_dir), "profile": _BOOK_PROFILE},
+    )
+
+    _assert_bars_figure(out_dir / "book.md", out_dir / FIGURE_REF)
+    _assert_bars_figure(output, out_dir / FIGURE_REF)
+
+
+def test_public_converter_scan_pipeline_document_on_other_volume_links_absolute_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Brak ścieżki względnej (inny dysk Windows): odnośnik dokumentu to ścieżka bezwzględna."""
+    import os
+
+    from pdf2md.core.converter import Converter
+
+    _, pdf = _bars_marker(monkeypatch, tmp_path)
+    out_dir = tmp_path / "ksiazka"
+    output = tmp_path / "dest" / "raport.md"
+
+    def no_relative_path(path: object, start: object = None) -> str:
+        raise ValueError("path is on mount 'D:', start on mount 'C:'")
+
+    monkeypatch.setattr(os.path, "relpath", no_relative_path)
+    Converter().convert(
+        str(pdf),
+        ScanPipelineEngine(),
+        output_path=str(output),
+        engine_kwargs={"output_dir": str(out_dir), "profile": _BOOK_PROFILE},
+    )
+
+    assert "![](</" in output.read_text(encoding="utf-8")
+    assert f"![]({FIGURE_REF})" in (out_dir / "book.md").read_text(encoding="utf-8")
+    _assert_bars_figure(output, out_dir / FIGURE_REF)
+
+
+def test_public_converter_scan_pipeline_document_rebases_only_generated_images(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Przepisywane są tylko odnośniki ilustracji wygenerowanych w tym przebiegu."""
+    from pdf2md.core.converter import Converter
+
+    foreign = [
+        "![zdalny](https://example.invalid/images/_page_0_Figure_2.png)",
+        "![obok](../poza.png)",
+        "![brak](images/nie_ma.png)",
+        "[zwykły odnośnik](images/_page_0_Figure_2.png)",
+    ]
+    fake = FakeMarker(
+        page_texts={
+            0: "# Rozdział\n\n![Ryc. 1](_page_0_Figure_2.jpeg)\n\n" + "\n\n".join(foreign),
+        },
+        page_images={0: {"_page_0_Figure_2.jpeg": _png((10, 200, 30), (8, 5))}},
+    )
+    _patch_marker(monkeypatch, fake)
+    pdf = _blank_pdf(tmp_path / "skan.pdf", 1)
+    out_dir = tmp_path / "ksiazka"
+    output = tmp_path / "dest" / "raport.md"
+
+    Converter().convert(
+        str(pdf),
+        ScanPipelineEngine(),
+        output_path=str(output),
+        engine_kwargs={"output_dir": str(out_dir), "profile": _BOOK_PROFILE},
+    )
+
+    text = output.read_text(encoding="utf-8")
+    assert "![Ryc. 1](<../ksiazka/images/_page_0_Figure_2.png>)" in text
+    for link in foreign:
+        assert link in text
+    assert text.count("../ksiazka/") == 1
+
+
+@pytest.mark.parametrize("output_dir", [None, ""], ids=["none", "empty"])
+def test_public_converter_scan_pipeline_unset_output_dir_is_like_omitted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, output_dir: str | None
+) -> None:
+    """``engine_kwargs={"output_dir": None}`` to to samo co brak klucza: w CWD nic nie powstaje."""
+    from pdf2md.core.converter import Converter
+
+    _, pdf = _bars_marker(monkeypatch, tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    output = tmp_path / "dest" / "wynik.md"
+
+    result = Converter().convert(
+        str(pdf),
+        ScanPipelineEngine(),
+        output_path=str(output),
+        engine_kwargs={"output_dir": output_dir},
+    )
+
+    assert _tree(cwd) == {}
+    assert result.staged_output is None
+    assert result.metadata["book_md_path"] == ""
+    assert output.read_text(encoding="utf-8") == result.markdown
+    figure = _linked_figure(output)
+    assert figure.parent.name == "wynik_images"
+    assert sorted(_tree(output.parent)) == sorted(
+        ["wynik.md", "wynik_images", f"wynik_images/{figure.name}"]
+    )
+    _assert_bars_figure(output, figure)
+
+
+def test_public_converter_scan_pipeline_book_set_rolls_back_with_document(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Błąd zapisu ``output_path`` wycofuje zestaw książki: poprzedni wynik bajt w bajt."""
+    from pdf2md.core import converter as converter_module
+
+    _, pdf = _bars_marker(monkeypatch, tmp_path)
+    out_dir = tmp_path / "ksiazka"
+    (out_dir / "images").mkdir(parents=True)
+    (out_dir / "book.md").write_text(f"stara książka ![]({FIGURE_REF})", encoding="utf-8")
+    (out_dir / "report.html").write_text("stary raport", encoding="utf-8")
+    (out_dir / FIGURE_REF).write_bytes(b"stary obraz")
+    output = tmp_path / "dest" / "raport.md"
+    output.parent.mkdir()
+    output.write_text("stary raport.md", encoding="utf-8")
+    before = _tree(out_dir), _tree(output.parent)
+
+    def failing_write(path: object, text: str) -> None:
+        raise OSError("dysk pełny")
+
+    monkeypatch.setattr(converter_module, "atomic_write_text", failing_write)
+    with pytest.raises(OSError, match="dysk pełny"):
+        converter_module.Converter().convert(
+            str(pdf),
+            ScanPipelineEngine(),
+            output_path=str(output),
+            engine_kwargs={"output_dir": str(out_dir), "profile": _BOOK_PROFILE},
+        )
+
+    assert (_tree(out_dir), _tree(output.parent)) == before
 
 
 @pytest.mark.parametrize(

@@ -348,6 +348,16 @@ silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-proces
   dzialaja (odnosnik `![](<...>)`). Katalog roboczy powstaje obok
   pliku wyniku i jest usuwany. Do utworzenia zestawu `book.md`, `book.epub` i `report.html`
   sluzy `pdf2md scan`. `convert` nie zostawia w biezacym katalogu ksiazki ani ilustracji.
+- API Pythona: `Converter().convert(pdf, ScanPipelineEngine(), output_path=...)` dziala jak
+  `convert` wyzej; `engine_kwargs={"output_dir": None}` (albo `""`) znaczy to samo co brak
+  klucza. Niepuste `output_dir` tworzy w nim pelny zestaw (`book.md`, raport, EPUB, `images/`),
+  a `output_path` w innym katalogu dostaje ten sam Markdown z odnosnikami wskazujacymi
+  ilustracje zestawu (wzglednie, np. `../ksiazka/images/...`; na innym dysku Windows sciezka
+  bezwzgledna) — ilustracje nie sa kopiowane drugi raz, obce odnosniki zostaja bez zmian,
+  a blad zapisu `output_path` wycofuje caly zestaw.
+- Odnosniki do plikow generowane przez pdf2md (`--extract-images`, ilustracje skanu) koduja
+  znaki o znaczeniu w URL: `%`, `#`, `?`, `:`, `&`, `<`, `>` — dokument `Raport #1.md`
+  wskazuje `Raport %231_images/...`, czyli katalog `Raport #1_images/`.
 
 - `convert -e scan-pipeline --dry-run` (tekst i `--json`) pokazuje dostawce korekty **wskazanego**
   przez profil albo flage (wiersz `LLM` / pole `llm`; `none` / `null`, gdy korekta jest

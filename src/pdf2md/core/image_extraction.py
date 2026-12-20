@@ -24,8 +24,9 @@ class ExtractedImage:
 
 
 #: Znaki ścieżki, które w celu odnośnika ``![](<…>)`` znaczyłyby coś innego niż w nazwie
-#: pliku: ``%`` (sekwencja ``%XX``), ``&`` (encja), ``\\`` (escape), ``<``/``>`` i końce linii.
-_MARKDOWN_URL_ESCAPES = str.maketrans({char: f"%{ord(char):02X}" for char in "%&\\<>\n\r"})
+#: pliku: ``%`` (sekwencja ``%XX``), ``&`` (encja), ``\\`` (escape), ``<``/``>``, końce linii
+#: oraz ograniczniki URL — ``#`` (fragment), ``?`` (zapytanie) i ``:`` (schemat).
+_MARKDOWN_URL_ESCAPES = str.maketrans({char: f"%{ord(char):02X}" for char in "%&\\<>\n\r#?:"})
 
 
 def markdown_url_path(relative_path: str) -> str:
@@ -34,9 +35,27 @@ def markdown_url_path(relative_path: str) -> str:
     Koduje procentowo tylko znaki z ``_MARKDOWN_URL_ESCAPES``; spacje i litery spoza ASCII
     zostają czytelne (cel jest w nawiasach ostrych). Jedno dekodowanie URL (``unquote``)
     daje dokładnie wejście, więc ``Raport%20roczny_images`` (dosłowne ``%20``) i ``Raport
-    roczny_images`` to różne cele: ``Raport%2520roczny_images`` i ``Raport roczny_images``.
+    roczny_images`` to różne cele: ``Raport%2520roczny_images`` i ``Raport roczny_images``,
+    a ``Raport #1_images`` (``Raport %231_images``) pozostaje ścieżką, nie fragmentem URL.
     """
     return relative_path.translate(_MARKDOWN_URL_ESCAPES)
+
+
+def markdown_link_target(file_path: str | Path, document_dir: str | Path) -> str:
+    """Cel odnośnika Markdown ``<…>`` do pliku, widziany z katalogu dokumentu.
+
+    Ścieżka względna zakodowana przez ``markdown_url_path``. Gdy względnej nie ma (plik na
+    innym dysku Windows niż dokument): bezwzględna ścieżka URL tego pliku — URI ``file:``
+    bez schematu, np. ``/D:/ksi%C4%85%C5%BCka/images/x.png`` (udział sieciowy:
+    ``//serwer/udzial/x.png``). Względem dokumentu otwartego z dysku wskazuje ten plik,
+    a renderery oparte na markdown-it (podgląd, natywny EPUB) odrzucają sam schemat ``file:``.
+    """
+    try:
+        relative = os.path.relpath(file_path, start=document_dir)
+    except ValueError:
+        uri = Path(os.path.abspath(file_path)).as_uri().removeprefix("file:")
+        return uri[2:] if uri.startswith("///") else uri
+    return markdown_url_path(relative.replace(os.sep, "/"))
 
 
 def image_output_dir(output_path: str | Path) -> Path:
@@ -115,8 +134,9 @@ def append_image_references(
     if not images:
         return markdown
 
+    document_dir = Path(output_path).parent
     refs = [
-        f"![](<{_markdown_image_path(image.path, output_path)}>)"
+        f"![](<{markdown_link_target(image.path, document_dir)}>)"
         for image in sorted(images, key=lambda item: (item.page, item.index))
     ]
     body = markdown.rstrip()
@@ -134,12 +154,3 @@ def _save_png(pil_image: Any, image_bytes: bytes, image_path: Path) -> None:
             converted.save(image_path, format="PNG")
         finally:
             converted.close()
-
-
-def _markdown_image_path(image_path: Path, output_path: str | Path) -> str:
-    output_parent = Path(output_path).parent
-    try:
-        rel_path = os.path.relpath(image_path, start=output_parent)
-    except ValueError:
-        rel_path = str(image_path)
-    return markdown_url_path(rel_path.replace(os.sep, "/"))

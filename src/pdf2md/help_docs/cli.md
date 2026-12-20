@@ -35,7 +35,8 @@ Najważniejsze flagi:
 - `--profile` / `-p` — **preset konwersji** (YAML): nazwany zestaw silnik/język/LLM.
 - `--epub-backend` — backend EPUB `pandoc` | `native` | `calibre` (patrz „Profile skanowania”).
 - `--extract-images` — wyciąga obrazy z PDF do `<output>_images/` i wstawia referencje `![]()`
-  w Markdownie; `--image-min-size` filtruje drobne ikony (domyślnie 100 px).
+  w Markdownie; `--image-min-size` filtruje drobne ikony (domyślnie 100 px). Znaki `#`, `?`,
+  `%` i `:` z nazwy pliku są w odnośniku kodowane (`Raport #1.md` → `Raport %231_images/…`).
 - `--password` — hasło do **zaszyfrowanego PDF**; bez hasła zaszyfrowany plik kończy się
   czytelnym błędem z podpowiedzią.
 - `--allow-empty` — dopuszcza pusty wynik (domyślnie pusty Markdown to błąd `empty_output`).

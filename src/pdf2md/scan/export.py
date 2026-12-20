@@ -71,7 +71,8 @@ def document_images_dir(document_path: str | Path) -> str:
     """Katalog ilustracji dokumentu ``convert``: ``<nazwa bez rozszerzenia>_images``.
 
     Jak ``image_output_dir`` (``--extract-images``); znaki, których odnośnik względny nie może
-    zawierać (``:``, ``\\``, ``<``, ``>``, ``#``, ``?``), zastępuje ``_``. Spacje zostają.
+    zawierać (``:``, ``\\``, ``<``, ``>``, ``#``, ``?``), zastępuje ``_``. Spacje i ``%``
+    zostają — w odnośniku koduje je ``markdown_url_path`` (zob. ``relocate_images``).
     """
     return re.sub(r"[:\\<>#?\n\r]", "_", f"{Path(document_path).stem}_images")
 
@@ -81,18 +82,21 @@ def relocate_images(
 ) -> tuple[str, dict[str, Path]]:
     """Przenosi odnośniki ilustracji do ``directory`` pod niezmienne nazwy z treści.
 
-    Każdy cel z ``images`` staje się ``<directory>/<sha256>.<ext>`` (w nawiasach ostrych,
-    więc działa ze spacjami), alt i tytuł zostają. Ta sama nazwa oznacza zawsze te same
-    bajty: dwa dokumenty w jednym katalogu (także ``x.md`` i ``x.epub``) nie nadpisują
-    sobie ilustracji innymi treściami. Zwraca nowy Markdown i mapę nowy cel → plik źródłowy.
+    Każdy cel z ``images`` staje się plikiem ``<directory>/<sha256>.<ext>``, a w treści —
+    jego URL z ``markdown_url_path`` w nawiasach ostrych (spacje zostają, dosłowne ``%``
+    to ``%25``); alt i tytuł zostają. Ta sama nazwa oznacza zawsze te same bajty: dwa
+    dokumenty w jednym katalogu (także ``x.md`` i ``x.epub``) nie nadpisują sobie ilustracji
+    innymi treściami. Zwraca nowy Markdown i mapę ścieżka względna pliku → plik źródłowy.
     """
+    from pdf2md.core.image_extraction import markdown_url_path
+
     new_refs: dict[str, str] = {}
     relocated: dict[str, Path] = {}
     for ref, source in images.items():
         digest = hashlib.sha256(source.read_bytes()).hexdigest()[:32]
-        new_ref = f"{directory}/{digest}{PurePosixPath(ref).suffix.lower()}"
-        new_refs[ref] = new_ref
-        relocated[new_ref] = source
+        new_path = f"{directory}/{digest}{PurePosixPath(ref).suffix.lower()}"
+        new_refs[ref] = markdown_url_path(new_path)
+        relocated[new_path] = source
 
     def rewrite(match: re.Match[str]) -> str:
         new_ref = new_refs.get(_image_target(match))

@@ -23,6 +23,22 @@ class ExtractedImage:
     height: int
 
 
+#: Znaki ścieżki, które w celu odnośnika ``![](<…>)`` znaczyłyby coś innego niż w nazwie
+#: pliku: ``%`` (sekwencja ``%XX``), ``&`` (encja), ``\\`` (escape), ``<``/``>`` i końce linii.
+_MARKDOWN_URL_ESCAPES = str.maketrans({char: f"%{ord(char):02X}" for char in "%&\\<>\n\r"})
+
+
+def markdown_url_path(relative_path: str) -> str:
+    """Względna ścieżka pliku (``/`` jako separator) → cel odnośnika Markdown ``<…>``.
+
+    Koduje procentowo tylko znaki z ``_MARKDOWN_URL_ESCAPES``; spacje i litery spoza ASCII
+    zostają czytelne (cel jest w nawiasach ostrych). Jedno dekodowanie URL (``unquote``)
+    daje dokładnie wejście, więc ``Raport%20roczny_images`` (dosłowne ``%20``) i ``Raport
+    roczny_images`` to różne cele: ``Raport%2520roczny_images`` i ``Raport roczny_images``.
+    """
+    return relative_path.translate(_MARKDOWN_URL_ESCAPES)
+
+
 def image_output_dir(output_path: str | Path) -> Path:
     """Zwraca katalog `<output>_images` dla pliku wyjściowego Markdown/EPUB."""
     path = Path(output_path)
@@ -126,4 +142,4 @@ def _markdown_image_path(image_path: Path, output_path: str | Path) -> str:
         rel_path = os.path.relpath(image_path, start=output_parent)
     except ValueError:
         rel_path = str(image_path)
-    return rel_path.replace(os.sep, "/")
+    return markdown_url_path(rel_path.replace(os.sep, "/"))

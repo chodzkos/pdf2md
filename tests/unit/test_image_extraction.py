@@ -49,6 +49,30 @@ def test_extract_pdf_images_creates_png_refs_and_filters_small_images(tmp_path: 
     assert "page1_img2" not in markdown
 
 
+@pytest.mark.parametrize(
+    ("stem", "expected_url"),
+    [
+        ("Raport roczny", "Raport roczny_images/page1_img1.png"),
+        ("Raport%20roczny", "Raport%2520roczny_images/page1_img1.png"),
+    ],
+)
+def test_image_reference_url_decodes_once_to_own_file(
+    tmp_path: Path, stem: str, expected_url: str
+) -> None:
+    """Spacja zostaje czytelna, dosłowne ``%`` to ``%25`` — jedno ``unquote`` daje plik."""
+    from urllib.parse import unquote
+
+    from pdf2md.core.image_extraction import ExtractedImage
+
+    output_path = tmp_path / f"{stem}.epub"
+    image = ExtractedImage(image_output_dir(output_path) / "page1_img1.png", 1, 1, 10, 10)
+
+    markdown = append_image_references("", [image], output_path)
+
+    assert f"![](<{expected_url}>)" in markdown
+    assert tmp_path / unquote(expected_url) == image.path
+
+
 def test_extract_pdf_images_reports_images_extra_when_pymupdf_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

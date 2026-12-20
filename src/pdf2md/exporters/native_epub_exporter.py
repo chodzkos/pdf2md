@@ -23,8 +23,10 @@ def _pack_local_images(data: EpubInput, base: Path) -> EpubInput:
 
     Liczy się wyłącznie HTML po renderowaniu Markdownu — przykład w bloku kodu nie jest
     ``<img>``, więc nie pakuje żadnego pliku; obrazy w stylu odnośnikowym (``![a][ref]``)
-    działają, bo markdown-it rozwiązuje je do ``<img>``. ``src`` (po zdekodowaniu encji HTML
-    i ``%XX``) musi być ścieżką względną bez ``..`` wewnątrz ``base`` także po rozwiązaniu
+    działają, bo markdown-it rozwiązuje je do ``<img>``. ``src`` jest dekodowany dokładnie
+    raz (encje HTML, potem ``%XX``) — bez prób innego wariantu ścieżki; producent odnośnika
+    koduje dosłowne ``%`` jako ``%25`` (``markdown_url_path``). Wynik musi być ścieżką
+    względną bez ``..`` wewnątrz ``base`` także po rozwiązaniu
     dowiązań; inne zostają nietknięte. Spakowany plik dostaje nazwę z treści
     (``images/<sha256>.<ext>``), a ``src`` jest przepisywany na nią.
     """

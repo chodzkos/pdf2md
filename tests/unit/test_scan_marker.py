@@ -493,6 +493,163 @@ def test_cli_convert_scan_pipeline_documents_in_one_dir_keep_own_figures(
     assert len(list((dest / "moja książka_images").iterdir())) == 2  # MD i EPUB obok siebie
 
 
+def _linked_figure(document: Path) -> Path:
+    """Plik wskazany jedynym odnośnikiem ``![](<url>)`` dokumentu — URL dekodowany raz."""
+    from urllib.parse import unquote
+
+    (url,) = re.findall(r"!\[[^\]]*\]\(<([^>]+)>\)", document.read_text(encoding="utf-8"))
+    return document.parent / unquote(url)
+
+
+def test_public_converter_scan_pipeline_writes_only_output_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``Converter().convert(pdf, ScanPipelineEngine(), output_path=…)`` z innego CWD.
+
+    Jedynym dokumentem jest ``output_path`` (zapisany raz, przez Converter), ilustracja
+    w ``<nazwa>_images/`` obok niego, a w CWD nic — ani book.md/raportu, ani katalogu roboczego.
+    """
+    from pdf2md.core.converter import Converter
+
+    fake, pdf = _bars_marker(monkeypatch, tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    output = tmp_path / "dest" / "wynik.md"
+
+    result = Converter().convert(str(pdf), ScanPipelineEngine(), output_path=str(output))
+
+    assert fake.rendered_pages[0] == 0
+    assert _tree(cwd) == {}
+    assert result.staged_output is None
+    assert result.metadata["book_md_path"] == ""  # silnik nie pisał własnego dokumentu
+    assert output.read_text(encoding="utf-8") == result.markdown
+    figure = _linked_figure(output)
+    assert figure.parent.name == "wynik_images"
+    assert sorted(_tree(output.parent)) == sorted(
+        ["wynik.md", "wynik_images", f"wynik_images/{figure.name}"]
+    )
+    published = _decode_png(figure.read_bytes())
+    assert published.size == (8, 5) and published.getpixel((0, 0)) == (10, 200, 30)
+
+
+def test_public_converter_scan_pipeline_write_error_rolls_back_figures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Błąd jedynego zapisu dokumentu wycofuje ilustracje: katalog wyniku i CWD bez zmian."""
+    from pdf2md.core import converter as converter_module
+
+    _, pdf = _bars_marker(monkeypatch, tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    dest = tmp_path / "dest"
+    dest.mkdir()
+    output = dest / "wynik.md"
+    output.write_text("poprzedni wynik", encoding="utf-8")
+    before = _tree(dest)
+
+    def failing_write(path: object, text: str) -> None:
+        raise OSError("dysk pełny")
+
+    monkeypatch.setattr(converter_module, "atomic_write_text", failing_write)
+    with pytest.raises(OSError, match="dysk pełny"):
+        converter_module.Converter().convert(
+            str(pdf), ScanPipelineEngine(), output_path=str(output)
+        )
+
+    assert _tree(dest) == before
+    assert _tree(cwd) == {}
+
+
+@pytest.mark.parametrize("with_output_path", [False, True])
+def test_public_converter_scan_pipeline_explicit_output_dir_keeps_book_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, with_output_path: bool
+) -> None:
+    """Jawne ``output_dir`` (GUI z profilem skanu) wygrywa: book.md/raport w nim, jak dotąd."""
+    from pdf2md.core.converter import Converter
+
+    _, pdf = _bars_marker(monkeypatch, tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    out_dir = tmp_path / "ksiazka"
+    output = tmp_path / "dest" / "wynik.md" if with_output_path else None
+
+    result = Converter().convert(
+        str(pdf),
+        ScanPipelineEngine(),
+        output_path=str(output) if output else None,
+        engine_kwargs={
+            "output_dir": str(out_dir),
+            "profile": {"output": {"epub": False, "quality_report": True}},
+        },
+    )
+
+    assert result.metadata["book_md_path"] == str(out_dir / "book.md")
+    assert {"book.md", "report.html", FIGURE_REF} <= set(_tree(out_dir))
+    assert _tree(cwd) == {}
+    if output is not None:
+        assert output.read_text(encoding="utf-8") == result.markdown
+
+
+@pytest.mark.parametrize(
+    "stems",
+    [("Raport%20roczny", "Raport roczny"), ("Raport roczny", "Raport%20roczny")],
+    ids=["literal-percent-first", "space-first"],
+)
+def test_cli_convert_scan_pipeline_epub_names_with_percent_and_space(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    cli_marker_profile: Path,
+    stems: tuple[str, str],
+) -> None:
+    """``Raport%20roczny.epub`` i ``Raport roczny.epub`` w jednym katalogu: każdy EPUB pakuje
+    dokładnie bajty własnego, wygenerowanego PNG — ``%20`` z nazwy pliku nie jest spacją."""
+    pytest.importorskip("ebooklib")
+    pdf = _blank_pdf(tmp_path / "skan.pdf", 1)
+    dest = tmp_path / "dest"
+    colors = {"Raport%20roczny": (200, 0, 0), "Raport roczny": (0, 0, 200)}
+    for run, stem in enumerate(stems):
+        fake = FakeMarker(
+            page_texts={0: "# Rozdział\n\n![Ryc. 1](_page_0_Figure_2.jpeg)\n\nTekst."},
+            page_images={0: {"_page_0_Figure_2.jpeg": _png(colors[stem], (3, 3))}},
+        )
+        _patch_marker(monkeypatch, fake)
+        if run == 0:
+            # Pierwszy przebieg: drugiego katalogu ilustracji jeszcze nie ma — nic nie maskuje.
+            assert not dest.exists()
+        result = _convert_cli(pdf, dest / f"{stem}.epub")
+        assert result.exit_code == 0, result.output
+
+        (figure,) = (dest / f"{stem}_images").iterdir()
+        ((src, packaged),) = _xhtml_images(dest / f"{stem}.epub")
+        assert re.fullmatch(r"images/[0-9a-f]{32}\.png", src)
+        assert packaged == figure.read_bytes()
+        assert _decode_png(packaged).getpixel((0, 0)) == colors[stem]
+
+
+def test_convert_markdown_link_with_percent_in_name_decodes_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_marker_profile: Path
+) -> None:
+    """Odnośnik w ``Raport%20roczny.md`` po jednym dekodowaniu URL wskazuje własny PNG."""
+    pdf = _blank_pdf(tmp_path / "skan.pdf", 1)
+    fake = FakeMarker(
+        page_texts={0: "# Rozdział\n\n![](_page_0_Figure_2.jpeg)\n\nTekst."},
+        page_images={0: {"_page_0_Figure_2.jpeg": _png((200, 0, 0), (3, 3))}},
+    )
+    _patch_marker(monkeypatch, fake)
+    output = tmp_path / "dest" / "Raport%20roczny.md"
+
+    result = _convert_cli(pdf, output)
+
+    assert result.exit_code == 0, result.output
+    assert "](<Raport%2520roczny_images/" in output.read_text(encoding="utf-8")
+    figure = _linked_figure(output)
+    assert figure.parent.name == "Raport%20roczny_images" and figure.is_file()
+    assert _decode_png(figure.read_bytes()).getpixel((0, 0)) == (200, 0, 0)
+
+
 # ── 4. `scan --json`: błąd publikacji nie narusza poprzedniego wyniku ─────────
 
 

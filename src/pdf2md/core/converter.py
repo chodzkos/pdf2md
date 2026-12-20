@@ -89,7 +89,10 @@ class Converter:
             pdf_path: Ścieżka do pliku PDF.
             engine: Silnik konwersji do użycia.
             llm: Opcjonalny dostawca LLM do post-processingu.
-            output_path: Ścieżka wyjściowa pliku .md (None = nie zapisuj).
+            output_path: Ścieżka wyjściowa pliku .md (None = nie zapisuj). Zapisuje ją
+                wyłącznie Converter; silnik z ``supports_deferred_output`` dostaje ją też
+                (o ile ``engine_kwargs``/``engine_options`` nie podają ``output_dir``)
+                i przygotowuje obok niej pliki towarzyszące, publikowane razem z dokumentem.
             llm_mode: Tryb post-processingu LLM.
             engine_kwargs: Opcje specyficzne dla silnika konwersji.
             engine_options: Opcje przekazywane bezpośrednio do silnika konwersji.
@@ -183,11 +186,16 @@ class Converter:
                     logger.info(f"PDF odszyfrowany do tymczasowego pliku: {effective_path}")
 
                 options = {**(engine_kwargs or {}), **(engine_options or {})}
-                if output_path is not None and engine.name.lower() in {"docling", "marker"}:
-                    options.setdefault("output_path", output_path)
-                if getattr(engine, "supports_deferred_output", False) is True and options.get(
-                    "output_path"
+                deferred = getattr(engine, "supports_deferred_output", False) is True
+                if output_path is not None and (
+                    engine.name.lower() in {"docling", "marker"}
+                    # Silnik z zestawem (Scan Pipeline) dostaje cel dokumentu, więc pliki
+                    # pomocnicze powstają obok niego, a nie w CWD. Jawne ``output_dir``
+                    # (GUI z profilem skanu: book.md/EPUB/raport) zostaje nietknięte.
+                    or (deferred and "output_dir" not in options)
                 ):
+                    options.setdefault("output_path", output_path)
+                if deferred and options.get("output_path"):
                     # Silnik, który sam pisze pliki (Docling), przygotowuje je w katalogu
                     # tymczasowym; zatwierdzamy je niżej, dopiero po akceptacji wyniku.
                     # Wymuszone (także wbrew engine_options i gdy ścieżkę podało tylko

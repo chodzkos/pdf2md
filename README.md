@@ -10,7 +10,7 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 
 - Konwersja pojedynczych PDF-ow i batchy do Markdown.
 - GUI w PySide6 (dodatek `gui`) oraz CLI oparte o Click — instalacja bazowa jest bez Qt (serwer/headless).
-- Silniki: PyMuPDF4LLM, Marker, Docling (rdzeniowe) oraz MinerU, Surya, PaddleOCR-VL (opcjonalne, w tym VLM-OCR dla skanów).
+- Silniki: PyMuPDF4LLM, Docling (rdzeniowe) oraz Marker 2.x (dodatek `marker`), MinerU, PaddleOCR-VL, `vlm-endpoint`, LiteParse (opcjonalne, w tym VLM-OCR dla skanów).
 - OCR dla skanow, dokumentow wielokolumnowych, tabel i materialow naukowych.
 - Opcjonalne LLM: Ollama, Anthropic Claude, OpenAI i Google Gemini.
 - Eksport do Markdown i EPUB przez Pandoc.
@@ -22,10 +22,9 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 | Silnik | Typ dokumentu | OCR | Czym doinstalować |
 |---|---|---:|---|
 | PyMuPDF4LLM | Natywne PDF-y z warstwa tekstowa; skany z dodatkiem `ocr-lite` | Opcjonalnie (RapidOCR) | `uv sync --extra pymupdf` (z OCR: `uv sync --extra ocr-lite`) |
-| Marker | Skanowane i mieszane PDF-y, OCR, layout | Tak | `uv pip install marker-pdf` |
+| Marker 2.x | Skanowane i mieszane PDF-y, OCR, layout; tryby `no_ocr` / `fast` (CPU, domyślny) / `balanced` | Tak | `uv sync --extra marker` |
 | Docling | Tabele, dokumenty biznesowe, RAG | Tak | `uv pip install docling` |
 | MinerU | Artykuly naukowe, CJK, wielokolumnowe uklady | Tak | `uv tool install mineru` |
-| Surya | Layout + OCR + reading order (GPU, in-process) | Tak | `uv pip install surya-ocr` |
 | PaddleOCR-VL | Wielojęzyczny VLM-OCR (serwer vLLM, izolowany) | Tak | serwer vLLM — zob. [INSTALL.md](INSTALL.md) |
 | LiteParse (`liteparse`) | Lokalny parser `lit` z OCR OCRia-nano (CPU) | Tak | `npm install -g @llamaindex/liteparse` + `lit models pull ocria-nano` |
 
@@ -78,7 +77,7 @@ uv sync --extra gui   # bez --extra gui: środowisko headless (CLI, bez Qt)
 
 ```bash
 uv pip install pymupdf4llm
-uv pip install marker-pdf
+uv pip install "marker-pdf>=2.2,<3"   # w klonie repozytorium: uv sync --extra marker
 uv pip install docling
 ```
 
@@ -131,10 +130,9 @@ Lista silnikow:
 $ pdf2md list-engines
 Silniki konwersji
 PyMuPDF4LLM  Dostępny/Niezainstalowany  Core
-Marker       Dostępny/Niezainstalowany  Core
+Marker       Dostępny/Niezainstalowany  Opc.
 Docling      Dostępny/Niezainstalowany  Core
 MinerU       Dostępny/Niezainstalowany  Opc.
-Surya        Dostępny/Niezainstalowany  Opc.
 PaddleOCR-VL Dostępny/Niezainstalowany  Opc.
 LiteParse    Dostępny/Niezainstalowany  Opc.
 ```
@@ -195,13 +193,13 @@ Najwazniejsze ustawienia:
 
 | Klucz | Znaczenie |
 |---|---|
-| `conversion.default_engine` | Domyslny silnik: `pymupdf4llm`, `marker`, `docling`, `mineru`, `surya` |
+| `conversion.default_engine` | Domyslny silnik: `pymupdf4llm`, `marker`, `docling`, `mineru`, `paddleocr-vl`, `vlm-endpoint`, `liteparse` (usunięte `surya` i `olmocr` dają błąd `retired_engine`) |
 | `conversion.default_output_dir` | Domyslny katalog wynikowy |
 | `conversion.default_language` | Jezyk OCR, np. `pol+eng` |
+| `marker.marker_mode` | Tryb Markera 2.x: `fast` (domyślny, CPU), `no_ocr` albo `balanced` (serwer inferencji Surya) |
 | `marker.marker_device` | `auto`, `cpu` albo `cuda` |
 | `marker.marker_workers` | Liczba workerow Markera |
 | `marker.marker_max_pages` | Limit stron dla Markera, `0` oznacza brak limitu |
-| `marker.marker_recognition_batch_size` | Rozmiar batcha GPU surya (0 = auto) |
 | `docling.docling_device` | `auto`, `cpu` albo `cuda`; `auto` uzywa smoke testu CUDA |
 | `mineru.mineru_tier` | Poziom MinerU 4.x: `basic` (domyslny, CPU); dla MinerU 3.x `basic` = `pipeline`, `vlm` = backend vLLM. Stara nazwa `mineru_backend` dziala jako alias do 2.0 |
 | `llm.provider` | `none`, `ollama`, `local`, `claude`, `openai`, `gemini` |

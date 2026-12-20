@@ -29,7 +29,7 @@ from pdf2md.scan.preprocessing import DPI_OLD_BOOKS, iter_page_batches
 
 
 class VLMEngine(ConversionEngine):
-    """Wspólna baza dla silników OCR opartych na VLM (PaddleOCR-VL, Surya)."""
+    """Wspólna baza dla silników OCR opartych na VLM (VLM Endpoint, PaddleOCR-VL)."""
 
     requires_gpu = True
     supports_ocr = True

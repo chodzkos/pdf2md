@@ -66,32 +66,61 @@ pakietu RapidOCR). ONNX Runtime jest na licencji MIT.
 
 ## Marker
 
-**Opis i mocne strony:** uniwersalny konwerter z OCR, obsluga kolumn, tabel i opcjonalnym
-post-processingiem LLM. Ma duze mozliwosci, ale potrafi byc zasobozerny.
+**Opis i mocne strony:** Marker 2.x (`marker-pdf` 2.2 lub nowszy, poniżej 3) — konwerter
+z układem strony, kolejnością czytania, tabelami i wzorami. Od E12 jest **osobnym dodatkiem
+`marker`**, poza `engines-core`. Adapter udostępnia trzy tryby (`marker_mode`):
 
-**Kiedy uzywac:** skany, dokumenty mieszane, PDF-y z trudniejszym ukladem, gdy jakosc
-Markdown jest wazniejsza niz czas konwersji.
+| Tryb | Co robi | Sprzęt | Usługi |
+|---|---|---|---|
+| `fast` (domyślny) | układ strony i OCR modelami Indra ONNX w procesie | CPU | brak |
+| `no_ocr` | tylko warstwa tekstu PDF + układ strony (Indra ONNX), bez OCR | CPU | brak |
+| `balanced` | jak `fast`, ale tabele, wzory, pismo niełacińskie i skany idą do VLM Surya 2.5 | GPU zalecane | lokalny serwer inferencji |
+
+W trybie `balanced` Marker przy pierwszym trudnym fragmencie **sam uruchamia lokalny serwer
+inferencji Surya**: vLLM w Dockerze (GPU NVIDIA, wymaga Dockera i NVIDIA Container Toolkit)
+albo `llama-server` z llama.cpp (CPU). Zamiast tego można wskazać już działający serwer
+zmienną `SURYA_INFERENCE_URL` (ustawianą poza pdf2md; adres nie trafia do logów). Po konwersji
+adapter zatrzymuje serwer, jeśli uruchomił go ten proces. Trybu `vllm` Markera (pełny VLM na
+każdej stronie) adapter nie udostępnia.
+
+**Kiedy używać:** cyfrowe PDF-y z kolumnami, tabelami i wzorami (`fast`/`no_ocr`, CPU); skany
+i dokumenty mieszane (`fast`, a przy dostępnym GPU `balanced`). Marker jest też silnikiem
+zapasowym Scan Pipeline (zob. [SCAN_PROFILES.md](SCAN_PROFILES.md)).
 
 **Instalacja:**
 
 ```bash
-uv pip install marker-pdf
+uv sync --extra marker --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
+pdf2md config set marker_mode fast   # albo no_ocr / balanced
 ```
 
-Dla instalacji developerskiej z repozytorium:
+`uv sync --extra engines-core` **nie** instaluje Markera. Dostępność silnika jest sprawdzana po
+metadanych pakietu (bez importu): Marker 1.x jest zgłaszany jako niedostępny, a próba konwersji
+podaje znalezioną wersję i polecenie instalacji.
 
-```bash
-uv sync --extra engines-core --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
-```
+**Bez cichej chmury:** opcja Markera `use_llm` domyślnie woła chmurowe Gemini. Adapter włącza ją
+tylko z jawnie podaną usługą (`llm_service`, np. `marker.services.ollama.OllamaService`); samo
+`use_llm` daje konwersję bez LLM z ostrzeżeniem. pdf2md nie przekazuje Markerowi `use_llm`
+z CLI ani GUI. Opcja `--lang` nie trafia do Markera 2.x (nie ma odpowiednika — VLM Surya jest
+wielojęzyczny, Indra działa bez wyboru języka).
 
-**Strojenie GPU:** Rozmiary batchy surya (`marker_recognition_batch_size`,
-`marker_detector_batch_size`, `marker_layout_batch_size`, `marker_table_rec_batch_size`) mozna
-ustawiac w `config.toml`. Domyslnie `0` oznacza auto-doborow surya. Szczegoły w
-[CONFIGURATION.md](CONFIGURATION.md#sekcja-marker).
+**Licencja:** kod Markera — Apache-2.0. Wagi modeli Datalab (Indra ONNX, Surya 2.5) — według
+Datalab zmodyfikowana licencja AI Pubs OpenRAIL-M: bezpłatnie do badań, użytku osobistego i dla
+firm do 5 mln USD przychodu lub finansowania; szersze użycie komercyjne wymaga licencji Datalab.
+Wagi pobiera sam Marker przy pierwszym użyciu (z Hugging Face / serwerów Datalab) do
+`~/.cache`; pdf2md ich nie rozprowadza.
 
-**Znane ograniczenia:** laduje modele ML i domyslnie moze uruchamiac wiele workerow. W pdf2md
-adapter wymusza konserwatywne ustawienia workerow i respektuje `TORCH_DEVICE`, ale realne
-konwersje nadal warto uruchamiac swiadomie na slabszym sprzecie.
+**Zależności przechodnie:** Marker 2.x ciągnie `surya-ocr` 0.24 (klient serwera inferencji)
+i `indra-ocr` — to zależności Markera, a nie usunięty silnik `surya` (zob. niżej).
+
+**Ustawienia Markera 1.x:** klucze `marker_recognition_batch_size`,
+`marker_detector_batch_size`, `marker_layout_batch_size` i `marker_table_rec_batch_size`
+dotyczyły modeli Surya 0.17 i Marker 2.x ich nie czyta. Adapter ostrzega, gdy są różne od `0`
+(zob. [CONFIGURATION.md](CONFIGURATION.md#sekcja-marker)).
+
+**Znane ograniczenia:** adapter wymusza konserwatywne ustawienia workerów i respektuje
+`TORCH_DEVICE`. Tryb `balanced` uruchamia proces serwera (Docker albo `llama-server`) — używaj
+go świadomie.
 
 ## Docling
 
@@ -230,28 +259,6 @@ pozostawia poszczególne modele na ich oryginalnych licencjach.
 **Znane ograniczenia:** adapter uruchamia zewnetrzny proces; sonda wersji to dodatkowe krotkie
 wywolanie `--version` przy kazdej konwersji. Na Windows binarka jest szukana przez
 `shutil.which()`, bo nazwa moze miec rozszerzenie `.exe`, `.cmd` albo podobne.
-
-## Surya
-
-**Opis i mocne strony:** layout + OCR + reading order (predyktorowy `surya-ocr 0.17.x`), dziala
-**in-process** na GPU. Ciagnie go marker-pdf 1.10.x, wiec w srodowisku z Markerem jest od razu
-dostepny.
-
-**Kiedy uzywac:** skany i dokumenty, gdzie wazna jest kontrola ukladu i kolejnosci czytania;
-kontrola jakosci / fallback obok Markera.
-
-**Instalacja:**
-
-```bash
-uv pip install surya-ocr
-# albo w ramach repo:
-uv sync --extra engines-core --extra gui   # --extra gui: zachowuje GUI (bez niego uv usuwa Qt)
-```
-
-Wymaga GPU (CUDA). Na Windows torch musi byc wariantem `+cu130` (zob. INSTALL.md, sekcja Windows).
-
-**Znane ograniczenia:** to predyktorowy `surya-ocr 0.17.x`, **nie** serwowany VLM „Surya 2.0"
-(ten jest osobnym, odlozonym pomyslem — zob. FEATURES F19). Wymaga `transformers>=4.56.1`.
 
 ## VLM Endpoint (`vlm-endpoint`)
 
@@ -444,7 +451,9 @@ usuniety razem z wpisem katalogu, polami konfiguracji i ustawieniami. Powody:
 - model jest **anglocentryczny** — na polskich dokumentach PaddleOCR-VL i Surya daja lepsze
   wyniki i juz dzialaja.
 
-**Zamiennik:** `paddleocr-vl` (PaddleOCR-VL przez serwer vLLM) albo `surya` (lokalnie, GPU).
+**Zamiennik:** `paddleocr-vl` (PaddleOCR-VL przez serwer vLLM) albo `marker` (lokalnie,
+Marker 2.x z dodatku `marker`). Do E12 zamiennikiem lokalnym był silnik `surya` — usunięty,
+zob. niżej.
 
 **Migracja:** stare klucze `config.toml` (sekcja silnika i jego klucze w innych sekcjach) sa
 ignorowane z jednym ostrzezeniem — bez logowania ich wartosci i bez przepisywania pliku przy
@@ -461,6 +470,38 @@ Naprawa: `pdf2md config set default_engine paddleocr-vl` albo jawne `--engine <s
 w profilu skanu zmien `ocr.engine`. W GUI wystarczy recznie wybrac silnik z listy albo zapisac
 inny silnik domyslny w Ustawieniach (OK albo Zastosuj).
 
+### Surya 0.17 — usunięta w v2 (E12)
+
+Samodzielny silnik `surya` (predyktorowy `surya-ocr` 0.17, in-process na GPU) został usunięty
+razem z adapterem, wpisem katalogu i odwołaniami w profilach, CLI, GUI i dokumentacji. Powody:
+
+- istniał tylko dlatego, że `surya-ocr` 0.17 przychodziła z Markerem 1.x; Marker 2.x
+  przeszedł na `surya-ocr` 0.24 z innym API (VLM przez serwer inferencji), więc stary adapter
+  przestał mieć na czym działać;
+- wymagał GPU i `transformers>=4.56.1`, a jego rolę lokalnego OCR przejął Marker 2.x
+  (`fast` na CPU, `balanced` z VLM Surya 2.5);
+- jego przypięcie wymuszało obejścia w zależnościach (`marker-pdf<2`, nadpisanie `pillow<11`).
+
+**Uwaga:** `surya-ocr` nadal może być zainstalowana — jako zależność Markera 2.x z dodatku
+`marker`. To nie jest silnik pdf2md i nie da się go wybrać jako `surya`.
+
+**Zamiennik:** `marker` (Marker 2.x, `uv sync --extra marker`); do skanów przez serwer:
+`paddleocr-vl` albo `vlm-endpoint`. Zapasowym silnikiem Scan Pipeline jest teraz Marker.
+
+**Migracja:** samodzielna Surya nie miała własnych kluczy `config.toml`. Użycie usuniętego
+silnika kończy się czytelnym błędem ze wskazaniem zamiennika; pdf2md nie podstawia Markera po
+cichu:
+
+| Wywolanie | Kod bledu w `--json` | Kod wyjscia |
+|---|---|---|
+| `pdf2md scan --json` z profilem `ocr.engine: surya` (także `primary`/`secondary`) | `invalid_profile` | 2 |
+| `pdf2md convert` przy starym `default_engine = "surya"` albo z `--engine surya` | `retired_engine` | 2 |
+| `pdf2md bench -e surya` | `retired_engine` | 2 |
+
+Naprawa: `pdf2md config set default_engine marker` (po `uv sync --extra marker`) albo jawne
+`--engine <silnik>`; w profilu skanu zmień `ocr.engine`/`ocr.secondary`. Sekcja `layout` profilu
+jest ignorowana, więc `layout: {engine: surya}` nie blokuje konwersji, ale warto ją zmienić.
+
 ## pdf-craft — WYKLUCZONY (trwale)
 
 pdf-craft jest **trwale wykluczony** z powodu nieusuwalnego konfliktu zaleznosci: wymaga
@@ -470,7 +511,7 @@ niz samo `>=4.48`). Feralny import siedzi w zdalnym kodzie modelu DeepSeek-OCR (
 nie w samym pdf-craft, wiec forka sie nie oplaca.
 
 Faza 2 **nie** przywrocila pdf-craft — jego scenariusz (skanowane ksiazki) pokrywaja Marker,
-MinerU (backend `vlm`), PaddleOCR-VL i Surya. Gdyby kiedys byl konieczny, jedyna droga to izolacja
+MinerU (backend `vlm`), PaddleOCR-VL i (do E12) Surya. Gdyby kiedys byl konieczny, jedyna droga to izolacja
 jak MinerU (subprocess + wlasne srodowisko z `transformers<4.48`).
 
 Nie instaluj `pdf-craft` w srodowisku z `marker-pdf` lub `docling` — wymusi downgrade

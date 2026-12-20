@@ -73,9 +73,10 @@ default_language = "pol+eng"
 epub_backend = "pandoc"
 
 [marker]
+marker_mode = "fast"
 marker_device = "cpu"
 marker_workers = 1
-marker_max_pages = 1
+marker_max_pages = 0
 marker_torch_device = ""
 marker_recognition_batch_size = 0
 marker_detector_batch_size = 0
@@ -197,31 +198,30 @@ pdf2md scan skan.pdf --llm local --llm-model qwen3-14b
 
 ## Sekcja `[marker]`
 
+Marker 2.x to dodatek `marker` (`uv sync --extra marker`) — zob. [ENGINES.md](ENGINES.md#marker).
+
 | Klucz | Typ | Domyślnie | Opis |
 |---|---|---|---|
+| `marker_mode` | str | `"fast"` | Tryb Markera 2.x: `fast` (Indra ONNX, CPU, bez serwera), `no_ocr` (tylko warstwa tekstu, CPU) albo `balanced` (VLM Surya 2.5 przez lokalny serwer inferencji uruchamiany przez Markera). Inne tryby Markera (`vllm`) są odrzucane. |
 | `marker_device` | str | `"cpu"` | Urządzenie dla Markera: `auto`, `cpu`, `cuda`. |
 | `marker_workers` | int | `1` | Liczba workerów CPU (pdftext). Wartość ≥1. |
-| `marker_max_pages` | int | `1` | Limit stron na konwersję. `0` = brak limitu. |
+| `marker_max_pages` | int | `0` | Limit stron na konwersję. `0` = brak limitu. |
 | `marker_torch_device` | str | `""` | Explicit override dla `TORCH_DEVICE`. Puste = użyj `marker_device`. |
-| `marker_recognition_batch_size` | int | `0` | Rozmiar batcha surya — rozpoznawanie tekstu. `0` = auto (8 CPU / 256 GPU). |
-| `marker_detector_batch_size` | int | `0` | Rozmiar batcha surya — detekcja tekstu. `0` = auto (2 CPU / 32 GPU). |
-| `marker_layout_batch_size` | int | `0` | Rozmiar batcha surya — layout. `0` = auto. |
-| `marker_table_rec_batch_size` | int | `0` | Rozmiar batcha surya — rozpoznawanie tabel. `0` = auto. |
+| `marker_recognition_batch_size` | int | `0` | Marker 1.x (Surya 0.17): batch rozpoznawania. Marker 2.x go nie czyta — zostaw `0`. |
+| `marker_detector_batch_size` | int | `0` | Marker 1.x: batch detekcji. Nieużywany przez Marker 2.x. |
+| `marker_layout_batch_size` | int | `0` | Marker 1.x: batch układu strony. Nieużywany przez Marker 2.x. |
+| `marker_table_rec_batch_size` | int | `0` | Marker 1.x: batch tabel. Nieużywany przez Marker 2.x. |
 
-### Strojenie batchy GPU (marker)
-
-Wartości dobierasz empirycznie obserwując `nvidia-smi -l 1`. Podnoś wartość, aż VRAM i utilizacja GPU rosną, ale zatrzymaj się przed OOM. Na 24 GB VRAM jest duży zapas — rząd 50–280 MB na element batcha zależnie od modelu. Batche GPU działają niezależnie od `marker_workers` (który dotyczy tylko CPU-side pdftext).
-
-Przykład dla mocnego GPU:
-
-```toml
-[marker]
-marker_device = "cuda"
-marker_recognition_batch_size = 128
-marker_detector_batch_size = 32
-marker_layout_batch_size = 16
-marker_table_rec_batch_size = 8
+```bash
+pdf2md config set marker_mode no_ocr   # także: marker.marker_mode
 ```
+
+### Batche GPU Markera 1.x
+
+Cztery klucze `marker_*_batch_size` stroiły modele Surya 0.17 z Markera 1.x. Marker 2.x liczy
+układ strony i tabele modelami Indra ONNX, a VLM — w serwerze inferencji, więc tych kluczy nie
+czyta. Wartość różna od `0` daje ostrzeżenie przy konwersji; klucze zostają w pliku, żeby stare
+konfiguracje nadal się wczytywały.
 
 ---
 

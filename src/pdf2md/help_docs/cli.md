@@ -73,7 +73,7 @@ też dostępność PaddleOCR-VL przez `GET /v1/models`. Oba zapytania są bez tr
 Wynik `--json` podaje w `llm`
 dostawcę faktycznie użytego, czyli takiego, u którego korekta strony została rzeczywiście
 wywołana — także gdy plik skończył się potem błędem (`null`, gdy żadna strona nie została
-wysłana, np. korekta pominięta albo błąd przed pierwszym wywołaniem). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Surya, konwersja nie
+wysłana, np. korekta pominięta albo błąd przed pierwszym wywołaniem). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Marker (dodatek `marker`), konwersja nie
 startuje (`engine_unavailable`).
 
 `--keep-work` zachowuje katalog roboczy `work/` (debug). Profile: patrz „Profile skanowania”.
@@ -89,7 +89,7 @@ pdf2md compare dokument.pdf --output-dir ./porownanie
 Konwertuje plik wszystkimi dostępnymi silnikami, zapisuje wynik per silnik
 (`<plik>_<silnik>.md`) i wypisuje tabelę metryk (czas, długość tekstu, liczba nagłówków, liczba
 tabel). Niedostępne silniki są pomijane z adnotacją; błąd jednego nie przerywa reszty. Scan
-Pipeline działa tu bez profilu, więc jest pomijany, gdy nie działa jego zapasowy silnik Surya.
+Pipeline działa tu bez profilu, więc jest pomijany, gdy nie działa jego zapasowy silnik Marker.
 Opcjonalna ocena jakości przez LLM: `--llm-score` (domyślnie wyłączona). Silnik, który zwrócił
 pusty Markdown, liczy się jako błąd `empty_output` (chyba że `--allow-empty`); `--json` daje wynik
 maszynowy.

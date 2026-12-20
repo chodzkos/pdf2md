@@ -13,6 +13,8 @@ STATUS (czerwiec 2026): Faza 1 (v1.0) i Faza 2 — UKOŃCZONE.
 Działa: Marker (wszystkie strony, GPU), Surya (GPU), PaddleOCR-VL, pipeline skanów,
 korekta LLM, anulowanie + zwalnianie VRAM, natywny Windows z CUDA (torch cu130).
 Zaparkowany wcześniej silnik VLM 7B usunięto w v2 (E05) — powód w ENGINES.md, „Silniki usunięte”.
+v2 (E12): samodzielny silnik Surya 0.17 usunięty; Marker 2.x jest osobnym dodatkiem `marker`
+(tryby no_ocr / fast na CPU / balanced). Opisy Suryi i Markera 1.x niżej są historyczne.
 
 FAZA 1 — v1.0 (orkiestrator gotowych silników)            [UKOŃCZONA]
 Etap 0  Init projektu          █████  ~2h

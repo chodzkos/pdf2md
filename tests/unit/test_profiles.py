@@ -61,7 +61,7 @@ def test_balanced_dewarp_auto_and_premium_compare() -> None:
     assert balanced.preprocess.dewarp == "auto"
     premium = load_profile("premium")
     assert premium.ocr.primary == "paddleocr-vl"
-    assert premium.ocr.secondary == "surya"
+    assert premium.ocr.secondary == "marker"  # do E12: usunięta Surya 0.17
     assert premium.ocr.compare_outputs is True
     assert premium.validation is not None and premium.validation.rerun_bad_pages is True
 

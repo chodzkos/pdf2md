@@ -195,7 +195,7 @@ liczony jako blad (`empty_output`). Kody wyjscia: `0` — kazdy uruchomiony siln
 `1` — co najmniej jeden uruchomiony silnik zakonczyl sie bledem (wyniki udanych silnikow zostaja
 zapisane) albo brak dostepnych silnikow, `2` — blad uzycia. Silnik pominiety jako niedostepny
 (`skipped`) sam w sobie nie jest bledem. Scan Pipeline jest w `compare` uruchamiany bez profilu,
-wiec jego jedynym silnikiem OCR jest zapasowy Surya — gdy Surya nie dziala, pipeline trafia do
+wiec jego jedynym silnikiem OCR jest zapasowy Marker (dodatek `marker`) — gdy Marker nie dziala, pipeline trafia do
 `skipped` (a nie do bledow), takze wtedy, gdy inne silniki OCR sa dostepne.
 
 ```bash
@@ -322,7 +322,7 @@ Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
 
 - silnik OCR z profilu jest dopasowywany wylacznie po kluczu katalogu; nieznana nazwa to blad
   uzycia (`invalid_profile`, kod 2) z lista poprawnych kluczy. Gdy silnik z profilu jest
-  niedostepny, uzywany jest zapasowy Surya; gdy zaden — `engine_unavailable` (kod 1);
+  niedostepny, uzywany jest nastepny kandydat, a na koncu zapasowy Marker; gdy zaden — `engine_unavailable` (kod 1);
 - korekta LLM dziala tylko dostawca wskazanym w `llm_cleanup` profilu albo flaga `--llm`.
   Dostawca niedostepny → brak korekty z ostrzezeniem, nigdy inny dostawca. Dostawca chmurowy
   jest uzywany wylacznie wtedy, gdy profil albo flaga wskazuje go wprost — sam klucz API nic
@@ -351,7 +351,7 @@ silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-proces
   korekty (np. `io_error` przy zapisie `book.md`), `llm` nadal wskazuje dostawce, do ktorego
   strony trafily. `llm_mode` pozostaje `none`;
 - dostepnosc (`plan.engine_available` i wiersz „Silnik dostepny”) jest liczona dla profilu tego
-  wywolania: silnik OCR z profilu albo zapasowy Surya; bez `--profile` — tylko Surya. Gdy zaden
+  wywolania: silnik OCR z profilu albo zapasowy Marker; bez `--profile` — tylko Marker. Gdy zaden
   z nich nie dziala, konwersja nie startuje (`engine_unavailable`, kod 1), nawet jesli inne
   silniki OCR sa zainstalowane.
 

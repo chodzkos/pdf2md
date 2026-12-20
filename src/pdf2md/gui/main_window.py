@@ -78,7 +78,7 @@ _FILE_LIST_TEXTS = FileListTexts(
 )
 
 _EXTRACT_IMAGES_TOOLTIP = (
-    "Dla silników OCR (Surya, PaddleOCR-VL). Marker i Docling osadzają obrazy automatycznie."
+    "Dla silników OCR (VLM Endpoint, PaddleOCR-VL). Marker i Docling osadzają obrazy automatycznie."
 )
 _EXTRACT_IMAGES_IN_PLACE_TOOLTIP = "Marker/Docling osadzają obrazy in-place — ekstrakcja zbędna."
 _RETIRED_DEFAULT_HINT = (

@@ -34,19 +34,21 @@ izolowane silniki VLM-OCR Fazy 2 i przeniesienie projektu na nową maszynę.
 | **Pandoc** | eksport EPUB | pakiet systemowy | system |
 | **Ollama** | lokalny LLM (post-processing, korekta) | osobny instalator | usługa lokalna |
 | **build-essential** (gcc) | kompilacja JIT kerneli (MinerU vLLM) | pakiet systemowy | system (WSL) |
-| **Sterownik NVIDIA + CUDA** | GPU dla silników VLM/Surya/Marker | sterownik Windows → WSL | system |
-| **PyMuPDF4LLM, Marker, Docling, Surya** | silniki konwersji (in-process) | `uv`/pip w venv projektu | venv projektu |
+| **Sterownik NVIDIA + CUDA** | GPU dla silników VLM/Docling (Marker `fast` liczy na CPU) | sterownik Windows → WSL | system |
+| **PyMuPDF4LLM, Docling** | silniki rdzeniowe (in-process) | `uv sync --extra engines-core` | venv projektu |
+| **Marker 2.x** | silnik w procesie (dodatek, poza `engines-core`) | `uv sync --extra marker` | venv projektu |
 | **MinerU** | OCR (izolowany, subprocess) | `uv tool install` | osobne środowisko |
 | **PaddleOCR-VL** | VLM-OCR, usługa HTTP (izolowany) | osobny venv + serwer | `~/.venvs/paddleocr` |
 
-Zasada: **silniki rdzeniowe** (PyMuPDF4LLM, Marker, Docling, Surya) idą do venv projektu.
+Zasada: **silniki rdzeniowe** (PyMuPDF4LLM, Docling) i dodatek **Marker 2.x** idą do venv
+projektu. Samodzielny silnik Surya 0.17 został usunięty w v2 (E12; zob. ENGINES.md).
 **Ciężkie silniki-usługi** (MinerU, PaddleOCR-VL) są izolowane w osobnych środowiskach, bo
 ich zależności (vLLM, PaddlePaddle, transformers) konfliktują ze sobą i z projektem. Serwer vLLM
 działa tylko pod Linux/WSL. Rozróżnij jednak dwa tryby (zob. ENGINES.md):
 **proces lokalny** (MinerU) w domyślnym poziomie `basic` (MinerU 4.x) działa na CPU także pod
 natywnym Windows, ale jego tryby z vLLM (np. `vlm` w MinerU 3.x) pod natywnym Windows nie ruszą;
 **silnik-usługa/klient HTTP** (PaddleOCR-VL)
-działa też spod Windows, gdy serwer stoi w WSL2/Linux. Marker/Surya na GPU pod Windows działają.
+działa też spod Windows, gdy serwer stoi w WSL2/Linux. Marker (tryb `fast`, CPU) i Docling działają pod Windows.
 
 > **Inna karta niż RTX 5090, mniej VRAM albo starszy sterownik?** Patrz **sekcja 12** — co działa na
 > ilu GB i dlaczego do GPU potrzebny jest aktualny sterownik. Najszybciej: `pdf2md doctor` powie, co
@@ -140,7 +142,8 @@ ollama list                   # OK: np. qwen3:14b
 
 # --- silniki rdzeniowe ---
 cd ~/projekty/pdf2md
-uv run python -c "import pymupdf4llm, marker, docling, surya; print('rdzeniowe OK')"
+uv run python -c "import pymupdf4llm, docling; print('rdzeniowe OK')"
+uv run python -c "import marker; print('Marker OK')"   # tylko z dodatkiem marker
 
 # --- silniki izolowane (jeśli zainstalowane) ---
 mineru --version                                            # MinerU
@@ -151,8 +154,8 @@ mineru --version                                            # MinerU
 
 ## 5. Windows (natywnie)
 
-Na Windowsie **natywnie** działają: GUI, silniki Fazy 1 (PyMuPDF4LLM, Marker, Docling) **oraz
-Surya — na GPU (CUDA)**. Torch z CUDA wchodzi automatycznie przy `uv sync` (źródło `cu130` w
+Na Windowsie **natywnie** działają: GUI, silniki Fazy 1 (PyMuPDF4LLM, Docling, Marker 2.x z dodatku
+`marker` — tryb `fast` na CPU). Torch z CUDA wchodzi automatycznie przy `uv sync` (źródło `cu130` w
 `pyproject.toml`). **Tylko silniki-usługi przez vLLM (MinerU/PaddleOCR-VL) wymagają WSL** —
 vLLM nie wspiera natywnego Windows.
 
@@ -244,9 +247,11 @@ ollama list
 curl -LsSf https://astral.sh/uv/install.sh | sh
 source ~/.bashrc
 cd ~/projekty/pdf2md
-uv sync --extra engines-core      # PyMuPDF4LLM + Marker + Docling + Surya (+ torch cu130)
+uv sync --extra engines-core                  # PyMuPDF4LLM + Docling (+ torch cu130)
+uv sync --extra engines-core --extra marker   # + Marker 2.x (osobny dodatek)
 ```
-> Surya jedzie w tym samym venv — to ten sam `surya-ocr`, którego używa Marker.
+> Marker 2.x ciągnie własną zależność `surya-ocr` 0.24 (klient serwera inferencji). To nie jest
+> silnik pdf2md — samodzielny silnik `surya` (Surya 0.17) usunięto w E12.
 
 ---
 
@@ -292,7 +297,7 @@ z silników Fazy 2 na Blackwellu — zrób go na końcu.
 > 🛑 **Kiedy odpuścić.** PaddleOCR-VL **dubluje** MinerU/vlm, który już działa na tym GPU. Na
 > premierowym Blackwellu z CUDA 13 dawny stos vLLM nightly potrafił sypać się ścianą po ścianie
 > (libcudart, flashinfer JIT, frankenstein cu12/cu13). Próbuj **raz**; jeśli nie wejdzie gładko —
-> zaparkuj go i użyj MinerU/vlm albo Surya. Minimum „≥1 silnik VLM działa" spełnia **Surya**.
+> zaparkuj go i użyj MinerU albo lokalnie Markera (dodatek `marker`).
 
 > ⚠️ **Wszystkie poniższe komendy w AKTYWNYM venv `~/.venvs/paddleocr`** (prompt musi pokazać
 > `(paddleocr)`). Pułapka nazw: `paddleocr` (CLI) i `paddle` (framework) to DWA różne pakiety —
@@ -403,8 +408,8 @@ uv run pdf2md doctor          # System / GPU / Tesseract / Pandoc / Ollama / sil
 uv run pdf2md list-engines    # dostępne silniki + wymóg GPU
 uv run pdf2md convert tests/fixtures/test_text_1page.pdf --engine pymupdf4llm   # próbna konwersja
 ```
-Dobry stan na RTX 5090: GPU → `CUDA ✅` (urządzenie = karta); widoczne PyMuPDF4LLM, Marker, Docling,
-Surya (na Windows i WSL); MinerU/PaddleOCR-VL dostępne, gdy ich środowiska/usługa są gotowe.
+Dobry stan na RTX 5090: GPU → `CUDA ✅` (urządzenie = karta); widoczne PyMuPDF4LLM, Docling i —
+z dodatkiem `marker` — Marker (na Windows i WSL); MinerU/PaddleOCR-VL dostępne, gdy ich środowiska/usługa są gotowe.
 
 ---
 
@@ -527,7 +532,7 @@ skopiuj cache `~/.cache/huggingface/`, ale to opcjonalne).
 - **PaddleOCR-VL `RuntimeError: UVA is not available`** → zainstalowałeś nightly/MRV2 pod WSL2;
   wróć do zestawu z `~/.venvs/paddleocr/working-freeze.txt` (zob. 7.3a).
 - **PaddleOCR-VL sypie się ścianą po ścianie na Blackwellu** → udokumentowane bagno; odpuść i użyj
-  MinerU/vlm (już działa) albo oficjalnego Dockera. Nie blokuj nim Etapu 12 (minimum = Surya).
+  MinerU/vlm (już działa) albo oficjalnego Dockera. Lokalny zamiennik bez serwera: Marker (dodatek `marker`).
 
 ---
 
@@ -576,8 +581,8 @@ Architektura decyduje „czy GPU w ogóle", a **VRAM decyduje, które silniki**.
 
 | VRAM | Co realnie ruszy |
 |---|---|
-| CPU / brak CUDA | PyMuPDF4LLM (pełna prędkość); Marker/Docling na CPU (wolno). Bez Suryi i VLM-ów |
-| ~6–10 GB | + Marker / Surya / Docling na GPU (ostrożnie z batch-size). Serwowane VLM-y: nie |
+| CPU / brak CUDA | PyMuPDF4LLM (pełna prędkość); Marker (`fast`/`no_ocr`) i Docling na CPU. Bez VLM-ów |
+| ~6–10 GB | + Docling na GPU. Serwowane VLM-y: nie (wymagania Marker `balanced` — ENGINES.md) |
 | ~10–16 GB | + PaddleOCR-VL / MinerU-vlm z dostrajaniem (`--gpu_memory_utilization`, `--max_model_len`) |
 | ~≥20 GB | pełna Faza 2 bez dostrajania |
 

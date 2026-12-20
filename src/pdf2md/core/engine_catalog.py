@@ -28,13 +28,23 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "key": "marker",
         "name": "Marker",
         "package": "marker-pdf",
-        "scope": "Core",
+        # Dodatek `marker` (E12), poza engines-core. Dostępność: marker-pdf >= 2.2.
+        "scope": "Opc.",
         "ocr": True,
         "llm": True,
-        "license": "GPL",
-        "hint": "uv pip install marker-pdf",
-        "min_vram_gb": 4,  # przybliżone; działa też na CPU (wolno)
-        "description": "Uniwersalny konwerter z OCR i trybem LLM.",
+        "gpu": False,
+        # Kod Apache-2.0. Wagi Datalab (Indra ONNX, Surya 2.5) — zmodyfikowana AI Pubs
+        # OpenRAIL-M: bezpłatnie do badań, użytku osobistego i dla firm do 5 mln USD
+        # przychodu/finansowania; szczegóły w docs/ENGINES.md. pdf2md wag nie rozprowadza.
+        "license": "Apache-2.0 (kod); wagi: mod. AI Pubs OpenRAIL-M (progi 5 mln USD)",
+        "hint": "uv sync --extra marker",
+        # Domyślny tryb `fast` (i `no_ocr`) działa na CPU; `balanced` potrzebuje serwera
+        # inferencji Surya (vLLM na GPU albo llama.cpp na CPU) — zob. docs/ENGINES.md.
+        "min_vram_gb": 0,
+        "description": (
+            "Marker 2.x: tryby no_ocr / fast (CPU, domyślny) / balanced (VLM Surya przez "
+            "lokalny serwer inferencji)."
+        ),
     },
     {
         "key": "docling",
@@ -111,19 +121,6 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
         "description": "Serwer VLM (OpenAI-compatible): wielojęzyczny parser dokumentów.",
     },
     {
-        "key": "surya",
-        "name": "Surya",
-        "package": "surya-ocr",
-        "scope": "Opc.",
-        "ocr": True,
-        "llm": False,
-        "gpu": True,
-        "license": "GPL/komercyjna",
-        "hint": "uv pip install surya-ocr",
-        "min_vram_gb": 6,  # przybliżone
-        "description": "Layout + OCR + reading order, kontrola/fallback.",
-    },
-    {
         "key": "liteparse",
         "name": "LiteParse",
         # Bez pakietu Pythona: CLI `lit` z npm; dostępność zna tylko obiekt silnika.
@@ -146,14 +143,19 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     {
         "key": "scan-pipeline",
         "name": "Scan Pipeline (premium)",
-        "package": "surya-ocr",
+        # Silnik zapasowy pipeline'u: Marker (dodatek `marker`).
+        "package": "marker-pdf",
         "scope": "Opc.",
         "ocr": True,
         "llm": True,
-        "gpu": True,
+        "gpu": False,
         "license": "różne (zależnie od silnika OCR)",
-        "hint": "uv pip install surya-ocr ebooklib (+ GPU); zob. INSTALL.md",
-        "min_vram_gb": 6,  # przybliżone (domyślnie Surya)
+        "hint": (
+            "silnik OCR z profilu albo zapasowy Marker: uv sync --extra marker --extra scan; "
+            "zob. docs/SCAN_PROFILES.md"
+        ),
+        # Zależy od silnika z profilu; zapasowy Marker w trybie fast działa na CPU.
+        "min_vram_gb": 0,
         "description": "Skan książki → VLM-OCR, korekta LLM, składanie, EPUB/Markdown.",
     },
 )

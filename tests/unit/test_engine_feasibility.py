@@ -40,11 +40,11 @@ def test_vram_thresholds_fit_borderline_too_little() -> None:
 
 def test_thresholds_at_8_16_24_gb() -> None:
     """Te same karty 8/16/24 GB dają różną wykonalność per silnik."""
-    surya = _gpu_engine(6)
+    small_vlm = _gpu_engine(6)
     paddle = _gpu_engine(12)
     big_vlm = _gpu_engine(24)
 
-    assert _engine_feasibility(surya, _hw("ok", 8)).startswith("✅")
+    assert _engine_feasibility(small_vlm, _hw("ok", 8)).startswith("✅")
     assert _engine_feasibility(paddle, _hw("ok", 8)).startswith("❌")
     assert _engine_feasibility(big_vlm, _hw("ok", 8)).startswith("❌")
 

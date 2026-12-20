@@ -7,7 +7,8 @@ eksport. WYMUSZA sekwencję VRAM: cały OCR z załadowanym modelem wizyjnym, pot
 Wybór silnika OCR i dostawcy korekty (E03):
 
 - silnik OCR: wyłącznie po kluczu katalogu (``ocr.engine``/``ocr.primary``, potem
-  ``ocr.secondary``), na końcu silnik zapasowy Surya; nieznana nazwa → ``ProfileError``;
+  ``ocr.secondary``), na końcu silnik zapasowy Marker (dodatek ``marker``, do E12 była nim
+  Surya 0.17); nieznana nazwa → ``ProfileError``;
 - korekta LLM: sterowana sekcją ``llm_cleanup`` profilu albo jawnym ``llm_provider``; dostawca
   niedostępny → brak korekty z ostrzeżeniem. Nigdy nie jest brany „pierwszy dostępny" dostawca,
   więc dostawca chmurowy działa tylko wtedy, gdy profil albo flaga wskazuje go wprost.
@@ -40,7 +41,8 @@ class ScanPipelineEngine(ConversionEngine):
     description = "Skan książki → preprocessing, VLM-OCR, korekta LLM, składanie, EPUB"
     supports_ocr = True
     supports_llm = True
-    requires_gpu = True
+    #: GPU zależy od silnika OCR z profilu; zapasowy Marker (tryb fast) działa na CPU.
+    requires_gpu = False
     accepts_allow_empty = True
     #: Silnik przyjmuje ``profile``/``llm_provider``/``llm_model`` i sam steruje korektą LLM —
     #: wołający (CLI/GUI) nie uruchamia dla niego generycznego post-processingu.
@@ -50,14 +52,14 @@ class ScanPipelineEngine(ConversionEngine):
         """Dostępny, gdy dostępny jest dowolny silnik OCR, którego pipeline może użyć.
 
         Bez profilu nie wiadomo, który silnik zostanie wskazany, więc liczy się każdy silnik
-        OCR z katalogu (w tym zapasowy Surya). Dla konkretnego profilu: ``is_available_for``.
+        OCR z katalogu (w tym zapasowy Marker). Dla konkretnego profilu: ``is_available_for``.
         """
         from pdf2md.scan.profiles import scan_ocr_engine_keys
 
         return any(self._ocr_key_available(key) for key in scan_ocr_engine_keys())
 
     def is_available_for(self, profile: Mapping[str, object] | None) -> bool:
-        """Dostępny dla profilu: dowolny silnik OCR z profilu albo zapasowy (Surya).
+        """Dostępny dla profilu: dowolny silnik OCR z profilu albo zapasowy (Marker).
 
         Nieznana nazwa silnika w profilu → ``ProfileError`` z listą poprawnych kluczy.
         """
@@ -284,15 +286,15 @@ class ScanPipelineEngine(ConversionEngine):
         warnings.append(message)
 
     def _default_ocr_engine(self) -> ConversionEngine:
-        """Silnik zapasowy (Surya) — z rejestru, a poza nim świeża instancja."""
+        """Silnik zapasowy (Marker) — z rejestru, a poza nim świeża instancja."""
         from pdf2md.scan.profiles import FALLBACK_OCR_ENGINE
 
         registered = self._engine_for_key(FALLBACK_OCR_ENGINE)
         if registered is not None:
             return registered
-        from pdf2md.engines.surya_engine import SuryaEngine
+        from pdf2md.engines.marker_engine import MarkerEngine
 
-        return SuryaEngine()
+        return MarkerEngine()
 
     def _engine_for_key(self, key: str) -> ConversionEngine | None:
         """Zarejestrowany silnik dla klucza katalogu (dokładna nazwa z katalogu, bez prefiksów)."""
@@ -337,7 +339,7 @@ class ScanPipelineEngine(ConversionEngine):
     def _select_ocr_engine(
         self, explicit: object, profile: dict[str, object], warnings: list[str]
     ) -> ConversionEngine:
-        """Silnik OCR: jawny obiekt → silniki z profilu (po kluczu katalogu) → zapasowy Surya.
+        """Silnik OCR: jawny obiekt → silniki z profilu (po kluczu katalogu) → zapasowy Marker.
 
         Nieznana nazwa → ``ProfileError``; żaden kandydat niedostępny → ``RuntimeError``.
         """

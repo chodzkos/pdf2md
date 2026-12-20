@@ -1,7 +1,7 @@
 name: balanced
 dpi: 400
 preprocess: {deskew: true, denoise: true, dewarp: auto, crop: auto}
-layout: {engine: surya}
+layout: {engine: marker}
 ocr: {engine: paddleocr-vl, gpu: true}
 llm_cleanup: {enabled: true, provider: ollama, model: qwen3:14b, chunk: page}
 postprocess: {remove_headers_footers: true, merge_paragraphs: true, fix_hyphenation: true}

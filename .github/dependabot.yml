@@ -18,7 +18,7 @@ updates:
     # wymaga rebase). Grupa = jeden spójny PR na parę.
     groups:
       # torch + torchvision — cu130, resolver dobiera je jako zgodną parę
-      # (bump jednego bez drugiego rozjeżdża ABI). Weryfikacja: GPU (Surya).
+      # (bump jednego bez drugiego rozjeżdża ABI). Weryfikacja: GPU (Docling).
       torch:
         patterns:
           - "torch"

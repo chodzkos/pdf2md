@@ -18,7 +18,7 @@ Profile wbudowane wskazują **wyłącznie lokalne** silniki OCR i lokalnego dost
 |---|---|---|---|---|---|
 | **fast** | 300 | paddleocr-vl | Ollama, qwen3:14b (per strona) | MD + EPUB | Czyste, współczesne druki; szybki zrzut do edycji. |
 | **balanced** | 400 | paddleocr-vl | Ollama, qwen3:14b (per strona) | MD + EPUB + raport | Domyślny wybór dla większości skanów książek. |
-| **premium** | 400 | paddleocr-vl, potem surya | Ollama, qwen3:14b (per strona) | MD + EPUB + raport | Trudne/stare skany. |
+| **premium** | 400 | paddleocr-vl, potem marker | Ollama, qwen3:14b (per strona) | MD + EPUB + raport | Trudne/stare skany. |
 | **skan-pl** | 400 | marker | Ollama, qwen3:14b (per strona) | MD | Przede wszystkim preset `convert --profile skan-pl` (Marker + OCR po polsku, post-processing Ollamą). |
 
 Sekcje `preprocess`, `layout`, `postprocess` i `validation` w profilach wbudowanych opisują
@@ -28,7 +28,8 @@ docelowy przebieg, ale silnik ich jeszcze nie czyta — zob.
 ## Wybór silnika OCR
 
 - Nazwa silnika w `ocr.engine` / `ocr.primary` / `ocr.secondary` to **klucz katalogu silników**:
-  `marker`, `docling`, `mineru`, `paddleocr-vl`, `surya`. Dopasowanie jest ścisłe —
+  silniki z OCR z `pdf2md list-engines`, np. `marker`, `docling`, `mineru`, `paddleocr-vl`,
+  `vlm-endpoint`. Usunięty w E12 `surya` daje błąd z zamiennikiem. Dopasowanie jest ścisłe —
   bez prefiksów i nazw wyświetlanych.
 - Nieznana nazwa to błąd z listą poprawnych kluczy (`pdf2md scan`/`convert`: kod wyjścia 2,
   `invalid_profile`); nic nie jest uruchamiane ani zapisywane. Silnik usunięty z pdf2md daje ten
@@ -37,13 +38,14 @@ docelowy przebieg, ale silnik ich jeszcze nie czyta — zob.
 - Stara nazwa `paddleocr` działa jako alias `paddleocr-vl` z ostrzeżeniem — do wydania 2.0
   włącznie.
 - Kolejność prób: `ocr.engine` (albo `ocr.primary`) → `ocr.secondary` → silnik zapasowy
-  **Surya**. Użycie innego silnika niż pierwszy z profilu jest zgłaszane ostrzeżeniem.
+  **Marker** (dodatek `marker`; tryb z `marker_mode`, domyślnie `fast` na CPU, bez serwera;
+  do E12 była nim Surya 0.17). Użycie innego silnika niż pierwszy z profilu jest zgłaszane ostrzeżeniem.
 - **Dostępność pipeline'u** jest liczona dla profilu konkretnego wywołania: `pdf2md scan` i
   `pdf2md convert -e scan-pipeline` działają, gdy dostępny jest którykolwiek silnik OCR
   z wybranego profilu albo zapasowy; gdy żaden — błąd `engine_unavailable` i nic nie jest
   uruchamiane. `convert … --dry-run` pokazuje to samo w `engine_available`. Wywołanie bez profilu
   (`convert -e scan-pipeline` bez `--profile`, `pdf2md compare`) ma jednego kandydata — zapasowy
-  Surya; gdy nie działa, `convert` kończy się `engine_unavailable`, a `compare` pomija pipeline
+  Marker; gdy nie działa, `convert` kończy się `engine_unavailable`, a `compare` pomija pipeline
   (`skipped`) i nie liczy go jako błędu.
 - Miejsca, które nie znają profilu (`list-engines`, `doctor`, lista silników w GUI), pokazują
   pipeline jako dostępny, gdy dostępny jest dowolny silnik OCR z katalogu; brak silnika dla
@@ -127,8 +129,8 @@ silnik OCR nie zapisał stron do plików i korekta szła w pamięci.
 name: balanced
 dpi: 400
 preprocess: {deskew: true, denoise: true, dewarp: auto, crop: auto}
-layout: {engine: surya}                  # opcjonalne
-ocr: {engine: paddleocr-vl, gpu: true}   # albo: {primary: paddleocr-vl, secondary: surya}
+layout: {engine: marker}                 # opcjonalne (na razie ignorowane)
+ocr: {engine: paddleocr-vl, gpu: true}   # albo: {primary: paddleocr-vl, secondary: marker}
 llm_cleanup: {enabled: true, provider: ollama, model: qwen3:14b, chunk: page, mode: conservative}
 postprocess: {remove_headers_footers: true, merge_paragraphs: true, fix_hyphenation: true,
               footnotes: true, toc_detection: true}

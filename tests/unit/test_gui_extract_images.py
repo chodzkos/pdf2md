@@ -50,7 +50,8 @@ def test_extract_images_checkbox_enabled_for_ocr_engines(qapp: QApplication) -> 
     MainWindow._sync_extract_images_enabled(window, "PaddleOCR-VL")
 
     assert checkbox.isEnabled() is True
-    assert "Surya" in checkbox.toolTip()
+    assert "PaddleOCR-VL" in checkbox.toolTip()
+    assert "Surya" not in checkbox.toolTip()  # samodzielna Surya usunięta (E12)
 
 
 class _FakeConverter:
@@ -147,7 +148,7 @@ def test_worker_skips_extract_images_for_image_inputs(
     errors: list[tuple[str, str]] = []
     worker.file_error.connect(lambda path, error: errors.append((path, error)))
 
-    engine = SimpleNamespace(name="Surya", supports_ocr=True)
+    engine = SimpleNamespace(name="PaddleOCR-VL", supports_ocr=True)
     worker._convert_all(_FakeConverter(), engine, None)
 
     assert not errors
@@ -174,7 +175,7 @@ def test_worker_reports_extract_images_error(
     worker.file_error.connect(lambda path, error: errors.append((path, error)))
     worker.file_done.connect(lambda path, out, elapsed: done.append((path, out, elapsed)))
 
-    engine = SimpleNamespace(name="Surya", supports_ocr=True)
+    engine = SimpleNamespace(name="PaddleOCR-VL", supports_ocr=True)
     worker._convert_all(_FakeConverter(), engine, None)
 
     assert len(errors) == 1

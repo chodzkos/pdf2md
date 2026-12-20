@@ -156,7 +156,7 @@ def test_cli_convert_scan_json_reports_null_when_no_page_was_sent_to_provider(
     _install_engines(
         monkeypatch,
         BlankPagesOCR("PaddleOCR-VL", write_pages=write_pages),
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
         ScanPipelineEngine(),
     )
     selection = _openai_selection(tmp_path, via)
@@ -227,24 +227,27 @@ class PlainEngine(ConversionEngine):
         return ConversionResult(markdown="# Tytuł\n\nTreść.", engine_used=self.name, pages=1)
 
 
-def _only_marker_setup(
+def _only_docling_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Path, PlainEngine, list[FakeOCR], Providers]:
-    """Sprawny jest wyłącznie Marker; silnik z profilu `balanced` i zapasowy Surya — nie."""
-    marker = PlainEngine("Marker")
-    dead = [FakeOCR("PaddleOCR-VL", available=False), FakeOCR("Surya", available=False)]
-    _install_engines(monkeypatch, marker, *dead, ScanPipelineEngine())
+    """Sprawny jest wyłącznie Docling; silnik z profilu `balanced` i zapasowy Marker — nie.
+
+    Do E12 sprawny był tu Marker, a zapasowym silnikiem — usunięta Surya 0.17.
+    """
+    docling = PlainEngine("Docling")
+    dead = [FakeOCR("PaddleOCR-VL", available=False), FakeOCR("Marker", available=False)]
+    _install_engines(monkeypatch, docling, *dead, ScanPipelineEngine())
     providers = _install_providers(monkeypatch)
     pdf = tmp_path / "skan.pdf"
     pdf.write_bytes(SCAN_PDF.read_bytes())
     monkeypatch.chdir(tmp_path)
-    return pdf, marker, dead, providers
+    return pdf, docling, dead, providers
 
 
 def test_cli_convert_scan_dry_run_availability_follows_profile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pdf, _, _, _ = _only_marker_setup(tmp_path, monkeypatch)
+    pdf, _, _, _ = _only_docling_setup(tmp_path, monkeypatch)
     args = ("convert", str(pdf), "-e", "scan-pipeline", "-p", "balanced", "--dry-run")
 
     as_json = _run(*args, "--json")
@@ -260,18 +263,18 @@ def test_cli_convert_scan_dry_run_availability_follows_profile(
 def test_cli_convert_scan_dry_run_availability_true_when_profile_engine_works(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pdf, _, _ = _cli_setup(tmp_path, monkeypatch)  # PaddleOCR-VL sprawny, Surya nie
+    pdf, _, _ = _cli_setup(tmp_path, monkeypatch)  # PaddleOCR-VL sprawny, Marker nie
     args = ("convert", str(pdf), "-e", "scan-pipeline", "--dry-run", "--json")
 
     assert _json(_run(*args, "-p", "balanced"))["data"]["plan"]["engine_available"] is True
-    # bez profilu jedynym kandydatem jest zapasowy Surya — a ten nie działa
+    # bez profilu jedynym kandydatem jest zapasowy Marker — a ten nie działa
     assert _json(_run(*args))["data"]["plan"]["engine_available"] is False
 
 
 def test_cli_convert_scan_does_not_start_when_profile_has_no_runnable_ocr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    pdf, marker, dead, providers = _only_marker_setup(tmp_path, monkeypatch)
+    pdf, docling, dead, providers = _only_docling_setup(tmp_path, monkeypatch)
 
     result = _run(
         "convert",
@@ -289,7 +292,7 @@ def test_cli_convert_scan_does_not_start_when_profile_has_no_runnable_ocr(
     document = _json(result)
     assert document["error"]["code"] == "engine_unavailable"
     assert not (document["data"] or {}).get("files")  # żaden plik nie został ruszony
-    assert marker.calls == [] and all(engine.calls == [] for engine in dead)
+    assert docling.calls == [] and all(engine.calls == [] for engine in dead)
     assert providers.ollama.log == []  # nic nie ruszyło, także dostawca korekty
     assert not (tmp_path / "wynik.md").exists()
 
@@ -297,17 +300,17 @@ def test_cli_convert_scan_does_not_start_when_profile_has_no_runnable_ocr(
 def test_cli_compare_skips_unrunnable_scan_pipeline_and_succeeds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`compare` woła pipeline BEZ profilu (kandydat: tylko Surya) — niewykonalny = pominięty."""
-    pdf, marker, _, providers = _only_marker_setup(tmp_path, monkeypatch)
+    """`compare` woła pipeline BEZ profilu (kandydat: tylko Marker) — niewykonalny = pominięty."""
+    pdf, docling, _, providers = _only_docling_setup(tmp_path, monkeypatch)
 
     result = _run("compare", str(pdf), "--output-dir", str(tmp_path / "cmp"), "--json")
 
     assert result.exit_code == 0, result.output
     data = _json(result)["data"]
-    assert [(e["engine"], e["status"]) for e in data["engines"]] == [("Marker", "ok")]
+    assert [(e["engine"], e["status"]) for e in data["engines"]] == [("Docling", "ok")]
     assert ScanPipelineEngine.name in data["skipped"]
     assert data["summary"] == {"total": 1, "ok": 1, "failed": 0}
-    assert len(marker.calls) == 1
+    assert len(docling.calls) == 1
     providers.assert_no_cloud_contact()
 
 
@@ -315,7 +318,7 @@ def test_cli_compare_runs_scan_pipeline_when_fallback_engine_works(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pdf, _, providers = _cli_setup(tmp_path, monkeypatch)
-    _install_engines(monkeypatch, FakeOCR("Surya"), ScanPipelineEngine())
+    _install_engines(monkeypatch, FakeOCR("Marker"), ScanPipelineEngine())
 
     result = _run("compare", str(pdf), "--output-dir", str(tmp_path / "cmp"), "--json")
 
@@ -391,7 +394,7 @@ def test_ollama_release_uses_the_same_non_default_model_as_correction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     transport = _real_ollama_setup(monkeypatch)
-    _install_engines(monkeypatch, FakeOCR("PaddleOCR-VL"), FakeOCR("Surya", available=False))
+    _install_engines(monkeypatch, FakeOCR("PaddleOCR-VL"), FakeOCR("Marker", available=False))
     assert config.get_settings().ollama_model != NON_DEFAULT_MODEL
 
     result = _convert(tmp_path, profile=_ollama_profile())
@@ -416,7 +419,7 @@ def test_ollama_in_memory_correction_also_releases_the_model(
                 markdown="\n\n---\n\n".join(PAGES), engine_used=self.name, pages=len(PAGES)
             )
 
-    _install_engines(monkeypatch, NoPagesOCR("PaddleOCR-VL"), FakeOCR("Surya", available=False))
+    _install_engines(monkeypatch, NoPagesOCR("PaddleOCR-VL"), FakeOCR("Marker", available=False))
 
     result = _convert(tmp_path, profile=_ollama_profile())
 
@@ -588,7 +591,7 @@ def test_cli_convert_scan_json_keeps_used_provider_when_pipeline_write_fails(
     _install_engines(
         monkeypatch,
         PagesOCR("PaddleOCR-VL", [PAGES[0]]),
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
         ScanPipelineEngine(),
     )
     _fail_book_md_write(monkeypatch)
@@ -658,7 +661,7 @@ def test_ollama_is_not_unloaded_when_correction_fails_before_first_call(
     """Ten sam błąd z Ollamą: model nie był ładowany — ani korekty, ani zwolnienia."""
     transport = _real_ollama_setup(monkeypatch)
     _install_engines(
-        monkeypatch, PagesOCR("PaddleOCR-VL", PAGES), FakeOCR("Surya", available=False)
+        monkeypatch, PagesOCR("PaddleOCR-VL", PAGES), FakeOCR("Marker", available=False)
     )
     _fail_corrected_dir_mkdir(monkeypatch)
     usage = CorrectionUsage()
@@ -734,7 +737,7 @@ def test_ollama_unloads_bound_model_once_when_write_fails_after_correction(
     _install_engines(
         monkeypatch,
         PagesOCR("PaddleOCR-VL", PAGES, write_pages=write_pages),
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
     )
     if write_pages:
         _fail_corrected_page_write(monkeypatch)  # zapis strony po pierwszej korekcie
@@ -765,7 +768,7 @@ def test_ollama_unloads_bound_model_once_when_correction_itself_fails(
     _install_engines(
         monkeypatch,
         PagesOCR("PaddleOCR-VL", PAGES, write_pages=write_pages),
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
     )
 
     with pytest.raises(urllib.error.URLError, match="korekta przerwana"):
@@ -785,7 +788,7 @@ def test_ollama_blank_pages_send_neither_chat_nor_unload(
     _install_engines(
         monkeypatch,
         BlankPagesOCR("PaddleOCR-VL", write_pages=write_pages),
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
     )
 
     result = _convert(tmp_path, profile=_ollama_profile(), allow_empty=True)
@@ -805,7 +808,7 @@ def test_ollama_blank_page_among_text_pages_is_not_sent_and_unload_is_single(
     _install_engines(
         monkeypatch,
         PagesOCR("PaddleOCR-VL", pages, write_pages=write_pages),
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
     )
 
     _convert(tmp_path, profile=_ollama_profile())

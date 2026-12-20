@@ -7,7 +7,7 @@ Wbudowane: **fast** / **balanced** / **premium** (domyślny **balanced**).
 | --- | --- |
 | fast | Niższy DPI (300), PaddleOCR-VL — szybki podgląd, gdy jakość mniej istotna |
 | balanced | DPI 400, PaddleOCR-VL, raport jakości — domyślny, dobry do większości skanów |
-| premium | DPI 400, PaddleOCR-VL z Surya jako następnym kandydatem, raport — trudne skany |
+| premium | DPI 400, PaddleOCR-VL z Markerem jako następnym kandydatem, raport — trudne skany |
 
 Własny profil zapiszesz przez **Edytuj profil** (DPI, wyjścia EPUB / raport jakości, backend
 EPUB); trafia do `~/.config/pdf2md/profiles/`. Użycie z CLI: `pdf2md scan skan.pdf --profile premium`.
@@ -15,10 +15,12 @@ EPUB); trafia do `~/.config/pdf2md/profiles/`. Użycie z CLI: `pdf2md scan skan.
 ## Silnik OCR i korekta LLM — tylko to, co wskazuje profil
 
 - **Profile wbudowane są w całości lokalne**: lokalne silniki OCR i korekta przez Ollamę.
-- Silnik OCR w profilu podajesz **kluczem katalogu** (`paddleocr-vl`, `surya`, `marker`,
+- Silnik OCR w profilu podajesz **kluczem katalogu** (np. `paddleocr-vl`, `vlm-endpoint`, `marker`,
   `docling`, `mineru`). Nieznana nazwa to błąd z listą poprawnych kluczy, a silnik usunięty
-  z pdf2md — błąd z nazwą zamiennika; stara nazwa `paddleocr` działa jako alias z ostrzeżeniem. Gdy silnik z profilu jest niedostępny, pipeline
-  używa zapasowego Surya i zgłasza to ostrzeżeniem.
+  z pdf2md (np. `surya`) — błąd z nazwą zamiennika; stara nazwa `paddleocr` działa jako alias
+  z ostrzeżeniem. Gdy silnik z profilu jest niedostępny, pipeline używa następnego kandydata,
+  a na końcu zapasowego **Markera** (dodatek `marker`, tryb z `marker_mode`, domyślnie `fast`
+  na CPU) i zgłasza to ostrzeżeniem.
 - Korektą LLM steruje sekcja `llm_cleanup` profilu: wyłączona → brak korekty; dostawca
   niedostępny → brak korekty z ostrzeżeniem, **nigdy inny dostawca**.
 - **Chmura (Claude / OpenAI / Gemini) tylko na jawne polecenie**: gdy wpiszesz ją w
@@ -31,7 +33,7 @@ EPUB); trafia do `~/.config/pdf2md/profiles/`. Użycie z CLI: `pdf2md scan skan.
   wypisuje o tym ostrzeżenie przy starcie (pełna lista: `docs/SCAN_PROFILES.md`). Dotyczy to też
   wartości `false`: np. `postprocess: {fix_hyphenation: false}` nie wyłącza łączenia dzielonych
   wyrazów. Sekcje, których profil nie podaje, nie są zgłaszane.
-- Pipeline jest dostępny, gdy działa silnik OCR z wybranego profilu albo zapasowy Surya — inne
+- Pipeline jest dostępny, gdy działa silnik OCR z wybranego profilu albo zapasowy Marker — inne
   zainstalowane silniki OCR tego nie zmieniają.
 
 ## Profile skanu a presety konwersji — to dwie różne rzeczy

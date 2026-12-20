@@ -54,6 +54,9 @@ VLM_ENDPOINT_DET_BOX_MODES = ("off", "norm1000")
 DOCLING_OCR_ENGINES = ("auto", "rapidocr", "easyocr", "tesseract_cli", "tesserocr")
 #: Pipeline Doclinga: `standard` (układ + OCR + tabele) albo eksperymentalny `vlm` (lokalny VLM).
 DOCLING_PIPELINES = ("standard", "vlm")
+#: Tryby Markera 2.x udostępniane przez adapter (E12): `no_ocr` (warstwa tekstu, CPU), `fast`
+#: (Indra ONNX w procesie, CPU — domyślny), `balanced` (VLM Surya przez lokalny serwer inferencji).
+MARKER_MODES = ("no_ocr", "fast", "balanced")
 
 #: Stara nazwa klucza poziomu MinerU. Działa jako alias `mineru_tier` (z ostrzeżeniem) do
 #: wydania 2.0 włącznie; zapis konfiguracji przenosi wartość pod nową nazwę.
@@ -94,14 +97,15 @@ default_language = "pol+eng"
 epub_backend = "pandoc"
 
 [marker]
+# Tryb Markera 2.x: fast (domyślny, CPU, bez serwera), no_ocr (tylko warstwa tekstu)
+# albo balanced (VLM Surya przez lokalny serwer inferencji uruchamiany przez Markera).
+marker_mode = "fast"
 marker_device = "cpu"
 marker_workers = 1
 # 0 = cały dokument (domyślnie); wartość dodatnia ogranicza liczbę stron (debug/test)
 marker_max_pages = 0
-# GPU batch tuning — 0 = auto (surya dobiera samodzielnie)
-# Dostrajaj empirycznie patrząc na `nvidia-smi -l 1`; podnoś aż VRAM/util sensownie rośnie.
-# Batche działają niezależnie od disable_multiprocessing (który dotyczy CPU-side, nie GPU).
 marker_torch_device = ""
+# Batche modeli Surya 0.17 z Markera 1.x — Marker 2.x ich nie używa (zostaw 0).
 marker_recognition_batch_size = 0
 marker_detector_batch_size = 0
 marker_layout_batch_size = 0
@@ -379,11 +383,13 @@ class Settings(BaseSettings):
     default_output_dir: str = ""
     default_language: str = "pol+eng"
     epub_backend: str = "pandoc"  # backend eksportu EPUB: pandoc, native albo calibre
+    marker_mode: str = "fast"  # jeden z MARKER_MODES
     marker_device: str = "cpu"
     marker_workers: int = 1
     marker_max_pages: int = 0  # 0 = cały dokument; >0 ogranicza strony tylko na jawne żądanie
     marker_torch_device: str = ""  # "" = użyj marker_device / auto-detect
-    marker_recognition_batch_size: int = 0  # 0 = auto (surya default)
+    # Batche modeli Surya 0.17 (Marker 1.x). Marker 2.x ich nie czyta — adapter ostrzega.
+    marker_recognition_batch_size: int = 0
     marker_detector_batch_size: int = 0
     marker_layout_batch_size: int = 0
     marker_table_rec_batch_size: int = 0
@@ -420,6 +426,15 @@ class Settings(BaseSettings):
 
     # GUI — most do kitowego ThemeManager (klucz "theme": auto/light/dark)
     theme: str = "auto"
+
+    @field_validator("marker_mode")
+    @classmethod
+    def validate_marker_mode(cls, value: str) -> str:
+        """Tryb Markera 2.x udostępniany przez adapter."""
+        normalized = value.lower().strip()
+        if normalized not in MARKER_MODES:
+            raise ValueError(f"marker_mode musi mieć wartość: {', '.join(MARKER_MODES)}")
+        return normalized
 
     @field_validator("marker_device")
     @classmethod
@@ -689,6 +704,7 @@ def save_settings(settings: Settings) -> None:
         f"default_language = {_toml_str(settings.default_language)}\n",
         f"epub_backend = {_toml_str(settings.epub_backend)}\n",
         "\n[marker]\n",
+        f"marker_mode = {_toml_str(settings.marker_mode)}\n",
         f"marker_device = {_toml_str(settings.marker_device)}\n",
         f"marker_workers = {settings.marker_workers}\n",
         f"marker_max_pages = {settings.marker_max_pages}\n",

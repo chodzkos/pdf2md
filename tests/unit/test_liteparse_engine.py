@@ -657,8 +657,9 @@ def test_registered_after_existing_engines_and_before_meta_pipeline() -> None:
     names = [engine.name for engine in engine_registry.get_all()]
     assert "LiteParse" in names
     # GUI wybiera pierwszy dostępny silnik — LiteParse nie może wyprzedzić dotychczasowych.
-    for earlier in ("PyMuPDF4LLM", "Marker", "Docling", "MinerU", "VLM Endpoint", "Surya"):
+    for earlier in ("PyMuPDF4LLM", "Marker", "Docling", "MinerU", "VLM Endpoint", "PaddleOCR-VL"):
         assert names.index(earlier) < names.index("LiteParse")
+    assert "Surya" not in names  # samodzielna Surya 0.17 usunięta (E12)
     assert names.index("LiteParse") < names.index("Scan Pipeline (premium)")
 
 

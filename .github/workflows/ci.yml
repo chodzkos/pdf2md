@@ -220,6 +220,57 @@ jobs:
             --extra pymupdf --extra ocr-lite --no-emit-package chodzkos-detection > req-ocr-lite.txt
           uvx pip-audit -r req-ocr-lite.txt
 
+  # E13: `pdf2md ocr-pdf` na prawdziwym OCRmyPDF i Tesseracie. Programy systemowe i dane języków
+  # instaluje `apt`; PDF2MD_EXPECT_OCR_PDF=1 zamienia pominięcie testu akceptacyjnego w błąd,
+  # więc zadanie nie może przejść „na zielono” bez wykonania OCR na tests/fixtures/test_scan.pdf.
+  ocr-pdf:
+    name: OCR-PDF (Ubuntu, OCRmyPDF + Tesseract pol)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      - name: Programy systemowe — Tesseract (pol, eng) i Ghostscript
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-pol tesseract-ocr-eng ghostscript
+
+      - name: Zainstaluj dodatek ocr-pdf z uv.lock
+        run: uv sync --locked --extra ocr-pdf --python 3.12
+
+      - name: Tesseract ma dane języków pol i eng
+        run: |
+          tesseract --list-langs | tee "$RUNNER_TEMP/langs.txt"
+          grep -qx pol "$RUNNER_TEMP/langs.txt"
+          grep -qx eng "$RUNNER_TEMP/langs.txt"
+
+      - name: doctor — język polski i OCRmyPDF wykryte
+        run: |
+          uv run --no-sync pdf2md doctor --plain | tee "$RUNNER_TEMP/doctor.txt"
+          grep -F "Tesseract — język polski (pol)" "$RUNNER_TEMP/doctor.txt" | grep -F "✅"
+          grep -F "OCRmyPDF (ocr-pdf)" "$RUNNER_TEMP/doctor.txt" | grep -F "✅"
+
+      - name: Testy jednostkowe ocr-pdf (atrapy)
+        run: uv run --no-sync pytest -q tests/unit/test_ocr_pdf.py
+
+      - name: Test akceptacyjny — test_scan.pdf (prawdziwy OCR, bez pomijania)
+        env:
+          PDF2MD_EXPECT_OCR_PDF: "1"
+        run: uv run --no-sync pytest -q -rs -s -m integration tests/integration/test_ocr_pdf.py
+
+      - name: Komenda z wiersza poleceń — wynik istnieje, wejście bez zmian
+        run: |
+          before="$(sha256sum < tests/fixtures/test_scan.pdf)"
+          uv run --no-sync pdf2md ocr-pdf tests/fixtures/test_scan.pdf -o "$RUNNER_TEMP/skan-ocr.pdf" --lang pol+eng
+          test -s "$RUNNER_TEMP/skan-ocr.pdf"
+          test "$before" = "$(sha256sum < tests/fixtures/test_scan.pdf)"
+
+      - name: Audyt zależności — pip-audit (ocr-pdf)
+        run: |
+          uv export --locked --format requirements-txt --no-emit-project \
+            --extra ocr-pdf --no-emit-package chodzkos-detection > req-ocr-pdf.txt
+          uvx pip-audit -r req-ocr-pdf.txt
+
   # Instalacja serwerowa: bez dodatków i bez grupy dev. CLI ma działać, a Qt (PySide6)
   # i gui-kit nie mogą zostać zainstalowane; pdf2md-gui kończy się komunikatem instalacji.
   headless:

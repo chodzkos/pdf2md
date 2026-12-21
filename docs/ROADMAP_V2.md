@@ -152,7 +152,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E10 | Silnik LiteParse (OCRia-nano) | E04 | zrobione (PR #134) |
 | E11 | Docling: język OCR i aktualizacja | E04 | zrobione (PR #135) |
 | E12 | Marker 2.x jako dodatek, usunięcie Surya 0.17 | E08 | zrobione (PR #136) |
-| E13 | Wynik „PDF z warstwą tekstu” (OCRmyPDF) | E02 | do zrobienia |
+| E13 | Wynik „PDF z warstwą tekstu” (OCRmyPDF) | E02 | w toku |
 | E14 | Warstwa usługowa: kolejka zadań | E02 | do zrobienia |
 | E15 | API HTTP (`pdf2md serve`) | E14 | do zrobienia |
 | E16 | Aplikacja PWA | E15 | do zrobienia |

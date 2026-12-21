@@ -215,7 +215,7 @@ Domyslny lokalny model Ollama to `qwen3:14b`.
 
 ## 🤝 Współtworzenie
 
-Etapy E00–E20 i ich stan opisuje [plan rozwoju v2](docs/ROADMAP_V2.md). Wcześniejszy plan jest w [docs/ROADMAP.md](docs/ROADMAP.md). Szczegóły użycia w [docs/USAGE.md](docs/USAGE.md), pełna dokumentacja konfiguracji w [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Etapy E00–E20 i ich stan opisuje [plan rozwoju v2](docs/ROADMAP_V2.md). Wcześniejszy plan jest w [docs/ROADMAP.md](docs/ROADMAP.md). Szczegóły użycia w [docs/USAGE.md](docs/USAGE.md), pełna dokumentacja konfiguracji w [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Kolejkę zadań do pracy jako usługa (biblioteka `pdf2md.service`) opisuje [docs/SERVICE.md](docs/SERVICE.md).
 
 Przed PR-em uruchom:
 

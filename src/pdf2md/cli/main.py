@@ -76,11 +76,11 @@ from pdf2md.core.input_types import is_image_input, is_supported_input
 from pdf2md.core.quality import MissingDependencyError, require_rapidfuzz
 from pdf2md.core.registry import engine_registry, llm_registry
 from pdf2md.core.retired_engines import (
-    REPLACEMENT_ENGINE_KEY,
     RETIRED_ENGINE_NAME,
     is_legacy_config_key,
     retired_engine_cli_message,
     retired_engine_notice,
+    retired_engine_replacement,
 )
 from pdf2md.core.staging import StagedOutput, commit_output
 from pdf2md.detection.dependencies import check_all
@@ -304,7 +304,7 @@ def _engine_runnable(engine: ConversionEngine, profile: dict[str, object] | None
     """Czy TO wywołanie silnika da się wykonać (a nie: czy silnik bywa dostępny).
 
     Scan Pipeline liczy dostępność dla profilu, z którym zostanie faktycznie uruchomiony:
-    silnik OCR z profilu albo zapasowy Surya; bez profilu (`convert` bez `--profile`,
+    silnik OCR z profilu albo zapasowy Marker; bez profilu (`convert` bez `--profile`,
     `compare`) jedynym kandydatem jest silnik zapasowy. Pozostałe silniki: `is_available()`.
     """
     available_for = getattr(engine, "is_available_for", None)
@@ -423,6 +423,7 @@ def _normalize_config_key(key: str) -> str:
         "api_keys.anthropic_api_key": "anthropic_api_key",
         "api_keys.openai_api_key": "openai_api_key",
         "api_keys.gemini_api_key": "gemini_api_key",
+        "marker.marker_mode": "marker_mode",
         "marker.marker_device": "marker_device",
         "marker.marker_workers": "marker_workers",
         "marker.marker_max_pages": "marker_max_pages",
@@ -1232,7 +1233,7 @@ def convert(
 
     if not engine_available:
         detail = (
-            " — żaden silnik OCR z profilu ani zapasowy (Surya) nie jest dostępny "
+            " — żaden silnik OCR z profilu ani zapasowy (Marker) nie jest dostępny "
             "(zob. `pdf2md doctor`, docs/SCAN_PROFILES.md)"
             if is_scan_engine
             else ""
@@ -1271,7 +1272,8 @@ def convert(
             staged: StagedOutput | None = None
             try:
                 engine_options: dict[str, object] = {}
-                if selected_engine.name.lower() in {"docling", "marker"}:
+                if selected_engine.name.lower() in {"docling", "marker"} or is_scan_engine:
+                    # Scan Pipeline: katalog roboczy i ilustracje obok wyniku (nie w CWD).
                     engine_options["output_path"] = str(output_path)
                 # defer_commit: dokument zapisuje dopiero _export_result — obrazy silnika
                 # (Docling) czekają w katalogu tymczasowym i wchodzą razem z dokumentem.
@@ -2068,13 +2070,13 @@ def scan(
     if found_engine is None:
         raise CliError("Silnik Scan Pipeline nie jest zarejestrowany.", "engine_unavailable")
     engine: ConversionEngine = found_engine
-    # Dostępność liczona dla WYBRANEGO profilu: silnik OCR z profilu albo zapasowy (Surya).
+    # Dostępność liczona dla WYBRANEGO profilu: silnik OCR z profilu albo zapasowy (Marker).
     available_for = getattr(engine, "is_available_for", None)
     available = available_for(profile_data) if callable(available_for) else engine.is_available()
     if not available:
         raise CliError(
             f"Silnik Scan Pipeline nie jest dostępny — żaden silnik OCR z profilu '{prof.name}' "
-            "ani zapasowy (Surya) nie jest dostępny (zob. `pdf2md doctor`, INSTALL.md).",
+            "ani zapasowy (Marker) nie jest dostępny (zob. `pdf2md doctor`, INSTALL.md).",
             "engine_unavailable",
         )
     # Tylko jawnie podane flagi trafiają do silnika — brak flagi nie nadpisuje profilu.
@@ -2349,7 +2351,7 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
         if notice is not None:
             raise click.ClickException(
                 f"{notice} Ustaw inny silnik, np. "
-                f"`pdf2md config set default_engine {REPLACEMENT_ENGINE_KEY}`."
+                f"`pdf2md config set default_engine {retired_engine_replacement(value)}`."
             )
     if field_name == MINERU_TIER_ALIAS:
         # Stara nazwa (alias do 2.0): zapisujemy pod nową, z przeniesieniem `pipeline` → `basic`.

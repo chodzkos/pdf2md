@@ -27,6 +27,10 @@ from pdf2md.core.retired_engines import (
     REPLACEMENT_ENGINE_KEY,
     RETIRED_ENGINE_KEY,
     RETIRED_ENGINE_NAME,
+    SURYA_ENGINE_KEY,
+    SURYA_ENGINE_NAME,
+    SURYA_REPLACEMENT_ENGINE_KEY,
+    retired_engine_notice,
 )
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 
@@ -95,7 +99,7 @@ def engines(monkeypatch: pytest.MonkeyPatch) -> list[RecordingEngine]:
     """Rejestr z samymi atrapami: zamiennik, silnik lokalny i silnik tekstowy."""
     import pdf2md.engines  # noqa: F401 — rejestracja prawdziwych silników PRZED podmianą listy
 
-    fakes = [RecordingEngine("PaddleOCR-VL"), RecordingEngine("Surya"), RecordingEngine("Tekst")]
+    fakes = [RecordingEngine("PaddleOCR-VL"), RecordingEngine("Marker"), RecordingEngine("Tekst")]
     monkeypatch.setattr(engine_registry, "_engines", list(fakes))
     monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False, **_: None)
     return fakes
@@ -368,3 +372,115 @@ def test_scan_profile_with_retired_engine_names_replacement(spelling: str) -> No
     with pytest.raises(ProfileError) as excinfo:
         resolve_ocr_engine_key(spelling)
     _assert_actionable(str(excinfo.value))
+
+
+# --- E12: samodzielny silnik Surya 0.17 ----------------------------------------------------
+
+#: Spellingi, którymi użytkownik mógł wskazać usuniętą Surya.
+SURYA_SPELLINGS = (SURYA_ENGINE_KEY, SURYA_ENGINE_NAME, SURYA_ENGINE_KEY.upper(), "Surya 0.17")
+
+
+def _assert_surya_actionable(message: str) -> None:
+    assert SURYA_ENGINE_NAME in message
+    assert f"'{SURYA_REPLACEMENT_ENGINE_KEY}'" in message
+    assert "uv sync --extra marker" in message
+    assert RETIRED_ENGINE_NAME not in message  # komunikat o Surya, nie o silniku z E05
+
+
+def test_surya_is_not_registered_nor_in_catalog() -> None:
+    import pdf2md.engines  # noqa: F401
+    from pdf2md.scan.profiles import scan_ocr_engine_keys
+
+    assert catalog_entry(SURYA_ENGINE_KEY) is None
+    assert all(item["key"] != SURYA_ENGINE_KEY for item in ENGINE_CATALOG)
+    assert SURYA_ENGINE_KEY not in scan_ocr_engine_keys()
+    for engine in engine_registry.get_all():
+        assert "surya" not in engine.name.lower()
+
+
+def test_surya_package_is_not_referenced_by_catalog() -> None:
+    """Żaden wpis katalogu nie każe instalować samodzielnej Surya."""
+    for item in ENGINE_CATALOG:
+        assert item["package"] != "surya-ocr", item["key"]
+        assert "surya-ocr" not in str(item["hint"]), item["key"]
+
+
+@pytest.mark.parametrize("spelling", SURYA_SPELLINGS)
+def test_surya_notice_names_marker_not_e05_engine(spelling: str) -> None:
+    notice = retired_engine_notice(spelling)
+    assert notice is not None
+    _assert_surya_actionable(notice)
+
+
+@pytest.mark.parametrize("name", ["Surya OCR", "suryaa", "sur", "marker"])
+def test_similar_names_are_not_treated_as_retired_surya(name: str) -> None:
+    assert retired_engine_notice(name) is None
+
+
+@pytest.mark.parametrize("spelling", SURYA_SPELLINGS)
+def test_convert_explicit_surya_is_rejected_with_marker_hint(
+    config_file: Path, engines: list[RecordingEngine], tmp_path: Path, spelling: str
+) -> None:
+    config_file.write_text('[conversion]\ndefault_engine = "Tekst"\n', encoding="utf-8")
+    (pdf,) = _pdfs(tmp_path, "a.pdf")
+
+    result = _run("convert", str(pdf), "--engine", spelling, "--json")
+
+    assert result.exit_code == 2
+    error = _payload(result)["error"]
+    assert error["code"] == "retired_engine"
+    _assert_surya_actionable(error["message"])
+    assert f"--engine {SURYA_REPLACEMENT_ENGINE_KEY}" in error["message"]
+    assert all(engine.calls == [] for engine in engines)  # Marker nie jest podstawiany po cichu
+
+
+def test_convert_with_surya_default_fails_and_converts_nothing(
+    config_file: Path, engines: list[RecordingEngine], tmp_path: Path
+) -> None:
+    config_file.write_text(
+        f'[conversion]\ndefault_engine = "{SURYA_ENGINE_KEY}"\n', encoding="utf-8"
+    )
+    (pdf,) = _pdfs(tmp_path, "a.pdf")
+
+    result = _run("convert", str(pdf), "--json")
+
+    assert result.exit_code == 2
+    message = _payload(result)["error"]["message"]
+    _assert_surya_actionable(message)
+    assert f"pdf2md config set default_engine {SURYA_REPLACEMENT_ENGINE_KEY}" in message
+    assert all(engine.calls == [] for engine in engines)
+    assert not pdf.with_suffix(".md").exists()
+
+
+def test_config_set_rejects_surya_as_default_with_marker_hint(
+    config_file: Path, engines: list[RecordingEngine]
+) -> None:
+    config_file.write_text('[conversion]\ndefault_engine = "Tekst"\n', encoding="utf-8")
+    before = config_file.read_bytes()
+
+    result = _run("config", "set", "default_engine", SURYA_ENGINE_KEY)
+
+    assert result.exit_code != 0
+    assert f"config set default_engine {SURYA_REPLACEMENT_ENGINE_KEY}" in result.output
+    assert config_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("field", ["engine", "primary", "secondary"])
+def test_scan_profile_with_surya_names_marker(field: str) -> None:
+    from pdf2md.scan.profiles import ProfileError, validate_scan_profile
+
+    ocr: dict[str, object] = {"primary": "paddleocr-vl", field: SURYA_ENGINE_KEY}
+    if field == "engine":
+        ocr = {"engine": SURYA_ENGINE_KEY}
+    with pytest.raises(ProfileError) as excinfo:
+        validate_scan_profile({"ocr": ocr})
+    _assert_surya_actionable(str(excinfo.value))
+
+
+def test_e05_notice_points_to_marker_as_local_replacement() -> None:
+    """Zamiennik lokalny silnika z E05 to teraz Marker (Surya 0.17 usunięta w E12)."""
+    notice = retired_engine_notice(RETIRED_ENGINE_KEY)
+    assert notice is not None
+    assert LOCAL_REPLACEMENT_ENGINE_KEY == "marker"
+    assert f"'{LOCAL_REPLACEMENT_ENGINE_KEY}'" in notice
+    assert "'surya'" not in notice

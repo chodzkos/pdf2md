@@ -165,7 +165,7 @@ def _local_setup(
     monkeypatch: pytest.MonkeyPatch, *, ollama_available: bool = True
 ) -> tuple[FakeOCR, Providers]:
     paddle = FakeOCR("PaddleOCR-VL")
-    _install_engines(monkeypatch, paddle, FakeOCR("Surya", available=False))
+    _install_engines(monkeypatch, paddle, FakeOCR("Marker", available=False))
     return paddle, _install_providers(monkeypatch, ollama_available=ollama_available)
 
 
@@ -182,13 +182,13 @@ def _warning_text(result: ConversionResult) -> str:
 # ── dostępność pipeline'u ────────────────────────────────────────────────────
 
 
-def test_pipeline_available_without_surya_when_other_ocr_available(
+def test_pipeline_available_without_fallback_when_other_ocr_available(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """DoD: brak Surya + dostępny inny OCR → pipeline dostępny."""
+    """DoD E03: brak silnika zapasowego (do E12 Surya, teraz Marker) + inny OCR → dostępny."""
     _install_engines(
         monkeypatch,
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
         FakeOCR("PaddleOCR-VL"),
         ScanPipelineEngine(),
     )
@@ -198,12 +198,26 @@ def test_pipeline_available_without_surya_when_other_ocr_available(
     assert engine.is_available_for(_profile("balanced")) is True
 
 
+def test_fallback_engine_is_marker_even_outside_registry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E12: zapasowym silnikiem jest Marker (dodatek `marker`), nie usunięta Surya 0.17."""
+    from pdf2md.engines.marker_engine import MarkerEngine
+
+    _install_engines(monkeypatch)  # pusty rejestr
+
+    assert profiles.FALLBACK_OCR_ENGINE == "marker"
+    assert not is_retired_engine(profiles.FALLBACK_OCR_ENGINE)
+    assert isinstance(ScanPipelineEngine()._default_ocr_engine(), MarkerEngine)
+    assert ScanPipelineEngine()._candidate_ocr_keys({}) == ["marker"]
+
+
 def test_pipeline_unavailable_when_no_ocr_engine_available(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _install_engines(
         monkeypatch,
-        FakeOCR("Surya", available=False),
+        FakeOCR("Marker", available=False),
         FakeOCR("PaddleOCR-VL", available=False),
         ScanPipelineEngine(),
     )
@@ -219,7 +233,7 @@ def test_pipeline_availability_ignores_itself_and_non_ocr_engines(
     """Sam pipeline ani silnik bez OCR (PyMuPDF4LLM) nie czynią pipeline'u dostępnym."""
     text_only = FakeOCR("PyMuPDF4LLM")
     _install_engines(
-        monkeypatch, text_only, FakeOCR("Surya", available=False), ScanPipelineEngine()
+        monkeypatch, text_only, FakeOCR("Marker", available=False), ScanPipelineEngine()
     )
 
     assert ScanPipelineEngine().is_available() is False
@@ -229,13 +243,13 @@ def test_availability_for_profile_needs_profile_engine_or_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Dla profilu liczy się silnik z profilu albo zapasowy — nie dowolny inny."""
-    _install_engines(monkeypatch, FakeOCR("Docling"), FakeOCR("Surya", available=False))
+    _install_engines(monkeypatch, FakeOCR("Docling"), FakeOCR("Marker", available=False))
     engine = ScanPipelineEngine()
 
-    assert engine.is_available_for(_profile("balanced")) is False  # paddleocr-vl + surya: brak
+    assert engine.is_available_for(_profile("balanced")) is False  # paddleocr-vl + marker: brak
     assert engine.is_available_for(_profile("balanced", ocr={"engine": "docling"})) is True
 
-    _install_engines(monkeypatch, FakeOCR("Surya"))
+    _install_engines(monkeypatch, FakeOCR("Marker"))
     assert engine.is_available_for(_profile("balanced")) is True  # zapasowy
 
 
@@ -268,9 +282,10 @@ def test_unknown_or_prefix_engine_name_is_error_with_valid_list(
 
     message = str(excinfo.value)
     assert bad_name in message
-    for valid in ("paddleocr-vl", "surya", "marker", "docling", "mineru"):
+    for valid in ("paddleocr-vl", "vlm-endpoint", "marker", "docling", "mineru"):
         assert valid in message
     assert "scan-pipeline" not in message
+    assert "'surya'" not in message and ", surya" not in message  # usunięta (E12)
     assert paddle.calls == []
     assert not (tmp_path / "out").exists() or not list((tmp_path / "out").iterdir())
 
@@ -297,27 +312,27 @@ def test_paddleocr_alias_maps_to_paddleocr_vl_with_warning(
     assert "paddleocr" in warnings and "paddleocr-vl" in warnings and "alias" in warnings.lower()
 
 
-def test_unavailable_profile_engine_falls_back_to_surya_with_warning(
+def test_unavailable_profile_engine_falls_back_to_marker_with_warning(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     paddle = FakeOCR("PaddleOCR-VL", available=False)
-    surya = FakeOCR("Surya")
-    _install_engines(monkeypatch, paddle, surya)
+    marker = FakeOCR("Marker")
+    _install_engines(monkeypatch, paddle, marker)
     _install_providers(monkeypatch)
 
     result = _convert(tmp_path, profile=_profile("balanced"))
 
     assert paddle.calls == []
-    assert len(surya.calls) == 1
-    assert "paddleocr-vl" in _warning_text(result) and "surya" in _warning_text(result)
+    assert len(marker.calls) == 1
+    assert "paddleocr-vl" in _warning_text(result) and "marker" in _warning_text(result)
 
 
 def test_secondary_engine_is_tried_before_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     docling = FakeOCR("Docling")
-    surya = FakeOCR("Surya")
-    _install_engines(monkeypatch, FakeOCR("PaddleOCR-VL", available=False), docling, surya)
+    marker = FakeOCR("Marker")
+    _install_engines(monkeypatch, FakeOCR("PaddleOCR-VL", available=False), docling, marker)
     _install_providers(monkeypatch)
 
     _convert(
@@ -326,18 +341,18 @@ def test_secondary_engine_is_tried_before_fallback(
     )
 
     assert len(docling.calls) == 1
-    assert surya.calls == []
+    assert marker.calls == []
 
 
 def test_no_ocr_engine_available_is_clear_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _install_engines(
-        monkeypatch, FakeOCR("PaddleOCR-VL", available=False), FakeOCR("Surya", available=False)
+        monkeypatch, FakeOCR("PaddleOCR-VL", available=False), FakeOCR("Marker", available=False)
     )
     _install_providers(monkeypatch)
 
-    with pytest.raises(RuntimeError, match=r"paddleocr-vl.*surya"):
+    with pytest.raises(RuntimeError, match=r"paddleocr-vl.*marker"):
         _convert(tmp_path, profile=_profile("balanced"))
 
 
@@ -388,7 +403,7 @@ def test_llm_cleanup_disabled_means_no_correction(
 
 def test_no_profile_means_no_llm_at_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bez profilu i bez flagi nie jest brany „pierwszy dostępny" dostawca."""
-    _install_engines(monkeypatch, FakeOCR("Surya"))
+    _install_engines(monkeypatch, FakeOCR("Marker"))
     providers = _install_providers(monkeypatch)
 
     result = _convert(tmp_path)
@@ -590,7 +605,7 @@ def _cli_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, ollama_available: bool = True
 ) -> tuple[Path, FakeOCR, Providers]:
     paddle = FakeOCR("PaddleOCR-VL")
-    _install_engines(monkeypatch, paddle, FakeOCR("Surya", available=False), ScanPipelineEngine())
+    _install_engines(monkeypatch, paddle, FakeOCR("Marker", available=False), ScanPipelineEngine())
     providers = _install_providers(monkeypatch, ollama_available=ollama_available)
     pdf = tmp_path / "skan.pdf"
     pdf.write_bytes(SCAN_PDF.read_bytes())
@@ -685,7 +700,7 @@ def test_cli_scan_unknown_engine_in_profile_is_usage_error_with_list(
 
     assert result.exit_code == 2
     assert "paddle" in result.output and "paddleocr-vl" in result.output
-    assert "surya" in result.output
+    assert "marker" in result.output
     assert paddle.calls == []
 
 
@@ -724,7 +739,7 @@ def test_cli_convert_scan_pipeline_without_profile_uses_no_llm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     pdf, _, providers = _cli_setup(tmp_path, monkeypatch)
-    _install_engines(monkeypatch, FakeOCR("Surya"), ScanPipelineEngine())
+    _install_engines(monkeypatch, FakeOCR("Marker"), ScanPipelineEngine())
 
     result = _run("convert", str(pdf), "-e", "scan-pipeline", "-o", str(tmp_path / "wynik.md"))
 

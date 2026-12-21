@@ -178,7 +178,7 @@ def test_scan_pipeline_worker_passes_selected_profile_and_stays_local(
 
     monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
     paddle = FakeOCR("PaddleOCR-VL")
-    _install_engines(monkeypatch, paddle, FakeOCR("Surya", available=False))
+    _install_engines(monkeypatch, paddle, FakeOCR("Marker", available=False))
     providers = _install_providers(monkeypatch, ollama_available=False)
     pdf = tmp_path / "scan.pdf"
     pdf.write_bytes(b"%PDF-1.7\n%%EOF\n")

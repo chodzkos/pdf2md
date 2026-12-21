@@ -7,7 +7,8 @@ eksport. WYMUSZA sekwencję VRAM: cały OCR z załadowanym modelem wizyjnym, pot
 Wybór silnika OCR i dostawcy korekty (E03):
 
 - silnik OCR: wyłącznie po kluczu katalogu (``ocr.engine``/``ocr.primary``, potem
-  ``ocr.secondary``), na końcu silnik zapasowy Surya; nieznana nazwa → ``ProfileError``;
+  ``ocr.secondary``), na końcu silnik zapasowy Marker (dodatek ``marker``, do E12 była nim
+  Surya 0.17); nieznana nazwa → ``ProfileError``;
 - korekta LLM: sterowana sekcją ``llm_cleanup`` profilu albo jawnym ``llm_provider``; dostawca
   niedostępny → brak korekty z ostrzeżeniem. Nigdy nie jest brany „pierwszy dostępny" dostawca,
   więc dostawca chmurowy działa tylko wtedy, gdy profil albo flaga wskazuje go wprost.
@@ -40,24 +41,28 @@ class ScanPipelineEngine(ConversionEngine):
     description = "Skan książki → preprocessing, VLM-OCR, korekta LLM, składanie, EPUB"
     supports_ocr = True
     supports_llm = True
-    requires_gpu = True
+    #: GPU zależy od silnika OCR z profilu; zapasowy Marker (tryb fast) działa na CPU.
+    requires_gpu = False
     accepts_allow_empty = True
     #: Silnik przyjmuje ``profile``/``llm_provider``/``llm_model`` i sam steruje korektą LLM —
     #: wołający (CLI/GUI) nie uruchamia dla niego generycznego post-processingu.
     accepts_scan_profile = True
+    #: Z ``output_path`` (``convert``) ilustracje czekają w ``ConversionResult.staged_output``
+    #: na zapis dokumentu przez wołającego — patrz ``_run_pipeline``.
+    supports_deferred_output = True
 
     def is_available(self) -> bool:
         """Dostępny, gdy dostępny jest dowolny silnik OCR, którego pipeline może użyć.
 
         Bez profilu nie wiadomo, który silnik zostanie wskazany, więc liczy się każdy silnik
-        OCR z katalogu (w tym zapasowy Surya). Dla konkretnego profilu: ``is_available_for``.
+        OCR z katalogu (w tym zapasowy Marker). Dla konkretnego profilu: ``is_available_for``.
         """
         from pdf2md.scan.profiles import scan_ocr_engine_keys
 
         return any(self._ocr_key_available(key) for key in scan_ocr_engine_keys())
 
     def is_available_for(self, profile: Mapping[str, object] | None) -> bool:
-        """Dostępny dla profilu: dowolny silnik OCR z profilu albo zapasowy (Surya).
+        """Dostępny dla profilu: dowolny silnik OCR z profilu albo zapasowy (Marker).
 
         Nieznana nazwa silnika w profilu → ``ProfileError`` z listą poprawnych kluczy.
         """
@@ -118,10 +123,84 @@ class ScanPipelineEngine(ConversionEngine):
         allow_empty = bool(kwargs.pop("allow_empty", False))
         should_cancel = cast("Callable[[], bool] | None", kwargs.pop("should_cancel", None))
 
+        # ``output_dir`` (``scan``, GUI z profilem): zestaw książki w tym katalogu; puste
+        # albo ``None`` znaczy to samo co brak. Bez niego, z ``output_path`` (``convert``):
+        # jeden dokument z ilustracjami obok — katalog roboczy nigdy nie trafia wtedy do CWD.
+        # Dokument zapisuje wołający (``defer_commit``) albo ten silnik.
         output_dir = kwargs.pop("output_dir", None)
-        out_base = Path(str(output_dir)) if output_dir else Path.cwd()
+        output_path = kwargs.pop("output_path", None)
+        defer_commit = bool(kwargs.pop("defer_commit", False))
+        document_path = Path(str(output_path)) if output_path else None
+        book_set = bool(output_dir) or document_path is None
+        if output_dir:
+            out_base = Path(str(output_dir))
+        else:
+            out_base = document_path.parent if document_path is not None else Path.cwd()
         out_base.mkdir(parents=True, exist_ok=True)
         work_dir = Path(tempfile.mkdtemp(prefix="pdf2md_scanpipe_", dir=str(out_base)))
+        try:
+            return self._run_pipeline(
+                pdf_path,
+                work_dir,
+                out_base=out_base,
+                book_set=book_set,
+                document_path=document_path,
+                defer_commit=defer_commit,
+                ocr_engine=ocr_engine,
+                llm_provider=llm_provider,
+                usage=usage,
+                profile=profile,
+                warnings=warnings,
+                dpi=dpi,
+                batch_size=batch_size,
+                keep_work=keep_work,
+                allow_empty=allow_empty,
+                should_cancel=should_cancel,
+                start=start,
+                kwargs=kwargs,
+            )
+        except BaseException:
+            # Anulowanie (ConversionCancelled) albo błąd na dowolnym etapie: katalog roboczy
+            # znika, chyba że --keep-work. Poprzednie wyniki chroni publikacja zestawem.
+            if keep_work:
+                logger.info(f"ScanPipeline: zachowuję katalog roboczy (--keep-work): {work_dir}")
+            else:
+                cleanup_work_dir(str(work_dir))
+            raise
+
+    def _run_pipeline(
+        self,
+        pdf_path: str,
+        work_dir: Path,
+        *,
+        out_base: Path,
+        book_set: bool,
+        document_path: Path | None,
+        defer_commit: bool,
+        ocr_engine: ConversionEngine,
+        llm_provider: Any,
+        usage: CorrectionUsage,
+        profile: dict[str, object],
+        warnings: list[str],
+        dpi: int,
+        batch_size: int,
+        keep_work: bool,
+        allow_empty: bool,
+        should_cancel: Callable[[], bool] | None,
+        start: float,
+        kwargs: dict[str, object],
+    ) -> ConversionResult:
+        """OCR → korekta → walidacja → składanie → eksport w istniejącym ``work_dir``.
+
+        Bez ``book_set`` (``convert``) wynikiem jest jeden dokument ``document_path``: bez
+        book.md, EPUB-u i raportu, ilustracje w zestawie ``StagedOutput`` obok dokumentu.
+        Z ``book_set`` (``scan``, GUI, jawne ``output_dir``) book.md, raport, EPUB i ilustracje
+        powstają w ``out_base`` jako zestaw publikowany naraz — błąd publikacji wycofuje
+        wszystko, więc poprzedni wynik zostaje bajt w bajt. Gdy podano też ``document_path``,
+        dokument dostaje Markdown książki z odnośnikami ilustracji wskazującymi pliki zestawu
+        i jest zatwierdzany razem z nim (``commit_output``).
+        """
+        from pdf2md.scan.preprocessing import cleanup_work_dir
 
         # --- 1. OCR (VLM załadowany) → md_pages; VLMEngine.convert robi unload w finally ---
         logger.info(f"ScanPipeline: OCR silnikiem {getattr(ocr_engine, 'name', ocr_engine)}")
@@ -138,10 +217,7 @@ class ScanPipelineEngine(ConversionEngine):
         # osobny, odzyskiwalny przypadek i idą dalej z ostrzeżeniami.
         fatal_error = ocr_result.metadata.get("error")
         if fatal_error:
-            if keep_work:
-                logger.info(f"ScanPipeline: zachowuję katalog roboczy (--keep-work): {work_dir}")
-            else:
-                cleanup_work_dir(str(work_dir))
+            # Katalog roboczy sprząta (albo zachowuje przy --keep-work) `convert`.
             from pdf2md.core.converter import ConversionError
 
             raise ConversionError(f"ScanPipeline: błąd silnika OCR — {fatal_error}")
@@ -187,14 +263,21 @@ class ScanPipelineEngine(ConversionEngine):
         # --- 5a. Pusty wynik (E02): bez allow_empty NIC nie eksportujemy — istniejące
         # book.md/book.epub/report.html z poprzedniego przebiegu zostają nietknięte. ---
         from pdf2md.core.converter import empty_output_warning
+        from pdf2md.core.staging import StagedOutput, atomic_write_text, commit_output
         from pdf2md.scan.export import (
+            collect_local_images,
+            document_images_dir,
             export_epub,
             export_markdown,
             export_quality_report,
+            rebase_images,
+            relocate_images,
             render_markdown,
+            stage_images,
         )
 
-        book_is_empty = not render_markdown(chapters).strip()
+        book_markdown = render_markdown(chapters)
+        book_is_empty = not book_markdown.strip()
         if book_is_empty and not allow_empty:
             logger.warning("ScanPipeline: pusty wynik — pomijam eksport (book.md/EPUB/raport)")
             if keep_work:
@@ -228,34 +311,92 @@ class ScanPipelineEngine(ConversionEngine):
         want_report = bool(output_cfg.get("quality_report") or output_cfg.get("html_report", True))
 
         metadata = self._book_metadata(pdf_path, chapters, kwargs)
-        book_md = export_markdown(chapters, out_base / "book.md")
-        report = (
-            export_quality_report(validation_results, out_base / "report.html")
-            if want_report
-            else ""
-        )
+        # Ilustracje silnika OCR (np. Marker: work/images/*.png) — tylko odnośniki względne
+        # wewnątrz katalogu roboczego; kopiowane do zestawu (``scan``: pod tym samym celem,
+        # ``convert``: do ``<nazwa>_images/``), zanim katalog roboczy zostanie usunięty.
+        book_images = collect_local_images(book_markdown, work_dir)
+        staged_output: StagedOutput | None = None
+        book_md = report = epub_path = ""
         epub_ok = False
-        epub_path = ""
-        if want_epub:
+        if document_path is not None and not book_set:
+            # `convert`: jedynym dokumentem jest `output_path` — book.md/EPUB/raport nie
+            # powstają (inaczej dwóch pisarzy i obce pliki obok wyniku). Ilustracje czekają
+            # w zestawie i wchodzą razem z dokumentem (commit_output) — w katalogu
+            # `<nazwa>_images/` pod nazwami z treści, więc inny dokument w tym samym
+            # katalogu (także ten sam stem z innym rozszerzeniem) ich nie nadpisze.
+            markdown, document_images = relocate_images(
+                book_markdown, book_images, document_images_dir(document_path)
+            )
+            staged = StagedOutput(document_path.parent, exclude=(document_path.name,))
             try:
-                epub_path = export_epub(chapters, metadata, out_base / "book.epub")
-                epub_ok = True
-            except Exception as exc:
-                logger.error(f"ScanPipeline: budowa EPUB nie powiodła się: {exc}")
+                stage_images(document_images, staged)
+                if defer_commit:
+                    staged_output = staged
+                else:
+                    target, text = document_path, markdown
+                    commit_output(staged, lambda: atomic_write_text(target, text))
+                    book_md = str(document_path)
+            except BaseException:
+                staged.discard()
+                raise
+            build_ok = True
+        else:
+            # `scan`/GUI: book.md, raport, EPUB i ilustracje jako jeden zestaw — publikacja
+            # naraz, a jej błąd (np. plik `images`, katalog pod nazwą ilustracji) wycofuje
+            # wszystko: poprzednie wyniki i pliki towarzyszące zostają bajt w bajt.
+            staged = StagedOutput(out_base)
+            try:
+                staged_md = Path(export_markdown(chapters, staged.path_for("book.md")))
+                stage_images(book_images, staged)
+                if want_report:
+                    export_quality_report(validation_results, staged.path_for("report.html"))
+                    report = str(out_base / "report.html")
+                if want_epub:
+                    try:
+                        epub_images = {ref: path.read_bytes() for ref, path in book_images.items()}
+                        export_epub(chapters, metadata, staged.path_for("book.epub"), epub_images)
+                        epub_path = str(out_base / "book.epub")
+                        epub_ok = True
+                    except OSError:
+                        # Błąd zapisu EPUB-u przerywa cały zestaw: nic nie jest publikowane,
+                        # poprzednie wyniki zostają, a `scan` kończy się `io_error`.
+                        raise
+                    except Exception as exc:
+                        # Jak dotąd: brak/awaria opcjonalnego ebooklib nie blokuje book.md
+                        # i raportu; katalog roboczy zostaje (build_ok=False).
+                        logger.error(f"ScanPipeline: budowa EPUB nie powiodła się: {exc}")
+                        staged.path_for("book.epub").unlink(missing_ok=True)
+                markdown = staged_md.read_text(encoding="utf-8")
+                if document_path is None:
+                    staged.commit()
+                else:
+                    # Jawne `output_dir` i `output_path`: dokument poza katalogiem zestawu
+                    # wskazuje ilustracje zestawu (w tym samym katalogu odnośniki bez zmian)
+                    # i wchodzi razem z zestawem — błąd jego zapisu wycofuje publikację.
+                    markdown = rebase_images(markdown, book_images, out_base, document_path.parent)
+                    if defer_commit:
+                        staged_output = staged
+                    else:
+                        target, text = document_path, markdown
+                        commit_output(staged, lambda: atomic_write_text(target, text))
+            except BaseException:
+                staged.discard()
+                raise
+            book_md = str(out_base / "book.md")
+            build_ok = epub_ok or not want_epub
 
         # --- 7. Sprzątanie work/ po udanym buildzie (EPUB lub MD gdy EPUB wyłączony) ---
-        build_ok = epub_ok or not want_epub
         if build_ok and not keep_work:
             cleanup_work_dir(str(work_dir))
         elif keep_work:
             logger.info(f"ScanPipeline: zachowuję katalog roboczy (--keep-work): {work_dir}")
 
-        markdown = Path(book_md).read_text(encoding="utf-8")
         result = ConversionResult(
             markdown=markdown,
             engine_used=self.name,
             pages=source_pages,
             warnings=list(warnings),
+            staged_output=staged_output,
             metadata={
                 "source": str(pdf_path),
                 "book_md_path": book_md,
@@ -284,15 +425,15 @@ class ScanPipelineEngine(ConversionEngine):
         warnings.append(message)
 
     def _default_ocr_engine(self) -> ConversionEngine:
-        """Silnik zapasowy (Surya) — z rejestru, a poza nim świeża instancja."""
+        """Silnik zapasowy (Marker) — z rejestru, a poza nim świeża instancja."""
         from pdf2md.scan.profiles import FALLBACK_OCR_ENGINE
 
         registered = self._engine_for_key(FALLBACK_OCR_ENGINE)
         if registered is not None:
             return registered
-        from pdf2md.engines.surya_engine import SuryaEngine
+        from pdf2md.engines.marker_engine import MarkerEngine
 
-        return SuryaEngine()
+        return MarkerEngine()
 
     def _engine_for_key(self, key: str) -> ConversionEngine | None:
         """Zarejestrowany silnik dla klucza katalogu (dokładna nazwa z katalogu, bez prefiksów)."""
@@ -337,7 +478,7 @@ class ScanPipelineEngine(ConversionEngine):
     def _select_ocr_engine(
         self, explicit: object, profile: dict[str, object], warnings: list[str]
     ) -> ConversionEngine:
-        """Silnik OCR: jawny obiekt → silniki z profilu (po kluczu katalogu) → zapasowy Surya.
+        """Silnik OCR: jawny obiekt → silniki z profilu (po kluczu katalogu) → zapasowy Marker.
 
         Nieznana nazwa → ``ProfileError``; żaden kandydat niedostępny → ``RuntimeError``.
         """

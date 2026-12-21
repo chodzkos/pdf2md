@@ -31,7 +31,6 @@ dependencies = [
     "click>=8.4.2",
     # security floor: CVE fix (pip-audit). Do 12.2.0: CVE-2026-25990/40192/42310/42311 +
     # PYSEC-2026-165. 12.3.0 domyka kolejne 8 advisory pillow (PYSEC-2026-2253..2257/3451..3453).
-    # Cap pillow<11 z marker-pdf/surya-ocr nadpisany w [tool.uv] niżej.
     "Pillow>=12.3",
     "pypdf>=6.21.4",
     "pyyaml>=6.0",
@@ -66,8 +65,12 @@ ocr-lite = [
 images = [
     "pymupdf>=1.27",
 ]
+# Marker 2.x (E12): osobny dodatek, poza engines-core. Kod Apache-2.0; wagi modeli Datalab
+# (Indra ONNX, Surya 2.5) na zmodyfikowanej AI Pubs OpenRAIL-M — zob. docs/ENGINES.md.
+# Surya (surya-ocr 0.24) przychodzi tu jako zależność Markera; samodzielny silnik `surya`
+# (Surya 0.17) został usunięty.
 marker = [
-    "marker-pdf>=1.10,<2",
+    "marker-pdf>=2.2,<3",
 ]
 docling = [
     "docling>=2.159.1,<3",
@@ -75,12 +78,11 @@ docling = [
 engines-core = [
     "pymupdf4llm>=2.2",
     "pymupdf>=2.2",
-    "marker-pdf>=1.10,<2",
     "docling>=2.159.1,<3",
     "ebooklib>=0.18",
     "markdown-it-py>=4.2",
     "Pillow>=12.3",
-    # torch/torchvision zadeklarowane JAWNIE (mimo że ciągną je marker-pdf/surya):
+    # torch/torchvision zadeklarowane JAWNIE (mimo że ciągnie je docling):
     # [tool.uv.sources] łapie tylko zadeklarowane pakiety, nie transitive — bez tego
     # źródło cu130 jest ignorowane i Windows dostaje wariant +cpu z PyPI.
     "torch>=2.12",
@@ -175,7 +177,6 @@ module = [
     "pymupdf.*",
     "numpy",
     "numpy.*",
-    "surya.*",
     "paddleocr",
     "paddleocr.*",
     "PIL",
@@ -216,12 +217,6 @@ exclude_lines = [
     "if TYPE_CHECKING:",
     "if __name__ == .__main__.:",
 ]
-
-[tool.uv]
-# marker-pdf i surya-ocr pinują pillow<11; CI (engines-smoke) i testy lokalne przechodzą
-# na 12.3 — override zamiast ignore-vuln na niezałatane CVE w parserze obrazów.
-# Weryfikować przy każdym podbiciu marker/surya.
-override-dependencies = ["pillow>=12.3"]
 
 [tool.uv.sources]
 # Piny SHA zamiast tagów: tag jest mutowalny (można go przesunąć), SHA nie.

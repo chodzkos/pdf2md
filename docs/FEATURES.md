@@ -317,6 +317,11 @@ ENTRYPOINT ["pdf2md"]
 **Publikacja:** GitHub Container Registry (ghcr.io)
 
 ### F19 — Surya 2.0 jako izolowany silnik VLM-OCR
+
+> **Stan po E12 (v2):** samodzielny silnik `surya` (Surya 0.17) został usunięty. Surya 2.x jest
+> teraz używana przez Marker 2.x w trybie `balanced` (lokalny serwer inferencji uruchamiany przez
+> Markera); osobny serwer VLM zgodny z OpenAI obsłuży silnik `vlm-endpoint`. Opis niżej jest
+> historyczny — zob. [ENGINES.md](ENGINES.md).
 **Opis:** Surya 2.0 (`datalab-to/surya`, v0.20+) to przebudowa w pojedynczy VLM ~650M (OCR + layout
 + tabele), serwowany przez vllm (GPU) lub llama.cpp (CPU / Apple Silicon), SOTA w klasie <3B
 (~83% w publicznym benchmarku OCR dokumentów). Wpięcie jako **silnik-usługa** (klient HTTP, jak PaddleOCR-VL — `is_available()`

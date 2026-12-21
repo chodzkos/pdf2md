@@ -3,9 +3,8 @@
 | Silnik | Typ dokumentu | OCR | Grupa |
 | --- | --- | --- | --- |
 | PyMuPDF4LLM | Natywne PDF; z dodatkiem `ocr-lite` również skany na CPU (RapidOCR) | Tylko z `ocr-lite` | główne |
-| Marker | Skany, dokumenty mieszane, trudniejszy layout; opcjonalny LLM | Tak (CPU) | główne |
+| Marker 2.x | Skany, dokumenty mieszane, trudniejszy layout; opcjonalny LLM | Tak (CPU w trybie `fast`) | dodatek `marker` |
 | Docling | Tabele, dokumenty biznesowe, struktura, RAG | Tak | główne |
-| Surya | Layout + OCR + reading order, GPU, in-process | Tak | GPU (też Windows) |
 | MinerU | Artykuły naukowe, CJK, wielokolumnowe układy | Tak | izolowany; poziom `basic` na CPU (też Windows) |
 | PaddleOCR-VL | Wielojęzyczny VLM-OCR (serwer vLLM); alias `vlm-endpoint` | Tak | izolowany — Linux/WSL |
 | VLM Endpoint (`vlm-endpoint`) | Klient własnego serwera VLM-OCR zgodnego z OpenAI (PaddleOCR-VL, DeepSeek-OCR, Chandra) | Tak | silnik-usługa |
@@ -21,6 +20,15 @@ do użytku osobistego i komercyjnie dla organizacji poniżej $2M rocznego przych
 łącznego finansowania; powyżej progów i w produktach konkurujących z LlamaParse/LlamaCloud
 potrzebna jest licencja komercyjna. Dokładne brzmienie: `docs/ENGINES.md` i
 https://huggingface.co/llamaindex/OCRia-nano.
+
+**Marker 2.x** jest osobnym dodatkiem (`uv sync --extra marker`), nie częścią `engines-core`.
+Tryb wybierasz kluczem `marker_mode`: `fast` (domyślnie — układ i OCR Indra ONNX na CPU, bez
+serwera), `no_ocr` (tylko warstwa tekstu PDF) albo `balanced` (tabele, wzory i skany idą do VLM
+Surya 2.5 przez lokalny serwer inferencji, który uruchamia sam Marker — zwykle vLLM na GPU).
+Kod Markera: Apache-2.0. Wagi modeli Datalab mają zmodyfikowaną licencję AI Pubs OpenRAIL-M
+(bezpłatnie do badań, użytku osobistego i dla firm do 5 mln USD przychodu i finansowania);
+szczegóły: `docs/ENGINES.md`. Samodzielny silnik **Surya 0.17** został usunięty: `surya` jako
+silnik daje błąd z zamiennikiem (`marker`), a nie cichą podmianę.
 
 **Docling** przekazuje język OCR (`--lang`, domyślnie `pol+eng`) do swojego OCR. Silnik OCR
 wybierasz kluczem `docling_ocr_engine`: `auto` (domyślnie), `rapidocr`, `easyocr`,
@@ -39,12 +47,12 @@ Przy ramce o znanej skali silnik może ostrzec o braku potwierdzenia fragmentu w
 Ostrzeżenie zawiera numer strony, także w `--json`; tekst zostaje w wyniku. To nie jest
 weryfikacja treści przez drugi OCR. Szczegóły: `docs/ENGINES.md`.
 
-Silniki dzielą się na trzy grupy: **główne** (PyMuPDF4LLM / Marker / Docling — działają
-wszędzie), **Surya** (GPU, ale dzieli środowisko projektu — działa też pod Windows) oraz
-**izolowane** (MinerU / PaddleOCR-VL — osobne środowiska). MinerU 4.x w domyślnym poziomie
+Silniki dzielą się na trzy grupy: **główne** (PyMuPDF4LLM / Docling — działają wszędzie),
+**dodatki w środowisku projektu** (Marker 2.x — dodatek `marker`, tryb `fast` na CPU, także pod
+Windows) oraz **izolowane** (MinerU / PaddleOCR-VL — osobne środowiska). MinerU 4.x w domyślnym poziomie
 `basic` (`mineru_tier`) działa na CPU, także pod Windows; jego ciężkie tryby z vLLM (np. backend
 `vlm` w MinerU 3.x) wymagają Linux/WSL. **Silnik-usługa / klient HTTP** (PaddleOCR-VL)
-**działa też spod Windows**, gdy serwer stoi w WSL2/Linux. Dla skanów po polsku użyj PaddleOCR-VL lub Surya.
+**działa też spod Windows**, gdy serwer stoi w WSL2/Linux. Dla skanów po polsku użyj PaddleOCR-VL albo lokalnie Markera.
 
 **Silnik usunięty z pdf2md** (wpisany jeszcze jako domyślny w starym `config.toml`) nie jest
 podmieniany po cichu: okno główne pokazuje ostrzeżenie z zamiennikiem i nie konwertuje, dopóki
@@ -59,5 +67,5 @@ Co jest zainstalowane i dostępne w **Twoim** środowisku — wraz ze statusem G
 narzędzi i kluczy API — sprawdzisz komendą `pdf2md doctor`.
 
 **Kiedy który:** natywny tekst → PyMuPDF4LLM; skan / mieszane → Marker; tabele / biznes →
-Docling; kontrola layoutu → Surya; nauka / CJK / wielokolumnowe → MinerU; wielojęzyczny VLM →
+Docling; nauka / CJK / wielokolumnowe → MinerU; wielojęzyczny VLM →
 PaddleOCR-VL; lekki lokalny OCR na CPU poza Pythonem → LiteParse.

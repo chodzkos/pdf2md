@@ -139,8 +139,9 @@ class ProfileError(Exception):
     """Profil nie istnieje albo jego YAML jest niepoprawny."""
 
 
-#: Klucz katalogu silnika zapasowego pipeline'u skanu.
-FALLBACK_OCR_ENGINE = "surya"
+#: Klucz katalogu silnika zapasowego pipeline'u skanu: Marker 2.x (dodatek `marker`; domyślny
+#: tryb `fast` działa lokalnie na CPU, bez serwera). Do E12 był nim usunięty silnik Surya 0.17.
+FALLBACK_OCR_ENGINE = "marker"
 
 #: Stare nazwy silników OCR w profilach → klucz katalogu. Działają z ostrzeżeniem do wydania
 #: 2.0 włącznie.

@@ -268,6 +268,8 @@ jobs:
 
   # Testuje, że deklaracja wsparcia 3.13 jest realna, a nie tylko deklarowana:
   # instaluje engines-core (koła cp313), sprawdza importy i robi smoke konwersji.
+  # E12: Marker 2.x jest osobnym dodatkiem `marker`, a samodzielna Surya 0.17 została
+  # usunięta — engines-core nie może instalować ani marker-pdf, ani surya-ocr.
   engines-smoke-313:
     name: Engines smoke (Python 3.13, engines-core)
     runs-on: ubuntu-latest
@@ -284,23 +286,29 @@ jobs:
         run: uv python install 3.13
 
       - name: Zainstaluj engines-core (weryfikacja kół cp313)
-        run: uv sync --extra engines-core --python 3.13
+        run: uv sync --locked --extra engines-core --python 3.13
 
-      - name: Import smoke — marker/surya/docling/cv2 na 3.13
+      - name: engines-core NIE instaluje marker-pdf ani surya-ocr
         run: >
-          uv run --python 3.13 python -c "import marker.config.parser, surya.foundation,
-          surya.recognition, surya.detection, cv2, docling; print('imports OK')"
+          uv run --no-sync python -c "import importlib.metadata as m, importlib.util as u, sys;
+          dists = {(d.metadata['Name'] or '').lower() for d in m.distributions()};
+          bad = sorted({'marker-pdf', 'surya-ocr'} & dists) + [x for x in ('marker', 'surya') if u.find_spec(x)];
+          sys.exit(f'engines-core instaluje Marker/Surya: {bad}' if bad else 0)"
 
-      - name: Cache modeli OCR (surya/datalab)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/datalab
-          key: datalab-models-${{ runner.os }}
+      - name: Import smoke — pymupdf4llm/docling/cv2 na 3.13
+        run: >
+          uv run --no-sync python -c "import pymupdf4llm, docling, cv2; print('imports OK')"
 
-      - name: Smoke konwersji — Marker (CPU)
+      - name: list-engines — Marker niedostępny, z poleceniem dodatku marker
+        run: >
+          uv run --no-sync pdf2md list-engines --json | uv run --no-sync python -c "import json, sys;
+          rows = {r['key']: r for r in json.load(sys.stdin)['data']['engines']};
+          assert 'surya' not in rows, 'surya w katalogu';
+          m = rows['marker']; assert not m['available'], m;
+          assert m['hint'] == 'uv sync --extra marker', m; print('Marker: dodatek marker')"
+
+      - name: Smoke konwersji — PyMuPDF4LLM z engines-core (CPU)
         run: |
-          uv run --python 3.13 pdf2md convert tests/fixtures/test_text_1page.pdf \
-            --engine marker -o "$RUNNER_TEMP/m.md"
-          test -s "$RUNNER_TEMP/m.md" && echo "Marker utworzył .md na 3.13"
-      # Surya wymaga GPU (requires_gpu) — niewykonalne na runnerach GH bez CUDA.
-      # Konwersję Surya na 3.13 weryfikuje się lokalnie na GPU; tu pokrywa ją import smoke.
+          uv run --no-sync pdf2md convert tests/fixtures/test_text_1page.pdf \
+            --engine pymupdf4llm -o "$RUNNER_TEMP/p.md"
+          test -s "$RUNNER_TEMP/p.md" && echo "PyMuPDF4LLM utworzył .md na 3.13"

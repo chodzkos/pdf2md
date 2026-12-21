@@ -8,7 +8,6 @@ import pytest
 
 from pdf2md.engines import vlm_base
 from pdf2md.engines.paddleocr_vl_engine import PaddleOCRVLEngine
-from pdf2md.engines.surya_engine import SuryaEngine
 from pdf2md.engines.vlm_base import VLMEngine
 
 
@@ -126,7 +125,6 @@ def test_unload_model_clears_reference() -> None:
     ("engine_cls", "expected_name", "expected_pkg", "requires_gpu"),
     [
         (PaddleOCRVLEngine, "PaddleOCR-VL", "paddleocr", True),
-        (SuryaEngine, "Surya", "surya-ocr", True),
     ],
 )
 def test_engine_metadata(
@@ -145,10 +143,13 @@ def test_engine_metadata(
 
 
 def test_gpu_gated_engines_not_available_without_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Bez GPU silnik bramkowany GPU (Surya) nie jest dostępny.
+    """Bez GPU silnik bramkowany GPU (domyślne ``is_available`` bazy) nie jest dostępny.
 
-    PaddleOCR-VL jest bramkowane dostępnością serwera (nie GPU) — testowane osobno
-    w test_paddleocr_vl_engine.py.
+    Pakiet „zainstalowany” (atrapa metadanych), brak GPU → False. PaddleOCR-VL jest
+    bramkowane dostępnością serwera (nie GPU) — testowane osobno w test_paddleocr_vl_engine.py.
     """
+    monkeypatch.setattr(vlm_base.importlib.metadata, "version", lambda package: "1.0")
     monkeypatch.setattr(VLMEngine, "has_gpu", staticmethod(lambda: False))
-    assert SuryaEngine().is_available() is False
+    assert _FakeVLMEngine().is_available() is False
+    monkeypatch.setattr(VLMEngine, "has_gpu", staticmethod(lambda: True))
+    assert _FakeVLMEngine().is_available() is True

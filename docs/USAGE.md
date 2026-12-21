@@ -195,7 +195,7 @@ liczony jako blad (`empty_output`). Kody wyjscia: `0` — kazdy uruchomiony siln
 `1` — co najmniej jeden uruchomiony silnik zakonczyl sie bledem (wyniki udanych silnikow zostaja
 zapisane) albo brak dostepnych silnikow, `2` — blad uzycia. Silnik pominiety jako niedostepny
 (`skipped`) sam w sobie nie jest bledem. Scan Pipeline jest w `compare` uruchamiany bez profilu,
-wiec jego jedynym silnikiem OCR jest zapasowy Surya — gdy Surya nie dziala, pipeline trafia do
+wiec jego jedynym silnikiem OCR jest zapasowy Marker (dodatek `marker`) — gdy Marker nie dziala, pipeline trafia do
 `skipped` (a nie do bledow), takze wtedy, gdy inne silniki OCR sa dostepne.
 
 ```bash
@@ -318,11 +318,19 @@ Kody wyjscia: `0` — sukces, `1` — konwersja nieudana (takze pusty wynik) alb
 `2` — blad uzycia. Przy `empty_output` Scan Pipeline niczego nie eksportuje: `book.md`, EPUB
 i raport nie powstaja, a pliki istniejace z wczesniejszego uruchomienia nie sa nadpisywane.
 
+`book.md`, `report.html`, `book.epub` i ilustracje (`images/`) sa publikowane razem. Gdy
+publikacja sie nie uda (np. `images` jest plikiem, pod nazwa ilustracji istnieje katalog,
+dowiazanie prowadzi poza katalog wyniku albo zabraknie miejsca), komenda konczy sie bledem
+`io_error` (kod 1; w `--json` komunikat wskazuje sciezke do usuniecia lub przeniesienia),
+a poprzednie wyniki zostaja bajt w bajt. Tak samo konczy sie blad zapisu `book.epub`; brak
+opcjonalnego ebooklib tylko pomija EPUB (poprzedni `book.epub` zostaje). Anulowanie albo blad
+usuwa katalog roboczy, chyba ze podano `--keep-work`.
+
 Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
 
 - silnik OCR z profilu jest dopasowywany wylacznie po kluczu katalogu; nieznana nazwa to blad
   uzycia (`invalid_profile`, kod 2) z lista poprawnych kluczy. Gdy silnik z profilu jest
-  niedostepny, uzywany jest zapasowy Surya; gdy zaden — `engine_unavailable` (kod 1);
+  niedostepny, uzywany jest nastepny kandydat, a na koncu zapasowy Marker; gdy zaden — `engine_unavailable` (kod 1);
 - korekta LLM dziala tylko dostawca wskazanym w `llm_cleanup` profilu albo flaga `--llm`.
   Dostawca niedostepny → brak korekty z ostrzezeniem, nigdy inny dostawca. Dostawca chmurowy
   jest uzywany wylacznie wtedy, gdy profil albo flaga wskazuje go wprost — sam klucz API nic
@@ -333,6 +341,23 @@ Silnik OCR i korekta LLM (szczegoly: [SCAN_PROFILES.md](SCAN_PROFILES.md)):
 To samo dotyczy `pdf2md convert --engine scan-pipeline --profile <profil>`: profil trafia do
 silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-processing
 (`--llm-mode`, preset `conversion.llm`) nie jest dla tego silnika uruchamiany. Dodatkowo:
+
+- `convert -e scan-pipeline` zapisuje tylko plik `-o` (`.md` albo `.epub`) i jego ilustracje
+  w `<nazwa>_images/` obok niego, pod nazwami z tresci (`<sha256>.png`) — inny dokument
+  w tym samym katalogu (takze `x.md` obok `x.epub`) ich nie nadpisze; nazwy ze spacjami
+  dzialaja (odnosnik `![](<...>)`). Katalog roboczy powstaje obok
+  pliku wyniku i jest usuwany. Do utworzenia zestawu `book.md`, `book.epub` i `report.html`
+  sluzy `pdf2md scan`. `convert` nie zostawia w biezacym katalogu ksiazki ani ilustracji.
+- API Pythona: `Converter().convert(pdf, ScanPipelineEngine(), output_path=...)` dziala jak
+  `convert` wyzej; `engine_kwargs={"output_dir": None}` (albo `""`) znaczy to samo co brak
+  klucza. Niepuste `output_dir` tworzy w nim pelny zestaw (`book.md`, raport, EPUB, `images/`),
+  a `output_path` w innym katalogu dostaje ten sam Markdown z odnosnikami wskazujacymi
+  ilustracje zestawu (wzglednie, np. `../ksiazka/images/...`; na innym dysku Windows sciezka
+  bezwzgledna) — ilustracje nie sa kopiowane drugi raz, obce odnosniki zostaja bez zmian,
+  a blad zapisu `output_path` wycofuje caly zestaw.
+- Odnosniki do plikow generowane przez pdf2md (`--extract-images`, ilustracje skanu) koduja
+  znaki o znaczeniu w URL: `%`, `#`, `?`, `:`, `&`, `<`, `>` — dokument `Raport #1.md`
+  wskazuje `Raport %231_images/...`, czyli katalog `Raport #1_images/`.
 
 - `convert -e scan-pipeline --dry-run` (tekst i `--json`) pokazuje dostawce korekty **wskazanego**
   przez profil albo flage (wiersz `LLM` / pole `llm`; `none` / `null`, gdy korekta jest
@@ -351,7 +376,7 @@ silnika, `--llm`/`--llm-model` nadpisuja `llm_cleanup`, a generyczny post-proces
   korekty (np. `io_error` przy zapisie `book.md`), `llm` nadal wskazuje dostawce, do ktorego
   strony trafily. `llm_mode` pozostaje `none`;
 - dostepnosc (`plan.engine_available` i wiersz „Silnik dostepny”) jest liczona dla profilu tego
-  wywolania: silnik OCR z profilu albo zapasowy Surya; bez `--profile` — tylko Surya. Gdy zaden
+  wywolania: silnik OCR z profilu albo zapasowy Marker; bez `--profile` — tylko Marker. Gdy zaden
   z nich nie dziala, konwersja nie startuje (`engine_unavailable`, kod 1), nawet jesli inne
   silniki OCR sa zainstalowane.
 

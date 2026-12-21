@@ -35,7 +35,8 @@ Najważniejsze flagi:
 - `--profile` / `-p` — **preset konwersji** (YAML): nazwany zestaw silnik/język/LLM.
 - `--epub-backend` — backend EPUB `pandoc` | `native` | `calibre` (patrz „Profile skanowania”).
 - `--extract-images` — wyciąga obrazy z PDF do `<output>_images/` i wstawia referencje `![]()`
-  w Markdownie; `--image-min-size` filtruje drobne ikony (domyślnie 100 px).
+  w Markdownie; `--image-min-size` filtruje drobne ikony (domyślnie 100 px). Znaki `#`, `?`,
+  `%` i `:` z nazwy pliku są w odnośniku kodowane (`Raport #1.md` → `Raport %231_images/…`).
 - `--password` — hasło do **zaszyfrowanego PDF**; bez hasła zaszyfrowany plik kończy się
   czytelnym błędem z podpowiedzią.
 - `--allow-empty` — dopuszcza pusty wynik (domyślnie pusty Markdown to błąd `empty_output`).
@@ -49,8 +50,9 @@ OCR), plik jest **nieudany** — błąd `empty_output`, kod wyjścia 1, wynik ni
 **Wejścia obrazkowe:** `convert` przyjmuje też zdjęcia dokumentów (JPG/PNG/TIFF, w tym
 wielostronicowy TIFF) — trafiają tą samą ścieżką OCR co skany PDF (wymaga silnika OCR).
 
-**Ekstrakcja obrazów:** silniki layoutowe (Marker, Docling) osadzają obrazy **in-place**
-automatycznie; dla pozostałych użyj `--extract-images`.
+**Ekstrakcja obrazów:** Docling osadza obrazy **in-place** automatycznie. Marker może pominąć część ilustracji.
+Użyj `--extract-images`, aby dodatkowo wydobyć obrazy osadzone w PDF. Obrazy wykryte
+przez obie metody mogą się powtórzyć.
 
 ## scan — skanowana książka
 
@@ -73,12 +75,21 @@ też dostępność PaddleOCR-VL przez `GET /v1/models`. Oba zapytania są bez tr
 Wynik `--json` podaje w `llm`
 dostawcę faktycznie użytego, czyli takiego, u którego korekta strony została rzeczywiście
 wywołana — także gdy plik skończył się potem błędem (`null`, gdy żadna strona nie została
-wysłana, np. korekta pominięta albo błąd przed pierwszym wywołaniem). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Surya, konwersja nie
+wysłana, np. korekta pominięta albo błąd przed pierwszym wywołaniem). Gdy nie działa ani silnik OCR z profilu, ani zapasowy Marker (dodatek `marker`), konwersja nie
 startuje (`engine_unavailable`).
 
-`--keep-work` zachowuje katalog roboczy `work/` (debug). Profile: patrz „Profile skanowania”.
+`--keep-work` zachowuje katalog roboczy `work/` (debug) — także po anulowaniu albo błędzie;
+bez flagi katalog roboczy jest wtedy usuwany. Profile: patrz „Profile skanowania”.
 Pusty wynik to błąd `empty_output` (kod 1), chyba że podasz `--allow-empty`; `--json` daje wynik
 maszynowy.
+
+`scan` publikuje `book.md`, `report.html`, `book.epub` i `images/` razem: gdy się nie da (np.
+`images` jest plikiem albo pod nazwą ilustracji jest katalog), kończy się błędem `io_error`
+z komunikatem, co usunąć lub przenieść, a poprzednie wyniki zostają bez zmian — tak samo przy
+błędzie zapisu `book.epub` (brak opcjonalnego ebooklib tylko pomija EPUB).
+`convert -e scan-pipeline` zapisuje tylko plik `-o` i jego ilustracje w `<nazwa>_images/`
+obok niego (nazwy z treści, więc dwa dokumenty w jednym katalogu ich sobie nie nadpiszą) —
+bez `book.md`, EPUB-u i raportu w bieżącym katalogu.
 
 ## compare — porównywarka silników
 
@@ -89,7 +100,7 @@ pdf2md compare dokument.pdf --output-dir ./porownanie
 Konwertuje plik wszystkimi dostępnymi silnikami, zapisuje wynik per silnik
 (`<plik>_<silnik>.md`) i wypisuje tabelę metryk (czas, długość tekstu, liczba nagłówków, liczba
 tabel). Niedostępne silniki są pomijane z adnotacją; błąd jednego nie przerywa reszty. Scan
-Pipeline działa tu bez profilu, więc jest pomijany, gdy nie działa jego zapasowy silnik Surya.
+Pipeline działa tu bez profilu, więc jest pomijany, gdy nie działa jego zapasowy silnik Marker.
 Opcjonalna ocena jakości przez LLM: `--llm-score` (domyślnie wyłączona). Silnik, który zwrócił
 pusty Markdown, liczy się jako błąd `empty_output` (chyba że `--allow-empty`); `--json` daje wynik
 maszynowy.
@@ -186,8 +197,8 @@ pdf2md config edit                  # otwórz config.toml w edytorze
 To samo z poziomu okna:
 
 - **Silnik / LLM / profil** — selektory nad przyciskiem KONWERTUJ.
-- **Ekstrahuj obrazy z PDF** — checkbox per-sesja (wyszarzony dla Marker/Docling, które robią
-  to in-place).
+- **Ekstrahuj obrazy z PDF** — checkbox per-sesja (wyszarzony dla Doclinga, który robi to
+  in-place; dla Markera dostępny, bo automatyczne wykrywanie może pominąć część ilustracji).
 - **Folder wyjściowy** — pole ze ścieżką (puste = obok pliku źródłowego).
 - **Zaszyfrowany PDF** — przy starcie konwersji pojawia się dialog hasła (maskowane echo,
   ponawianie przy złym haśle).

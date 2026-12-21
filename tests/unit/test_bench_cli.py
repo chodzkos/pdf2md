@@ -269,8 +269,8 @@ def test_no_accidental_engine_selection(
 def test_counts_pdf_pages_not_markdown_files(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     corpus = _corpus(env / "korpus", {"a.pdf": PANGRAM})
     (corpus / "a.pdf").write_bytes((FIXTURES / "test_text_3pages.pdf").read_bytes())
-    _use(monkeypatch, MapEngine("Surya", default=PANGRAM))  # jeden plik Markdown
-    (row,) = _payload(_run("bench", str(corpus), "-e", "surya", "--json"))["data"]["engines"]
+    _use(monkeypatch, MapEngine("Docling", default=PANGRAM))  # jeden plik Markdown
+    (row,) = _payload(_run("bench", str(corpus), "-e", "docling", "--json"))["data"]["engines"]
     assert row["pages"] == row["results"][0]["pages"] == 3
 
 
@@ -291,7 +291,7 @@ def test_bench_marker_measures_whole_document_despite_page_limit(
     """Trwały `marker_max_pages = 1` nie obcina pomiaru, a zostaje dla zwykłych konwersji."""
     from types import SimpleNamespace
 
-    from pdf2md.engines.marker_engine import MarkerEngine
+    from pdf2md.engines.marker_engine import MarkerApi, MarkerEngine
 
     three_pages = FIXTURES / "test_text_3pages.pdf"
     page_texts = [page.extract_text() or "" for page in pypdf.PdfReader(three_pages).pages]
@@ -347,22 +347,19 @@ def test_bench_marker_measures_whole_document_despite_page_limit(
             outputs.append(markdown)
             return SimpleNamespace(markdown=markdown, metadata={})
 
-    # Adapter importuje PyMuPDF także wtedy, gdy page_count pochodzi z konwertera.
-    # Atrapa zwraca page_count; test nie potrzebuje opcjonalnego backendu zapasowego.
-    monkeypatch.setitem(sys.modules, "pymupdf", SimpleNamespace())
     engine = MarkerEngine()
     monkeypatch.setattr(engine, "is_available", lambda: True)
-    for hook in ("_configure_worker_env", "_configure_gpu_batches", "_configure_torch_device"):
+    for hook in ("_configure_worker_env", "_configure_marker_env", "_configure_torch_device"):
         monkeypatch.setattr(engine, hook, lambda *_: None)
     monkeypatch.setattr(
         engine,
         "_load_marker_api",
-        lambda: (
-            FakeConfigParser,
-            FakePdfConverter,
-            dict,
-            lambda rendered: (rendered.markdown, {}, {}),
-            lambda image: image,
+        lambda: MarkerApi(
+            config_parser=FakeConfigParser,
+            pdf_converter=FakePdfConverter,
+            create_model_dict=lambda **_: {},
+            text_from_rendered=lambda rendered: (rendered.markdown, "md", {}),
+            convert_if_not_rgb=lambda image: image,
         ),
     )
     _use(monkeypatch, engine)

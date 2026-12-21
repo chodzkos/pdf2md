@@ -89,7 +89,12 @@ class Converter:
             pdf_path: Ścieżka do pliku PDF.
             engine: Silnik konwersji do użycia.
             llm: Opcjonalny dostawca LLM do post-processingu.
-            output_path: Ścieżka wyjściowa pliku .md (None = nie zapisuj).
+            output_path: Ścieżka wyjściowa pliku .md (None = nie zapisuj). Zapisuje ją
+                wyłącznie Converter; silnik z ``supports_deferred_output`` dostaje ją też
+                i przygotowuje pliki towarzyszące, publikowane razem z dokumentem — obok
+                niej albo, dla Scan Pipeline z niepustym ``output_dir`` w ``engine_kwargs``,
+                jako zestaw książki w tym katalogu (dokument wskazuje jego ilustracje;
+                ``output_dir=None`` znaczy to samo co brak klucza).
             llm_mode: Tryb post-processingu LLM.
             engine_kwargs: Opcje specyficzne dla silnika konwersji.
             engine_options: Opcje przekazywane bezpośrednio do silnika konwersji.
@@ -183,11 +188,15 @@ class Converter:
                     logger.info(f"PDF odszyfrowany do tymczasowego pliku: {effective_path}")
 
                 options = {**(engine_kwargs or {}), **(engine_options or {})}
-                if output_path is not None and engine.name.lower() in {"docling", "marker"}:
-                    options.setdefault("output_path", output_path)
-                if getattr(engine, "supports_deferred_output", False) is True and options.get(
-                    "output_path"
+                deferred = getattr(engine, "supports_deferred_output", False) is True
+                if output_path is not None and (
+                    engine.name.lower() in {"docling", "marker"} or deferred
                 ):
+                    # Silnik z zestawem (Scan Pipeline) zawsze dostaje cel dokumentu: pliki
+                    # pomocnicze powstają obok niego (nie w CWD), a z jawnym ``output_dir``
+                    # (book.md/EPUB/raport tam) dokument wskazuje ilustracje zestawu.
+                    options.setdefault("output_path", output_path)
+                if deferred and options.get("output_path"):
                     # Silnik, który sam pisze pliki (Docling), przygotowuje je w katalogu
                     # tymczasowym; zatwierdzamy je niżej, dopiero po akceptacji wyniku.
                     # Wymuszone (także wbrew engine_options i gdy ścieżkę podało tylko

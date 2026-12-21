@@ -391,3 +391,47 @@ def test_docling_ocr_engine_rejects_unsupported_engines(value: str) -> None:
 def test_docling_pipeline_rejects_unknown_values(value: str) -> None:
     with pytest.raises(ValueError, match="docling_pipeline"):
         Settings(docling_pipeline=value)
+
+
+# --- E12: Marker 2.x — tryb ------------------------------------------------------------------
+
+
+def test_marker_mode_defaults_to_fast_cpu_mode(isolated_config: Path) -> None:
+    """Domyślnie `fast`: lokalnie na CPU, bez serwera inferencji ani usług zdalnych."""
+    assert get_settings().marker_mode == "fast"
+    data = tomllib.loads(isolated_config.read_text(encoding="utf-8"))
+    assert data["marker"]["marker_mode"] == "fast"
+
+
+def test_marker_mode_round_trip(isolated_config: Path) -> None:
+    data = get_settings().model_dump()
+    data.update(marker_mode="Balanced")
+    save_settings(Settings(**data))
+
+    saved = tomllib.loads(isolated_config.read_text(encoding="utf-8"))
+    assert saved["marker"]["marker_mode"] == "balanced"
+    config._settings_cache = None
+    assert get_settings().marker_mode == "balanced"
+
+
+@pytest.mark.parametrize("value", ["no_ocr", "fast", "balanced"])
+def test_marker_mode_accepts_adapter_modes(value: str) -> None:
+    assert Settings(marker_mode=value).marker_mode == value
+
+
+@pytest.mark.parametrize("value", ["vllm", "surya", "accurate", "auto", "indra", ""])
+def test_marker_mode_rejects_other_marker_modes(value: str) -> None:
+    with pytest.raises(ValueError, match="marker_mode"):
+        Settings(marker_mode=value)
+
+
+def test_config_set_marker_mode_with_section_prefix(isolated_config: Path) -> None:
+    from click.testing import CliRunner
+
+    from pdf2md.cli.main import cli
+
+    result = CliRunner().invoke(cli, ["config", "set", "marker.marker_mode", "no_ocr"])
+
+    assert result.exit_code == 0, result.output
+    saved = tomllib.loads(isolated_config.read_text(encoding="utf-8"))
+    assert saved["marker"]["marker_mode"] == "no_ocr"

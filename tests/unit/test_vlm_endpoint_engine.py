@@ -1482,7 +1482,7 @@ def test_real_render_cli_scan_json_fatal_http_error_after_page_1_fails_without_e
 def test_scan_pipeline_other_ocr_engine_without_ocr_metadata_compatible(
     tmp_path: Path,
 ) -> None:
-    """Silnik OCR bez ostrzeżeń/`failed_pages` (np. Surya): zachowanie jak dotąd."""
+    """Silnik OCR bez ostrzeżeń/`failed_pages` (np. Marker): zachowanie jak dotąd."""
     from pdf2md.engines.base import ConversionResult
     from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
 
@@ -1760,7 +1760,7 @@ def test_engine_temp_dir_cleanup_never_touches_caller_output_dir(
 def test_vlm_base_temp_dir_removed_caller_dir_kept(
     fail: bool, system_tmp: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Wspólna baza VLM (np. Surya): ten sam kontrakt katalogu roboczego."""
+    """Wspólna baza VLM (VLMEngine): ten sam kontrakt katalogu roboczego."""
     from pdf2md.engines import vlm_base
 
     class _Stub(vlm_base.VLMEngine):

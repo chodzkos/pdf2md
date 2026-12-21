@@ -2,6 +2,19 @@
 
 Ten dokument opisuje codzienna prace z GUI i CLI pdf2md. Konfiguracja jest wspolna dla obu interfejsow i jest zapisywana w `~/.config/pdf2md/config.toml`.
 
+## PDF z warstwą tekstu (CLI)
+
+Jeśli wynikiem ma być przeszukiwalny PDF zamiast Markdownu, zainstaluj dodatek
+`uv sync --extra ocr-pdf`. Potrzebne są także Tesseract z danymi językowymi
+oraz Ghostscript. Dostępność Tesseracta i języka polskiego sprawdzisz przez `pdf2md doctor`.
+
+```bash
+pdf2md ocr-pdf skan.pdf -o skan-ocr.pdf --lang pol+eng
+```
+
+Podaj osobną ścieżkę wyniku. Polecenie nie nadpisuje oryginału, a strony, które
+już mają tekst, pomija przy OCR. Domyślne języki to `pol+eng`.
+
 ## GUI krok po kroku
 
 Uruchom aplikacje (wymaga dodatku `gui` — `pdf2md[gui]`, zob. [INSTALL.md](INSTALL.md#2a-gui--dodatek-gui)):

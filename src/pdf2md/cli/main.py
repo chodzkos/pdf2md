@@ -73,6 +73,9 @@ from pdf2md.core.image_extraction import (
     image_output_dir,
 )
 from pdf2md.core.input_types import is_image_input, is_supported_input
+from pdf2md.core.ocr_pdf import DEFAULT_LANG as OCR_PDF_DEFAULT_LANG
+from pdf2md.core.ocr_pdf import INSTALL_HINT as OCR_PDF_INSTALL_HINT
+from pdf2md.core.ocr_pdf import POLISH_PACK_HINT, OcrPdfError, ocrmypdf_version, run_ocr_pdf
 from pdf2md.core.quality import MissingDependencyError, require_rapidfuzz
 from pdf2md.core.registry import engine_registry, llm_registry
 from pdf2md.core.retired_engines import (
@@ -1843,6 +1846,35 @@ def forms(file: str, output_format: str, output: str | None) -> None:
         click.echo(rendered)
 
 
+@cli.command("ocr-pdf")
+@click.argument("input_pdf", metavar="WEJŚCIE", nargs=1, required=True)
+@click.option(
+    "--output",
+    "-o",
+    required=True,
+    metavar="WYJŚCIE",
+    help="Plik PDF z warstwą tekstu. Musi być innym plikiem niż wejście.",
+)
+@click.option(
+    "--lang",
+    default=OCR_PDF_DEFAULT_LANG,
+    show_default=True,
+    help="Języki OCR w formacie Tesseracta, połączone znakiem +.",
+)
+def ocr_pdf_cmd(input_pdf: str, output: str, lang: str) -> None:
+    """Tworzy kopię PDF z warstwą tekstu OCR (OCRmyPDF; dodatek ocr-pdf).
+
+    Wejście nie jest zmieniane. Strony, które już mają tekst, przechodzą bez OCR i bez
+    ponownej rasteryzacji. Przy błędzie poprzedni plik wyjściowy zostaje bez zmian.
+    """
+    try:
+        result = run_ocr_pdf(input_pdf, output, lang=lang)
+    except OcrPdfError as exc:
+        error_cls = CliUsageError if exc.usage else CliError
+        raise error_cls(exc.message, exc.code) from exc
+    console.print(f"[green]Zapisano:[/] {escape(str(result.output))} (stron: {result.pages})")
+
+
 @cli.command("list-engines")
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.help_option(callback=show_command_help)
@@ -2275,6 +2307,18 @@ def doctor(ctx: click.Context, plain: bool, probe_remote: bool, json_mode: bool)
     )
     tools_table.add_row("Tesseract", tesseract_status)
     tools_table.add_row("Tesseract pol/eng", "✅ tak" if {"pol", "eng"} <= langs else "⚠️ niepełne")
+    # E13 (`pdf2md ocr-pdf`): pakiet języka polskiego z tej samej sondy Tesseracta + OCRmyPDF.
+    tools_table.add_row(
+        "Tesseract — język polski (pol)",
+        "✅ tak" if "pol" in langs else f"❌ brak ({POLISH_PACK_HINT})",
+    )
+    ocrmypdf_installed = ocrmypdf_version()
+    tools_table.add_row(
+        "OCRmyPDF (ocr-pdf)",
+        f"✅ {ocrmypdf_installed}"
+        if ocrmypdf_installed
+        else f"⚠️ brak (opcjonalny: {OCR_PDF_INSTALL_HINT})",
+    )
     tools_table.add_row("Poppler", "✅ dostępny" if deps["poppler"] else "❌ brak")
     tools_table.add_row("Pandoc", "✅ dostępny" if deps["pandoc"] else "⚠️ brak")
     tools_table.add_row(

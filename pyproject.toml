@@ -223,6 +223,10 @@ exclude_lines = [
     "if __name__ == .__main__.:",
 ]
 
+[tool.uv]
+# PYSEC-2026-3552: ograniczenie zależności pośredniej, bez instalowania jej w bazowym CLI.
+constraint-dependencies = ["cryptography>=50.0.0"]
+
 [tool.uv.sources]
 # Piny SHA zamiast tagów: tag jest mutowalny (można go przesunąć), SHA nie.
 # Podbicie wersji = świadomy commit (chore: + testy), a nie cicha zmiana pod tagiem.

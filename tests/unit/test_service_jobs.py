@@ -94,3 +94,21 @@ def test_import_bez_qt_click_i_bez_skutkow_w_systemie_plikow(tmp_path: Path) -> 
         [sys.executable, "-c", code], cwd=tmp_path, capture_output=True, text=True, check=False
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_enqueue_kotwiczy_sciezke_wzgledna_w_katalogu_klienta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client_dir, other_dir = tmp_path / "klient", tmp_path / "inny"
+    client_dir.mkdir()
+    other_dir.mkdir()
+    db = tmp_path / "jobs.sqlite3"
+
+    monkeypatch.chdir(client_dir)
+    job = JobStore(db).enqueue("raport.pdf")
+    monkeypatch.chdir(other_dir)
+
+    expected = client_dir / "raport.pdf"
+    assert job.input_path == expected
+    assert JobStore(db).get(job.id) == job  # w bazie leży ścieżka bezwzględna, nie „raport.pdf”
+    assert JobStore(db).list()[0].input_path == expected

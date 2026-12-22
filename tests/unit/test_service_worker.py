@@ -742,6 +742,91 @@ def test_stop_budzi_petle_czekajaca_na_zadania(tmp_path: Path) -> None:
         assert time.monotonic() - started < 5.0
 
 
+def test_stop_w_trakcie_pytania_bramki_nie_uruchamia_zadania(tmp_path: Path) -> None:
+    db = tmp_path / "jobs.sqlite3"
+    store = JobStore(db)
+    job = store.enqueue(tmp_path / "a.pdf", {"engine": "docling"})
+    asked, answer = threading.Event(), threading.Event()
+
+    class SlowGate:
+        def check(self, _job: Job) -> GateDecision:
+            asked.set()
+            assert answer.wait(_WAIT)
+            return GateDecision(allowed=True)
+
+    runner = FakeRunner(tmp_path / "out")
+    worker = Worker(store, runner, gate=SlowGate(), poll_seconds=60.0)
+    worker.start()
+    loop = threading.Thread(target=worker.run)
+    loop.start()
+    try:
+        assert asked.wait(_WAIT)  # pętla czeka na odpowiedź bramki, zadanie jeszcze w kolejce
+        worker.stop()  # nie blokuje, choć bramka wciąż nie odpowiedziała
+        answer.set()  # bramka pozwala — ale już po stop()
+        loop.join(_WAIT)
+    finally:
+        answer.set()
+        worker.close()
+    assert not loop.is_alive()
+
+    assert runner.calls == []
+    waiting = JobStore(db).get(job.id)
+    assert waiting is not None and waiting.state is JobState.QUEUED
+    assert waiting.started_at is None and waiting.error is None and waiting.output_paths == ()
+
+    replacement_runner = FakeRunner(tmp_path / "out")
+    with Worker(JobStore(db), replacement_runner) as replacement:
+        finished = replacement.run_once()
+        assert replacement.run_once() is None
+    assert finished is not None and finished.id == job.id and finished.state is JobState.DONE
+    assert replacement_runner.calls == [job.id] and runner.calls == []
+
+
+def test_stop_w_trakcie_zadania_pozwala_je_dokonczyc_i_nie_bierze_nastepnego(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "jobs.sqlite3"
+    store = JobStore(db)
+    first, second = store.enqueue(tmp_path / "a.pdf"), store.enqueue(tmp_path / "b.pdf")
+    entered, release = threading.Event(), threading.Event()
+    calls: list[str] = []
+
+    def blocking(job: Job, _ctx: JobContext) -> list[Path]:
+        calls.append(job.id)
+        entered.set()
+        assert release.wait(_WAIT)
+        return []
+
+    worker = Worker(store, blocking, poll_seconds=60.0)
+    worker.start()
+    loop = threading.Thread(target=worker.run)
+    loop.start()
+    try:
+        assert entered.wait(_WAIT)
+        worker.stop()
+        release.set()
+        loop.join(_WAIT)
+    finally:
+        release.set()
+        worker.close()
+    assert not loop.is_alive()
+    assert calls == [first.id]
+    assert [job.state for job in JobStore(db).list()] == [JobState.DONE, JobState.QUEUED]
+    assert second.id not in calls
+
+
+def test_run_once_we_wlasnej_petli_dziala_takze_po_stop(tmp_path: Path) -> None:
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    job = store.enqueue(tmp_path / "a.pdf", {"engine": "docling"})
+    runner = FakeRunner(tmp_path / "out")
+    gate = ScriptedGate(GateDecision(allowed=True))
+    with Worker(store, runner, gate=gate) as worker:
+        worker.stop()
+        finished = worker.run_once()  # o własnej pętli decyduje wywołujący, nie stop()
+    assert finished is not None and finished.id == job.id and finished.state is JobState.DONE
+    assert runner.calls == [job.id] and gate.asked == [job.id]
+
+
 def test_petla_z_retencja_czysci_stare_zakonczone_zadania(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -34,7 +34,7 @@ import json
 import math
 import sqlite3
 import uuid
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -241,6 +241,10 @@ class JobStore:
     def enqueue(self, input_path: str | Path, options: Mapping[str, Any] | None = None) -> Job:
         """Dodaje zadanie na koniec kolejki i zwraca je w stanie ``QUEUED``.
 
+        Ścieżka względna jest od razu zamieniana na bezwzględną względem katalogu roboczego
+        procesu, który dodaje zadanie — wykonawca może działać w innym katalogu. Dowiązania
+        i ``..`` zostają bez zmian; istnienie pliku nie jest sprawdzane.
+
         Zgłasza ``ValueError``, gdy ``options`` nie da się zapisać jako JSON
         (wtedy nic nie trafia do bazy).
         """
@@ -250,7 +254,7 @@ class JobStore:
             raise ValueError(f"Opcje zadania muszą być serializowalne do JSON: {exc}") from exc
         row = (
             uuid.uuid4().hex,
-            str(input_path),
+            str(Path(input_path).absolute()),
             options_json,
             JobState.QUEUED.value,
             0.0,
@@ -361,13 +365,18 @@ class JobStore:
             jobs = [self._fetch(conn, job_id) for job_id in ids]
         return [job for job in jobs if job is not None]
 
-    def claim(self, lease: WorkerLease, job_id: str) -> Job | None:
+    def claim(
+        self, lease: WorkerLease, job_id: str, *, should_stop: Callable[[], bool] | None = None
+    ) -> Job | None:
         """``QUEUED`` → ``RUNNING``; ``None``, gdy zadanie nie czeka już w kolejce.
 
-        Nie powiedzie się także wtedy, gdy inne zadanie jest w toku (jeden wykonawca).
+        Nie przejmuje zadania, jeśli pętla została zatrzymana lub inne zadanie jest w toku.
         """
         self._require(lease)
         with self._write() as conn:
+            # Po uzyskaniu blokady zapisu: czekanie na SQLite też mogło potrwać.
+            if should_stop is not None and should_stop():
+                return None
             cursor = conn.execute(
                 "UPDATE jobs SET state = ?, started_at = ?, wait_reason = NULL, progress = 0.0 "
                 "WHERE id = ? AND state = ? "

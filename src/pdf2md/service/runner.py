@@ -71,6 +71,7 @@ class ConversionRunner:
 
     Args:
         output_root: Katalog wyników; każde zadanie dostaje w nim własny podkatalog.
+            Ścieżka względna jest zamieniana na bezwzględną od razu, w konstruktorze.
         default_engine: Silnik zadań bez opcji ``engine``; domyślnie ``default_engine``
             z konfiguracji pdf2md.
         default_lang: Język OCR zadań bez opcji ``lang``; domyślnie ``default_language``
@@ -89,7 +90,8 @@ class ConversionRunner:
         allowed_engines: Iterable[str] | None = None,
         engines: Callable[[], list[ConversionEngine]] | None = None,
     ) -> None:
-        self.output_root = Path(output_root)
+        # Ścieżka względna znaczy katalog roboczy z chwili utworzenia obiektu, nie z chwili zadania.
+        self.output_root = Path(output_root).absolute()
         self._default_engine = default_engine
         self._default_lang = default_lang
         if allowed_engines is None:
@@ -187,6 +189,13 @@ class ConversionRunner:
 
     def __call__(self, job: Job, ctx: JobContext) -> list[Path]:
         self.validate_options(job.options)
+        if not job.input_path.is_absolute():
+            # Wiersz sprzed kotwiczenia ścieżek w ``enqueue``: nie wiadomo, w jakim katalogu
+            # dodano zadanie, a katalog wykonawcy mógłby wskazać zupełnie inny plik.
+            raise ValueError(
+                "Ścieżka wejściowa zadania jest względna i nie wiadomo, względem jakiego "
+                "katalogu ją podano. Dodaj zadanie ponownie."
+            )
         engine = self._resolve_engine(job)
         ctx.raise_if_cancelled()
 

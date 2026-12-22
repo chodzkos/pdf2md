@@ -44,6 +44,12 @@ store.cancel(job.id)  # anulowanie
 Ścieżka bazy jest zawsze podawana jawnie — nie ma lokalizacji domyślnej. Każdy odczyt sięga do bazy,
 więc `get()` i `list()` zawsze pokazują stan aktualny, także z innego procesu.
 
+Ścieżki względne są zamieniane na bezwzględne tam, gdzie je podano: wejście w `enqueue()` (katalog
+roboczy klienta), katalog wyników w `ConversionRunner(...)` (katalog roboczy z chwili utworzenia).
+Katalog roboczy wykonawcy nie ma znaczenia, a `input_path` i `output_paths` z bazy można otwierać
+z dowolnego procesu. Zadanie ze ścieżką względną zapisaną w bazie przez wcześniejszą wersję kończy
+się w `ConversionRunner` błędem — dodaj je ponownie.
+
 ## Stany zadania
 
 | Stan | Znaczenie |
@@ -76,7 +82,9 @@ Bazę trzymaj na dysku lokalnym: blokady plików na NFS/SMB bywają zawodne.
 - `worker.run()` — wykonuje zadania do wywołania `stop()`. Gdy nie ma nic do zrobienia, czeka
   `poll_seconds` (domyślnie 1 s).
 - `worker.stop()` — z innego wątku albo z obsługi sygnału. Czekanie przerywa od razu; trwające zadanie
-  jest kończone. Po `stop()` pętla `run()` tego obiektu już nie ruszy. Jeśli sam wywołujesz
+  jest kończone. Zadanie, które jeszcze nie ruszyło, zostaje w kolejce — także wtedy, gdy `stop()`
+  przyszło w trakcie pytania bramki, a bramka potem pozwoliła. `stop()` nie przerywa samego pytania:
+  pętla kończy się, gdy bramka odpowie. Po `stop()` pętla `run()` tego obiektu już nie ruszy. Jeśli sam wywołujesz
   `run_once()`, to Twoja pętla decyduje, kiedy przestać pobierać zadania. `close()` wywołaj
   poza funkcją wykonującą zadanie, ponieważ czeka na zakończenie jej pracy.
 - `worker.run_once()` — najwyżej jedno zadanie; do własnych pętli i testów.

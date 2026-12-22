@@ -28,7 +28,9 @@ Cykl życia:
   gotowa pętla: wykonuje zadania po kolei, a gdy nie ma nic do zrobienia, czeka
   ``poll_seconds`` — bez aktywnego kręcenia się.
 - ``stop()`` (z innego wątku albo z obsługi sygnału) kończy pętlę po bieżącym zadaniu;
-  czekanie na zadania przerywa od razu. ``close()`` zwalnia własność.
+  czekanie na zadania przerywa od razu. Zadanie, które jeszcze nie ruszyło — także takie,
+  dla którego pętla właśnie czeka na odpowiedź bramki — zostaje w kolejce.
+  ``close()`` zwalnia własność.
 
 Kolejność: zadania ruszają w kolejności dodania. Wyjątek — bramka zasobów: ciężkie zadanie,
 któremu bramka odmówiła, czeka z powodem w ``Job.wait_reason`` i nie wstrzymuje lekkich zadań
@@ -212,19 +214,23 @@ class Worker:
         """
         while not self._stop.is_set():
             self._cleanup_if_due()
-            if self.run_once() is None:
+            if self._run_one(honor_stop=True) is None:
                 self._stop.wait(self._poll_seconds)
 
     def run_once(self) -> Job | None:
         """Wykonuje najwyżej jedno zadanie; zwraca je w stanie końcowym albo ``None``.
 
         ``None`` znaczy, że teraz nie ma nic do uruchomienia: kolejka jest pusta albo
-        ciężkie zadania czekają na zgodę bramki.
+        ciężkie zadania czekają na zgodę bramki. Wywołane bezpośrednio nie sprawdza
+        ``stop()`` — o własnej pętli decyduje wywołujący.
         """
+        return self._run_one(honor_stop=False)
+
+    def _run_one(self, *, honor_stop: bool) -> Job | None:
         with self._run_lock:
             if not self._lease.held:
                 raise RuntimeError("Wykonawca nie jest uruchomiony — wywołaj start().")
-            job = self._claim_next()
+            job = self._claim_next(honor_stop=honor_stop)
             return self._execute(job) if job is not None else None
 
     def _is_heavy(self, job: Job) -> bool:
@@ -243,9 +249,11 @@ class Worker:
             return decision
         return GateDecision(allowed=False, reason=decision.reason or _DEFAULT_WAIT_REASON)
 
-    def _claim_next(self) -> Job | None:
+    def _claim_next(self, *, honor_stop: bool) -> Job | None:
         heavy_blocked = self._gate_retry_at is not None and self._clock() < self._gate_retry_at
         for job in self.store.list(JobState.QUEUED):
+            if honor_stop and self._stop.is_set():
+                return None
             if self._is_heavy(job):
                 if heavy_blocked:
                     continue
@@ -257,7 +265,9 @@ class Worker:
                     self._gate_retry_at = self._clock() + self._gate_retry_seconds
                     heavy_blocked = True
                     continue
-            claimed = self.store.claim(self._lease, job.id)
+            claimed = self.store.claim(
+                self._lease, job.id, should_stop=self._stop.is_set if honor_stop else None
+            )
             if claimed is not None:  # None: anulowane między odczytem a startem
                 return claimed
         return None

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from pypdf import PdfReader
 
 from pdf2md.engines.base import ConversionCancelled, ConversionEngine, ConversionResult
 from pdf2md.service import ConversionRunner, Job, JobState, JobStore, Worker
@@ -295,3 +296,86 @@ def test_modul_wykonania_nie_importuje_gui_ani_cli_takze_po_konwersji(tmp_path: 
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+# ── Katalog roboczy klienta, operatora i wykonawcy ─────────────────────────────────────────
+
+
+class ReadingEngine(FakeEngine):
+    """Atrapa, która bierze treść z faktycznie otwartego pliku wejściowego."""
+
+    def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+        self.calls.append((pdf_path, dict(kwargs)))
+        text = PdfReader(pdf_path).pages[0].extract_text()
+        return ConversionResult(markdown=text, engine_used=self.name, pages=1)
+
+
+def _copy_pdf(directory: Path, fixture: str) -> None:
+    directory.mkdir()
+    source = Path(__file__).resolve().parents[1] / "fixtures" / fixture
+    (directory / "raport.pdf").write_bytes(source.read_bytes())
+
+
+def test_sciezki_wzgledne_znacza_katalog_klienta_i_operatora_nie_wykonawcy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client_dir, operator_dir, worker_dir = (
+        tmp_path / name for name in ("klient", "operator", "wykonawca")
+    )
+    operator_dir.mkdir()
+    _copy_pdf(client_dir, "test_text_1page.pdf")
+    _copy_pdf(worker_dir, "test_text.pdf")  # ta sama nazwa, inna treść pierwszej strony
+    db = tmp_path / "jobs.sqlite3"
+    engine = ReadingEngine()
+
+    monkeypatch.chdir(client_dir)
+    job = JobStore(db).enqueue("raport.pdf", {"engine": "pymupdf4llm"})
+
+    monkeypatch.chdir(operator_dir)
+    runner = ConversionRunner("wyniki", engines=lambda: [engine])
+
+    monkeypatch.chdir(worker_dir)
+    with Worker(JobStore(db), runner, engine_of=runner.engine_key) as worker:
+        finished = worker.run_once()
+    assert finished is not None and finished.id == job.id
+
+    monkeypatch.chdir(client_dir)  # klient czyta wynik u siebie, wyłącznie przez dane z bazy
+    stored = JobStore(db).get(job.id)
+    assert stored is not None and stored.state is JobState.DONE and stored.error is None
+    markdown = stored.output_paths[0]
+    assert markdown.is_absolute() and markdown.is_file()
+    content = markdown.read_text(encoding="utf-8")
+    assert "Gillan z opactwa Norstead" in content
+    assert "Rok Jednorożca" not in content
+    assert stored.output_paths == (operator_dir / "wyniki" / job.id / "raport.md",)
+    assert stored.input_path == client_dir / "raport.pdf"
+    assert engine.calls == [(str(client_dir / "raport.pdf"), {})]
+    assert not (worker_dir / "wyniki").exists() and not (client_dir / "wyniki").exists()
+
+
+def test_stara_sciezka_wzgledna_z_bazy_nie_jest_dopasowywana_do_katalogu_wykonawcy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    worker_dir = tmp_path / "wykonawca"
+    _copy_pdf(worker_dir, "test_text.pdf")
+    db = tmp_path / "jobs.sqlite3"
+    store = JobStore(db)
+    job = store.enqueue(tmp_path / "raport.pdf", {"engine": "pymupdf4llm"})
+    conn = sqlite3.connect(db)  # wiersz sprzed kotwiczenia: nie wiadomo, czyj to był katalog
+    conn.execute("UPDATE jobs SET input_path = 'raport.pdf' WHERE id = ?", (job.id,))
+    conn.commit()
+    conn.close()
+    engine = ReadingEngine()
+    runner = ConversionRunner(tmp_path / "wyniki", engines=lambda: [engine])
+
+    monkeypatch.chdir(worker_dir)
+    with Worker(store, runner, engine_of=runner.engine_key) as worker:
+        finished = worker.run_once()
+
+    assert finished is not None and finished.state is JobState.FAILED
+    assert finished.error is not None and "względna" in finished.error
+    assert finished.input_path == Path("raport.pdf")  # odczyt niczego nie dopisuje
+    assert finished.output_paths == () and engine.calls == []
+    assert not (tmp_path / "wyniki" / job.id).exists()

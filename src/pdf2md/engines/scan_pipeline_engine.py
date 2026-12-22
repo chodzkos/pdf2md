@@ -38,6 +38,7 @@ class ScanPipelineEngine(ConversionEngine):
     """Premium pipeline dla skanowanych książek (VLM-OCR + korekta + składanie + EPUB)."""
 
     name = "Scan Pipeline (premium)"
+    accepts_should_cancel = True
     description = "Skan książki → preprocessing, VLM-OCR, korekta LLM, składanie, EPUB"
     supports_ocr = True
     supports_llm = True

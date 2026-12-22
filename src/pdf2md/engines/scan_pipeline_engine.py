@@ -240,6 +240,10 @@ class ScanPipelineEngine(ConversionEngine):
             if page_files:
                 ocr_pages = [p.read_text(encoding="utf-8") for p in page_files]
                 page_numbers = self._page_file_numbers(page_files)
+            elif self._all_source_pages_rejected(ocr_result):
+                # Silnik odrzucił KAŻDĄ stronę źródła: nie ma ani jednej przyjętej strony,
+                # więc podział pustego zbiorczego Markdownu nie może wymyślać „strony 1".
+                ocr_pages = []
             else:
                 ocr_pages = ocr_result.markdown.split("\n\n---\n\n")
         # Ostrzeżenia silnika OCR (numery stron, strony pominięte) trafiają do wyniku raz —
@@ -650,6 +654,18 @@ class ScanPipelineEngine(ConversionEngine):
         if not md_pages_dir.is_dir():
             return []
         return [p.read_text(encoding="utf-8") for p in sorted(md_pages_dir.glob("*.md"))]
+
+    @staticmethod
+    def _all_source_pages_rejected(ocr_result: ConversionResult) -> bool:
+        """Czy silnik OCR sam zgłosił odrzucenie wszystkich stron źródła (``failed_pages``).
+
+        Wymaga dowodu: znanej liczby stron, każdej z nich na liście ``failed_pages`` i braku
+        treści w wyniku. Pusty tekst bez takiego zgłoszenia to przyjęta pusta strona.
+        """
+        failed = ocr_result.metadata.get("failed_pages")
+        if not isinstance(failed, list) or ocr_result.pages < 1 or ocr_result.markdown.strip():
+            return False
+        return set(range(1, ocr_result.pages + 1)) <= set(failed)
 
     @staticmethod
     def _page_file_numbers(page_files: list[Path]) -> list[int] | None:

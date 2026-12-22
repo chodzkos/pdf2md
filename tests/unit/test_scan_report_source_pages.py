@@ -4,15 +4,25 @@ Silnik OCR pomijający stronę (strażnik VLM: ``failed_pages``, brak pliku w ``
 może przesuwać numeracji w raporcie. Testy idą przez prawdziwy ``ScanPipelineEngine.convert``
 i czytają opublikowany ``report.html``; udawany jest wyłącznie OCR (bez sieci i modeli) —
 liczy strony wygenerowanego PDF-a i zapisuje ``md_pages`` tak jak ``VLMEndpointEngine``.
+
+Przypadek „wszystkie strony odrzucone" idzie przez prawdziwe ``pdf2md scan --allow-empty
+--json`` (Click): pusta książka jest publikowana, ale raport nie może wymyślać strony.
 """
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
+from typing import Any
 
+import pytest
+from click.testing import CliRunner
 from pypdf import PdfReader, PdfWriter
 
+from pdf2md.cli.main import cli
+from pdf2md.core import config
+from pdf2md.core.registry import engine_registry
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 from pdf2md.engines.scan_pipeline_engine import ScanPipelineEngine
 
@@ -23,6 +33,11 @@ _CELL_RE = re.compile(r"<td>(.*?)</td>", re.S)
 def _page_text(number: int) -> str:
     """Tekst strony o długości zależnej od numeru — metryki wskazują, czyja to treść."""
     return f"Source page {number} " + "x" * (40 + 10 * number)
+
+
+def _rejection_warning(number: int) -> str:
+    """Ostrzeżenie strażnika o odrzuconej stronie źródła — jedno na stronę."""
+    return f"Strona {number}: odrzucona przez strażnika OCR (test)"
 
 
 def _make_pdf(path: Path, pages: int) -> Path:
@@ -42,8 +57,9 @@ class _SkippingOCREngine(ConversionEngine):
     supports_ocr = True
     supports_llm = False
 
-    def __init__(self, skip: set[int]) -> None:
+    def __init__(self, skip: set[int], blank: frozenset[int] = frozenset()) -> None:
         self._skip = skip
+        self._blank = blank  # strony przyjęte, ale bez treści (plik md_pages istnieje)
 
     def is_available(self) -> bool:
         return True
@@ -53,18 +69,21 @@ class _SkippingOCREngine(ConversionEngine):
         md_pages.mkdir(parents=True, exist_ok=True)
         texts: list[str] = []
         failed: list[int] = []
+        warnings: list[str] = []
         total = len(PdfReader(pdf_path).pages)
         for number in range(1, total + 1):
             if number in self._skip:
                 failed.append(number)
+                warnings.append(_rejection_warning(number))
                 continue
-            text = _page_text(number)
+            text = "" if number in self._blank else _page_text(number)
             texts.append(text)
             (md_pages / f"page_{number:04d}.md").write_text(text, encoding="utf-8")
         return ConversionResult(
-            markdown="\n\n---\n\n".join(texts),
+            markdown="\n\n---\n\n".join(t for t in texts if t.strip()),
             engine_used=self.name,
             pages=total,
+            warnings=warnings,
             metadata={"failed_pages": failed},
         )
 
@@ -115,3 +134,140 @@ def test_report_numbering_stays_continuous_without_skips(tmp_path: Path) -> None
     _result, report = _run(tmp_path, pages=3, skip=set())
 
     assert _report_rows(report) == [_expected_row(1), _expected_row(2), _expected_row(3)]
+
+
+# ── pdf2md scan --allow-empty --json: wszystkie strony odrzucone ─────────────
+
+
+class _CliPipeline(ScanPipelineEngine):
+    """Prawdziwy Scan Pipeline pod CLI: OCR-atrapa, bez korekty LLM i sond środowiska."""
+
+    def __init__(self, ocr: ConversionEngine) -> None:
+        super().__init__()
+        self._test_ocr = ocr
+
+    def is_available(self) -> bool:
+        return True
+
+    def is_available_for(self, profile: object) -> bool:
+        return True
+
+    def _select_ocr_engine(
+        self, explicit: object, profile: dict[str, object], warnings: list[str]
+    ) -> Any:
+        return self._test_ocr
+
+    def _select_llm_provider(
+        self, explicit: object, profile: dict[str, object], model: object, warnings: list[str]
+    ) -> Any:
+        return None
+
+
+@pytest.fixture()
+def cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Izoluje config, profile użytkownika i logowanie; zwraca ścieżkę profilu bez EPUB-u."""
+    from pdf2md.scan import profiles
+
+    config_dir = tmp_path / "config"
+    monkeypatch.setattr(config, "_CONFIG_DIR", config_dir)
+    monkeypatch.setattr(config, "_CONFIG_FILE", config_dir / "config.toml")
+    monkeypatch.setattr(config, "_settings_cache", None)
+    monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", lambda verbose=False: None)
+    profile = tmp_path / "raport.yaml"
+    profile.write_text(
+        "name: raport-test\ndpi: 100\nocr: {engine: vlm-endpoint}\n"
+        "llm_cleanup: {enabled: false}\n"
+        "output: {markdown: true, epub: false, quality_report: true}\n",
+        encoding="utf-8",
+    )
+    return profile
+
+
+def _scan_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: Path,
+    ocr: ConversionEngine,
+    *extra: str,
+) -> tuple[int, dict[str, Any], Path]:
+    monkeypatch.setattr(engine_registry, "_engines", [_CliPipeline(ocr)])
+    pdf = _make_pdf(tmp_path / "ksiazka.pdf", 2)
+    out = tmp_path / "out"
+    result = CliRunner().invoke(
+        cli, ["scan", str(pdf), "--profile", str(profile), "-o", str(out), "--json", *extra]
+    )
+    payload = json.loads(result.stdout)
+    assert payload["exit_code"] == result.exit_code
+    return result.exit_code, payload, out
+
+
+def test_cli_scan_allow_empty_all_pages_rejected_reports_no_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_env: Path
+) -> None:
+    """PDF 2 strony, OCR odrzuca obie → pusta książka opublikowana, raport BEZ wierszy.
+
+    Żadna strona nie została przyjęta, więc wiersz „strona 1, 0 znaków" byłby zmyślony —
+    o odrzuceniu mówią ostrzeżenia (po jednym na stronę źródła).
+    """
+    code, payload, out = _scan_json(
+        tmp_path, monkeypatch, cli_env, _SkippingOCREngine({1, 2}), "--allow-empty"
+    )
+
+    assert code == 0, payload
+    assert payload["ok"] is True
+    data = payload["data"]
+    assert data["allow_empty"] is True
+    entry = data["file"]
+    assert entry["status"] == "ok"
+    assert entry["pages"] == 2
+    assert entry["chars"] == 0
+    assert entry["output"] == str(out / "book.md")
+    assert (out / "book.md").read_text(encoding="utf-8").strip() == ""
+    assert data["report"] == str(out / "report.html")
+    assert _report_rows(out / "report.html") == []
+    for number in (1, 2):
+        assert entry["warnings"].count(_rejection_warning(number)) == 1
+    assert any(w.startswith("empty_output:") for w in entry["warnings"])
+
+
+def test_cli_scan_allow_empty_accepted_blank_page_keeps_its_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_env: Path
+) -> None:
+    """Kontrola: strona 1 odrzucona, strona 2 przyjęta jako pusta → jeden wiersz: strona 2, 0."""
+    code, payload, out = _scan_json(
+        tmp_path,
+        monkeypatch,
+        cli_env,
+        _SkippingOCREngine({1}, blank=frozenset({2})),
+        "--allow-empty",
+    )
+
+    assert code == 0, payload
+    entry = payload["data"]["file"]
+    assert entry["status"] == "ok"
+    assert entry["pages"] == 2
+    assert (out / "book.md").read_text(encoding="utf-8").strip() == ""
+    rows = _report_rows(out / "report.html")
+    assert len(rows) == 1
+    assert rows[0][:2] == ["2", "0"]  # strona źródła 2, zero znaków
+    assert entry["warnings"].count(_rejection_warning(1)) == 1
+    assert _rejection_warning(2) not in entry["warnings"]
+
+
+def test_cli_scan_all_pages_rejected_without_allow_empty_publishes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_env: Path
+) -> None:
+    """Bez --allow-empty nic się nie zmienia: empty_output, kod 1, żadnych artefaktów."""
+    code, payload, out = _scan_json(tmp_path, monkeypatch, cli_env, _SkippingOCREngine({1, 2}))
+
+    assert code == 1
+    entry = payload["data"]["file"]
+    assert entry["error"]["code"] == "empty_output"
+    assert entry["pages"] == 2
+    assert entry["output"] is None
+    assert payload["data"]["report"] is None
+    for number in (1, 2):
+        assert _rejection_warning(number) in entry["warnings"]
+    assert not (out / "book.md").exists()
+    assert not (out / "report.html").exists()

@@ -182,9 +182,10 @@ class JobStore:
     """
 
     def __init__(self, db_path: str | Path) -> None:
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._resolved = self.db_path.resolve()
+        # Jedna kanoniczna ścieżka ustalana raz: połączenia, dzierżawa i jej weryfikacja
+        # wskazują tę samą bazę także po zmianie bieżącego katalogu procesu.
+        self._db_path = Path(db_path).resolve()
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._write() as conn:
             conn.execute(_SCHEMA)
             existing = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
@@ -198,6 +199,11 @@ class JobStore:
                     "UPDATE jobs SET finished_at = created_at "
                     f"WHERE finished_at IS NULL AND state IN ({_TERMINAL_SQL})"
                 )
+
+    @property
+    def db_path(self) -> Path:
+        """Kanoniczna, bezwzględna ścieżka pliku bazy (tylko do odczytu)."""
+        return self._db_path
 
     # ── połączenia ────────────────────────────────────────────────────────────────────────
 
@@ -230,10 +236,10 @@ class JobStore:
         return _job_from_row(row) if row else None
 
     def _require(self, lease: WorkerLease) -> None:
-        if not isinstance(lease, WorkerLease) or not lease.held or lease.db_path != self._resolved:
+        if not isinstance(lease, WorkerLease) or not lease.held or lease.db_path != self.db_path:
             raise LeaseRequiredError(
                 "Ta operacja jest zarezerwowana dla wykonawcy trzymającego własność bazy "
-                f"zadań {self._resolved} (WorkerLease)."
+                f"zadań {self.db_path} (WorkerLease)."
             )
 
     # ── strona klienta ────────────────────────────────────────────────────────────────────

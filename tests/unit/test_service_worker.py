@@ -883,3 +883,34 @@ def test_wyscig_anulowania_z_wykonawca_kazde_zadanie_konczy_w_jednym_stanie(
             assert job_id not in executed and job.output_paths == ()
         else:
             assert job_id in executed and job.output_paths[0].exists()
+
+
+# ── Tożsamość bazy nie zależy od bieżącego katalogu ───────────────────────────────────────
+
+
+def test_wzgledna_sciezka_bazy_wskazuje_te_sama_baze_po_zmianie_katalogu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dir_a, dir_b = tmp_path / "A", tmp_path / "B"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    job_a = JobStore(dir_a / "jobs.db").enqueue(tmp_path / "a.pdf")
+    job_b = JobStore(dir_b / "jobs.db").enqueue(tmp_path / "b.pdf")
+    runner = FakeRunner(tmp_path / "out")
+
+    monkeypatch.chdir(dir_a)
+    store = JobStore("jobs.db")
+    worker = Worker(store, runner)
+    worker.start()
+    try:
+        monkeypatch.chdir(dir_b)
+        finished = worker.run_once()
+    finally:
+        worker.close()
+
+    assert runner.calls == [job_a.id]
+    assert finished is not None and finished.id == job_a.id
+    (in_a,) = JobStore(dir_a / "jobs.db").list()
+    (in_b,) = JobStore(dir_b / "jobs.db").list()
+    assert (in_a.id, in_a.state) == (job_a.id, JobState.DONE)
+    assert (in_b.id, in_b.state, in_b.started_at) == (job_b.id, JobState.QUEUED, None)

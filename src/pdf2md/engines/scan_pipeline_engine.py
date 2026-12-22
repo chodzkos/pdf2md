@@ -18,6 +18,7 @@ Ciężkie zależności pozostają leniwe (silniki VLM/scan importują je dopiero
 
 from __future__ import annotations
 
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -32,6 +33,9 @@ if TYPE_CHECKING:
 
     from pdf2md.scan.assembly import Chapter
     from pdf2md.scan.correction import CorrectionUsage
+
+#: Plik strony zapisany przez silnik OCR: ``page_0007.md`` → strona 7 PDF-a źródłowego.
+_PAGE_FILE_RE = re.compile(r"page_(\d+)\.md")
 
 
 class ScanPipelineEngine(ConversionEngine):
@@ -223,13 +227,20 @@ class ScanPipelineEngine(ConversionEngine):
             raise ConversionError(f"ScanPipeline: błąd silnika OCR — {fatal_error}")
         # Jawna lista stron silnika (np. LiteParse) ma pierwszeństwo: granice z tego przebiegu,
         # bez zgadywania po separatorze i bez plików md_pages (korekta wtedy w pamięci).
-        md_pages_dir: Path | None = work_dir / "md_pages"
+        md_pages_dir: Path | None
+        # Numery stron ŹRÓDŁA dla kolejnych pozycji ``ocr_pages`` (raport jakości); ``None``
+        # — pozycja na liście jest numerem strony (lista jawna zachowuje puste strony).
+        page_numbers: list[int] | None = None
         if ocr_result.page_markdowns is not None:
             ocr_pages = list(ocr_result.page_markdowns)
             md_pages_dir = None
         else:
-            ocr_pages = self._read_pages(work_dir / "md_pages")
-            if not ocr_pages:
+            md_pages_dir = work_dir / "md_pages"
+            page_files = sorted(md_pages_dir.glob("*.md"))
+            if page_files:
+                ocr_pages = [p.read_text(encoding="utf-8") for p in page_files]
+                page_numbers = self._page_file_numbers(page_files)
+            else:
                 ocr_pages = ocr_result.markdown.split("\n\n---\n\n")
         # Ostrzeżenia silnika OCR (numery stron, strony pominięte) trafiają do wyniku raz —
         # silnik już je zalogował, więc bez ponownego logowania.
@@ -240,6 +251,13 @@ class ScanPipelineEngine(ConversionEngine):
         source_pages = ocr_result.pages or len(ocr_pages)
         ocr_info = self._ocr_metadata(ocr_engine, ocr_result)
         failed_pages = list(cast("list[int]", ocr_result.metadata.get("failed_pages") or []))
+        if page_numbers is None and failed_pages:
+            # Bez plików stron: numery to strony źródła bez odrzuconych — tylko gdy liczba
+            # się zgadza, inaczej zostaje numeracja po pozycji.
+            skipped = set(failed_pages)
+            kept = [n for n in range(1, source_pages + 1) if n not in skipped]
+            if len(kept) == len(ocr_pages):
+                page_numbers = kept
 
         # --- 2. Guard VRAM + sprawdzenie anulowania przed kosztowną korektą LLM ---
         from pdf2md.scan.correction import log_free_vram
@@ -255,7 +273,7 @@ class ScanPipelineEngine(ConversionEngine):
         llm_used = usage.provider
 
         # --- 4. Walidacja jakości ---
-        validation_results = self._validate_pages(pages)
+        validation_results = self._validate_pages(pages, page_numbers)
 
         # --- 5. Składanie ---
         chapters = self._assemble(pages)
@@ -633,6 +651,17 @@ class ScanPipelineEngine(ConversionEngine):
             return []
         return [p.read_text(encoding="utf-8") for p in sorted(md_pages_dir.glob("*.md"))]
 
+    @staticmethod
+    def _page_file_numbers(page_files: list[Path]) -> list[int] | None:
+        """Numery źródłowe w kolejności odczytu, jeśli pliki mają nazwy ``page_NNNN.md``."""
+        numbers: list[int] = []
+        for path in page_files:
+            match = _PAGE_FILE_RE.fullmatch(path.name)
+            if match is None or int(match.group(1)) < 1:
+                return None
+            numbers.append(int(match.group(1)))
+        return numbers
+
     def _correct_pages(
         self,
         ocr_pages: list[str],
@@ -663,13 +692,23 @@ class ScanPipelineEngine(ConversionEngine):
             if usage.started:
                 release_ollama_model(llm_provider)
 
-    def _validate_pages(self, pages: list[str]) -> list[dict[str, object]]:
+    def _validate_pages(
+        self, pages: list[str], page_numbers: list[int] | None = None
+    ) -> list[dict[str, object]]:
+        """Metryki jakości stron; ``page`` to numer strony PDF-a źródłowego.
+
+        ``page_numbers`` podaje numer źródłowy każdej pozycji ``pages`` (korekta LLM nie
+        zmienia ani liczby, ani kolejności stron). Bez niego — albo gdy długości się nie
+        zgadzają — numerem jest pozycja na liście (1, 2, 3…).
+        """
         from pdf2md.scan.validation import page_quality_score, should_rerun_page
 
+        if page_numbers is None or len(page_numbers) != len(pages):
+            page_numbers = list(range(1, len(pages) + 1))
         results: list[dict[str, object]] = []
-        for i, md in enumerate(pages, 1):
+        for number, md in zip(page_numbers, pages, strict=True):
             score = page_quality_score(md)
-            entry: dict[str, object] = {"page": i, **score, "rerun": should_rerun_page(score)}
+            entry: dict[str, object] = {"page": number, **score, "rerun": should_rerun_page(score)}
             results.append(entry)
         return results
 

@@ -109,6 +109,8 @@
 
 ### Naprawione
 
+- **GUI: backend EPUB `native` tylko wtedy, gdy działa (#115).** Lista w „Edytuj profil” i eksport EPUB po konwersji oferowały `native` bezwarunkowo — także bez `ebooklib` (sam dodatek `gui` go nie instaluje), więc bez Pandoca eksport trafiał do niedziałającego backendu zamiast do Calibre. Oba miejsca biorą teraz dostępność i kolejność z jednego źródła (`pdf2md.exporters.available_epub_backends`); `native` jest sprawdzany prawdziwym importem buildera. Dostępny backend z profilu wygrywa, inaczej pierwszy dostępny w kolejności Pandoc → Native → Calibre; bez żadnego backendu eksport jest odmawiany. CLI bez zmian. Opis: pomoc „Profile skanowania” → „Wybór backendu w GUI”.
+
 - Przy `--json` błędy składni w obecności `--help` lub `--version` zwracają `usage_error` w JSON. Poprawne żądanie pomocy lub wersji nadal wypisuje tekst.
 - Zastąpienie obrazu Doclinga zachowuje jego uprawnienia dostępu. `--version` po nazwie podkomendy jest błędem użycia zwracanym w JSON przy `--json`; globalne `pdf2md --version` nadal wypisuje wersję.
 - **Poprawki po ponownym audycie E02.**

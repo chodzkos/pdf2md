@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from chodzkos_detection import check_pandoc
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -18,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pdf2md.detection.dependencies import check_calibre
+from pdf2md import exporters
 from pdf2md.gui.theming import follow_app_titlebar, themed_message_box
 
 _EPUB_BACKEND_LABELS = {
@@ -29,14 +28,14 @@ _EPUB_BACKEND_LABELS = {
 
 
 def available_epub_backend_options() -> list[tuple[str, str]]:
-    """Zwraca wykryte backendy EPUB jako pary (wartość, etykieta)."""
-    options: list[tuple[str, str]] = []
-    if check_pandoc():
-        options.append(("pandoc", _EPUB_BACKEND_LABELS["pandoc"]))
-    options.append(("native", _EPUB_BACKEND_LABELS["native"]))
-    if check_calibre():
-        options.append(("calibre", _EPUB_BACKEND_LABELS["calibre"]))
-    return options
+    """Zwraca wykryte backendy EPUB jako pary (wartość, etykieta).
+
+    Dostępność i kolejność (Pandoc, Native, Calibre) pochodzą z ``available_epub_backends``
+    — tego samego źródła, którego używa eksport EPUB po konwersji.
+    """
+    return [
+        (backend, _EPUB_BACKEND_LABELS[backend]) for backend in exporters.available_epub_backends()
+    ]
 
 
 class ProfileSelectorWidget(QWidget):

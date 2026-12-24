@@ -55,3 +55,21 @@ Eksport do EPUB (w Scan Pipeline i przy eksporcie po konwersji) ma trzy wymienne
 
 Backend wybierzesz w **Edytuj profil** (GUI), kluczem `[conversion].epub_backend` w configu albo
 flagą `pdf2md convert --epub-backend`. Dostępność Pandoca/Calibre pokazuje `pdf2md doctor`.
+
+### Wybór backendu w GUI
+
+Lista w **Edytuj profil** i eksport z okna podsumowania konwersji korzystają z tego samego
+wykrywania, więc pokazują i używają tylko backendów, które działają w tym środowisku:
+
+- `pandoc` — gdy Pandoc jest w PATH,
+- `native` — gdy można załadować wbudowany eksporter; wymaga m.in. `ebooklib`, którego nie
+  instaluje sam dodatek `gui` (jest w dodatkach `scan` i `engines-core`),
+- `calibre` — gdy wykryto `ebook-convert`.
+
+Dostępny backend zapisany w profilu jest używany zawsze. Gdy jest niedostępny, GUI pokazuje
+ostrzeżenie i bierze pierwszy dostępny w kolejności **Pandoc → Native → Calibre**. Przykład:
+bez Pandoca i bez `ebooklib` eksport idzie przez Calibre; bez Pandoca, ale z `ebooklib` — przez
+Native, chyba że profil wskazuje Calibre. Gdy nie ma żadnego backendu, eksport nie jest
+wykonywany, a lista w edytorze pokazuje „Brak dostępnych backendów”.
+
+Ta kolejność dotyczy tylko GUI — `pdf2md convert --epub-backend` działa jak dotąd.

@@ -32,7 +32,7 @@ dependencies = [
     # security floor: CVE fix (pip-audit). Do 12.2.0: CVE-2026-25990/40192/42310/42311 +
     # PYSEC-2026-165. 12.3.0 domyka kolejne 8 advisory pillow (PYSEC-2026-2253..2257/3451..3453).
     "Pillow>=12.3",
-    "pypdf>=6.21.4",
+    "pypdf>=7.2.0",
     "pyyaml>=6.0",
     # Porównywanie wersji PEP 440 (silnik PyMuPDF4LLM: minimum PyMuPDF 2.2 i dodatku ocr-lite).
     "packaging>=24.0",

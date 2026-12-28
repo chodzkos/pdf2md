@@ -9,6 +9,7 @@ import textwrap
 import threading
 import time
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -117,6 +118,17 @@ def test_trzy_zadania_w_kolejnosci_srodkowe_pada_stan_przetrwa_ponowne_otwarcie(
 
 
 # ── Wyłączna własność wykonawcy ────────────────────────────────────────────────────────────
+
+
+def test_rownoczesny_odczyt_pliku_blokady_nie_wyklucza_obu_wykonawcow(tmp_path: Path) -> None:
+    db = tmp_path / "jobs.sqlite3"
+    first, second = WorkerLease(db), WorkerLease(db)
+    # Odtwórz etap SHARED drugiego startu, zanim SQLite spróbuje zająć zapis.
+    with closing(sqlite3.connect(first.lock_path, timeout=0)) as reader:
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM sqlite_schema").fetchall()
+        with first, pytest.raises(WorkerAlreadyRunningError):
+            second.acquire()
 
 
 def test_drugi_obiekt_wykonawcy_nie_startuje_i_nie_rusza_zadania_w_toku(tmp_path: Path) -> None:
@@ -286,6 +298,32 @@ def test_w_toku_staje_sie_przerwane_tylko_przy_starcie_wykonawcy_nie_przy_odczyc
     finally:
         worker.close()
     assert runner.calls == [waiting.id]
+
+
+def test_blad_finish_po_rollback_sqlite_jest_widoczny_i_restart_odblokowuje_kolejke(
+    tmp_path: Path,
+) -> None:
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    first = store.enqueue("a.pdf")
+    second = store.enqueue("b.pdf")
+    runner = FakeRunner(tmp_path / "out")
+    with closing(sqlite3.connect(store.db_path)) as conn:
+        conn.execute(
+            "CREATE TRIGGER stop_finish BEFORE UPDATE ON jobs WHEN NEW.state = 'done' "
+            "BEGIN SELECT RAISE(ROLLBACK, 'awaria zapisu wyniku'); END"
+        )
+        with (
+            Worker(store, runner) as worker,
+            pytest.raises(sqlite3.IntegrityError, match="awaria zapisu wyniku"),
+        ):
+            worker.run_once()
+        conn.execute("DROP TRIGGER stop_finish")
+
+    assert [job.state for job in store.list()] == [JobState.RUNNING, JobState.QUEUED]
+    with Worker(store, runner) as replacement:
+        assert store.get(first.id).state is JobState.INTERRUPTED  # type: ignore[union-attr]
+        assert replacement.run_once().id == second.id  # type: ignore[union-attr]
+    assert runner.calls == [first.id, second.id]
 
 
 def test_przerwanie_wykonania_przez_systemexit_zostawia_stan_przerwane(tmp_path: Path) -> None:

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -69,6 +71,29 @@ def test_przekroczenie_czasu_jest_odmowa_i_nie_wiesza_wykonawcy(tmp_path: Path) 
     assert time.monotonic() - started < 20
     assert not decision.allowed
     assert decision.reason is not None and "0.5" in decision.reason
+
+
+def test_limit_czasu_konczy_tez_proces_potomny_bramki(tmp_path: Path) -> None:
+    lock = tmp_path / "child.sqlite3"
+    ready = tmp_path / "ready"
+    child = (
+        "import pathlib, sqlite3, sys, time\n"
+        "db = sqlite3.connect(sys.argv[1])\n"
+        "db.execute('BEGIN IMMEDIATE')\n"
+        "pathlib.Path(sys.argv[2]).touch()\n"
+        "time.sleep(10)\n"
+    )
+    command = _py(
+        "import subprocess, sys; subprocess.run(sys.argv[1:])",
+        *_py(child, str(lock), str(ready)),
+    )
+    started = time.monotonic()
+    decision = CommandGate(command, timeout_seconds=2).check(_job(tmp_path))
+    assert not decision.allowed and decision.reason and "2 s" in decision.reason
+    assert ready.exists() and time.monotonic() - started < 8
+    # Proces potomny zwolnił blokadę przed końcem sleep (również gdy został zombie).
+    with closing(sqlite3.connect(lock, timeout=1)) as db:
+        db.execute("BEGIN IMMEDIATE")
 
 
 def test_brak_programu_jest_odmowa_a_nie_wyjatkiem(tmp_path: Path) -> None:

@@ -10,6 +10,7 @@ Proces usługi (jeden na bazę zadań):
 
 ```python
 import signal
+from concurrent.futures import ThreadPoolExecutor, wait
 from datetime import timedelta
 
 from pdf2md.service import CommandGate, ConversionRunner, JobStore, Worker
@@ -23,9 +24,21 @@ worker = Worker(
     gate=CommandGate(["/usr/local/bin/gpu-wolne"]),  # opcjonalnie
     retention=timedelta(days=14),                    # opcjonalnie
 )
-signal.signal(signal.SIGTERM, lambda *_: worker.stop())
-with worker:      # zajmuje bazę; zadania porzucone „w toku” stają się „przerwane”
-    worker.run()  # pętla; kończy się po worker.stop()
+stopping = False
+
+def request_stop(*_):
+    global stopping
+    stopping = True
+
+signal.signal(signal.SIGTERM, request_stop)
+with worker, ThreadPoolExecutor(max_workers=1) as pool:
+    loop = pool.submit(worker.run)
+    try:
+        while not stopping and not loop.done():
+            wait([loop], timeout=0.1)
+    finally:
+        worker.stop()
+    loop.result()  # przekaż błąd kolejki do wątku głównego
 ```
 
 Klient (dowolny inny proces albo wątek):
@@ -81,15 +94,22 @@ Bazę trzymaj na dysku lokalnym: blokady plików na NFS/SMB bywają zawodne.
 
 - `worker.run()` — wykonuje zadania do wywołania `stop()`. Gdy nie ma nic do zrobienia, czeka
   `poll_seconds` (domyślnie 1 s).
-- `worker.stop()` — z innego wątku albo z obsługi sygnału. Czekanie przerywa od razu; trwające zadanie
+- `worker.stop()` — z innego wątku. W obsłudze sygnału ustaw tylko flagę, jak w przykładzie powyżej:
+  `stop()` używa blokady, którą przerwany wątek może już trzymać. Czekanie przerywa od razu; trwające zadanie
   jest kończone. Zadanie, które jeszcze nie ruszyło, zostaje w kolejce — także wtedy, gdy `stop()`
   przyszło w trakcie pytania bramki, a bramka potem pozwoliła. `stop()` nie przerywa samego pytania:
   pętla kończy się, gdy bramka odpowie. Po `stop()` pętla `run()` tego obiektu już nie ruszy. Jeśli sam wywołujesz
   `run_once()`, to Twoja pętla decyduje, kiedy przestać pobierać zadania. `close()` wywołaj
   poza funkcją wykonującą zadanie, ponieważ czeka na zakończenie jej pracy.
 - `worker.run_once()` — najwyżej jedno zadanie; do własnych pętli i testów.
+- Jeśli zapis stanu końcowego (`finish()`) zgłosi wyjątek, przerwij własną pętlę i zamknij wykonawcę
+  (`close()` lub wyjście z `with`). Po usunięciu przyczyny uruchom nowego `Worker`. Samo `start()`
+  na nadal działającym obiekcie nic nie robi: zadanie „w toku” blokuje następne, a `run_once()`
+  może zwracać `None` mimo niepustej kolejki.
 - Zabicie procesu w trakcie zadania zostawia je „w toku”; następny start oznaczy je jako „przerwane”.
-  Ctrl+C i `SystemExit` w trakcie zadania oznaczają je tak od razu.
+  Jeśli `KeyboardInterrupt` lub `SystemExit` przerwie samą funkcję wykonującą zadanie, wykonawca
+  oznaczy je tak od razu. W przykładzie powyżej Ctrl+C trafia do wątku głównego, więc bieżące
+  zadanie może się dokończyć.
 
 ## Anulowanie
 
@@ -124,6 +144,9 @@ lekkich zadań za nim; kolejne ciężkie go nie wyprzedzają.
 
 Polecenie bramki podaje operator jako listę argumentów. Jest uruchamiane bez powłoki, z limitem czasu
 (najwyżej 300 s). Dane zadania — ścieżka, opcje — nie trafiają do argumentów ani środowiska polecenia.
+Po przekroczeniu limitu na Linuksie i macOS wykonawca kończy całą grupę procesów polecenia.
+Na Windows próbuje zakończyć drzewo przez `taskkill /T /F` (do 2 s dodatkowo), a gdy to się nie uda,
+kończy sam proces bramki. Skrypt nie powinien odłączać potomków ani zostawiać ich w tle.
 
 Przykład skryptu bramki („wolno tylko w nocy”):
 
@@ -147,7 +170,9 @@ Wykonuje zadanie tym samym `Converter`, którego używają CLI i GUI.
   odrzucić zadanie jeszcze przed dodaniem do kolejki.
 - **Domyślny silnik i język:** `default_engine` i `default_language` z konfiguracji pdf2md albo
   argumenty `default_engine=` i `default_lang=`.
-- **Nic do chmury bez decyzji operatora:** post-processing LLM nie jest używany. Silnik
+- **Nic do chmury bez decyzji operatora:** post-processing LLM nie jest używany. Kolejka nie włącza
+  też `use_llm` Markera. Osobno, w trybie `balanced`, Marker może korzystać z serwera VLM Surya
+  wskazanego przez operatora w `SURYA_INFERENCE_URL`. Silnik
   `scan-pipeline` (może wołać LLM z profilu) jest wyłączony, dopóki operator nie poda go
   w `allowed_engines=`. Silniki serwerowe łączą się tylko z adresem z konfiguracji operatora.
 - **Zaszyfrowany PDF:** hasło nie jest przyjmowane (opcje leżą w bazie jawnym tekstem); zadanie kończy

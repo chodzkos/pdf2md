@@ -224,7 +224,8 @@ class JobStore:
             try:
                 yield conn
             except BaseException:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:  # SQLite mógł już wycofać zapis, np. przy pełnym dysku.
+                    conn.execute("ROLLBACK")
                 raise
             conn.execute("COMMIT")
         finally:

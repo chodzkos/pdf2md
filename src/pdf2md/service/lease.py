@@ -10,7 +10,7 @@ operacyjny, a nie wpis w bazie, więc:
   zmienia w bazie zadań — żywe zadanie „w toku” pozostaje nietknięte.
 
 Mechanizm: osobna, pusta baza SQLite obok bazy zadań (``<baza>.worker-lock``) z otwartą
-transakcją ``BEGIN EXCLUSIVE`` na dedykowanym połączeniu. SQLite realizuje to blokadą pliku
+transakcją ``BEGIN IMMEDIATE`` na dedykowanym połączeniu. SQLite realizuje to blokadą pliku
 właściwą dla systemu (POSIX i Windows) i poprawnie rozróżnia połączenia w obrębie jednego
 procesu. Plik blokady jest oddzielny od bazy zadań, więc trzymana transakcja nie blokuje
 żadnych odczytów ani zapisów zadań. Pliku blokady nie usuwamy — jest pusty, a kasowanie go
@@ -71,7 +71,9 @@ class WorkerLease:
                 self.lock_path, timeout=0, isolation_level=None, check_same_thread=False
             )
             try:
-                conn.execute("BEGIN EXCLUSIVE")
+                # Wystarczy jeden piszący. EXCLUSIVE kolidował też z krótką blokadą
+                # odczytu drugiego startu i obie próby mogły skończyć się odmową.
+                conn.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
                 conn.close()
                 if "locked" in str(exc).lower() or "busy" in str(exc).lower():

@@ -2,7 +2,6 @@
 
 Typowe uruchomienie usługi::
 
-    import signal
     from datetime import timedelta
     from pdf2md.service import CommandGate, ConversionRunner, JobStore, Worker
 
@@ -15,9 +14,8 @@ Typowe uruchomienie usługi::
         gate=CommandGate(["/usr/local/bin/gpu-wolne"]),    # opcjonalnie; domyślnie zawsze wolno
         retention=timedelta(days=14),                      # opcjonalnie; domyślnie bez czyszczenia
     )
-    signal.signal(signal.SIGTERM, lambda *_: worker.stop())
     with worker:        # start(): zajęcie własności bazy, potem „w toku” → „przerwane”
-        worker.run()    # pętla: blokuje do worker.stop(); bieżące zadanie jest kończone
+        worker.run()    # do worker.stop() z innego wątku; przykład z SIGTERM: docs/SERVICE.md
 
 Cykl życia:
 
@@ -27,7 +25,7 @@ Cykl życia:
 - ``run_once()`` wykonuje najwyżej jedno zadanie (do testów i własnych pętli); ``run()`` to
   gotowa pętla: wykonuje zadania po kolei, a gdy nie ma nic do zrobienia, czeka
   ``poll_seconds`` — bez aktywnego kręcenia się.
-- ``stop()`` (z innego wątku albo z obsługi sygnału) kończy pętlę po bieżącym zadaniu;
+- ``stop()`` (z innego wątku, nie z obsługi sygnału) kończy pętlę po bieżącym zadaniu;
   czekanie na zadania przerywa od razu. Zadanie, które jeszcze nie ruszyło — także takie,
   dla którego pętla właśnie czeka na odpowiedź bramki — zostaje w kolejce.
   ``close()`` zwalnia własność.
@@ -222,7 +220,9 @@ class Worker:
 
         ``None`` znaczy, że teraz nie ma nic do uruchomienia: kolejka jest pusta albo
         ciężkie zadania czekają na zgodę bramki. Wywołane bezpośrednio nie sprawdza
-        ``stop()`` — o własnej pętli decyduje wywołujący.
+        ``stop()`` — o własnej pętli decyduje wywołujący. Po błędzie zapisu stanu końcowego
+        zamknij wykonawcę i utwórz nowego: zadanie pozostawione „w toku” blokuje kolejne
+        do ponownego zajęcia własności bazy.
         """
         return self._run_one(honor_stop=False)
 

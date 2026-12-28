@@ -18,6 +18,7 @@ import pytest
 from pdf2md.engines import marker_engine
 from pdf2md.engines.base import ConversionCancelled
 from pdf2md.engines.marker_engine import MarkerEngine
+from pdf2md.service import ConversionRunner, JobState, JobStore, Worker
 
 _ROOT = Path(__file__).resolve().parents[2]
 _FIXTURES = _ROOT / "tests" / "fixtures"
@@ -638,6 +639,30 @@ def test_scan_call_cancelled_after_first_page_stops_and_releases_models(
     assert fake.rendered_pages == [0]
     assert fake.model_dict_calls == 1
     assert fake.shutdown_calls == [{"inference_manager": "atrapa"}]
+
+
+def test_queue_cancels_marker_between_pages_without_passing_callback_or_enabling_llm(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, pdf3: Path
+) -> None:
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    job = store.enqueue(pdf3, {"engine": "marker"})
+
+    class CancelAfterPage(dict[int, str]):
+        def __getitem__(self, page: int) -> str:
+            store.cancel(job.id)
+            return super().__getitem__(page)
+
+    fake = FakeMarker(page_texts=CancelAfterPage(THREE_PAGES))
+    engine = _engine(monkeypatch, fake)
+    runner = ConversionRunner(tmp_path / "out", engines=lambda: [engine], default_lang="pol")
+    with Worker(store, runner) as worker:
+        result = worker.run_once()
+
+    assert result is not None and result.state is JobState.CANCELLED
+    assert fake.rendered_pages == [0]
+    assert "should_cancel" not in fake.configs[0]
+    assert fake.configs[0]["use_llm"] is False
+    assert fake.converter_kwargs is not None and fake.converter_kwargs["llm_service"] is None
 
 
 def test_scan_call_failure_on_a_page_releases_models(

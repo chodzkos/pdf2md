@@ -7,6 +7,7 @@ import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -67,20 +68,33 @@ def test_profile_editor_shows_only_available_epub_backends(
         dialog.deleteLater()
 
 
-@pytest.mark.parametrize("pandoc", [False, True])
+@pytest.mark.parametrize(
+    ("preferred", "available"),
+    [("native", None), ("native", "pandoc"), ("pandoc", "calibre"), ("calibre", "native")],
+)
 def test_profile_editor_keeps_unavailable_backend_on_dpi_change(
-    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pandoc: bool
+    qapp: QApplication,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    preferred: str,
+    available: str | None,
 ) -> None:
-    """Zmiana DPI nie zastępuje Native, nawet gdy GUI może wyeksportować przez Pandoc."""
+    """Zmiana DPI nie zastępuje niedostępnego backendu, nawet gdy jest zamiennik."""
     monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
     monkeypatch.setattr(ps, "themed_message_box", lambda *args, **kwargs: _MessageBoxStub())
-    _set_backends(monkeypatch, pandoc=pandoc, native=False, calibre=False)
+    _set_backends(
+        monkeypatch,
+        pandoc=available == "pandoc",
+        native=available == "native",
+        calibre=available == "calibre",
+    )
     base = load_profile("balanced")
-    base.output.epub_backend = "native"
-    profiles.save_custom_profile(base, "base-native")
+    base.output.epub_backend = preferred
+    profiles.save_custom_profile(base, "base-profile")
 
-    dialog = ProfileEditDialog("base-native")
+    dialog = ProfileEditDialog("base-profile")
     try:
+        assert dialog._epub_backend.currentData() is None
         dialog._dpi.setValue(600)
         dialog._name.setText("new-dpi")
         dialog._on_save()
@@ -277,6 +291,40 @@ def test_native_probe_handles_broken_installation(
     with caplog.at_level("DEBUG", logger=exporters.__name__):
         assert ps.available_epub_backend_options() == [("calibre", "Calibre")]
     assert "AttributeError" in caplog.text
+
+
+def test_summary_offers_export_with_only_native(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Brak obu narzędzi zewnętrznych nie blokuje eksportu Native z podsumowania."""
+    _set_backends(monkeypatch, pandoc=False, native=True, calibre=False)
+    monkeypatch.setattr(mw, "get_settings", lambda: SimpleNamespace(default_engine="pymupdf4llm"))
+    monkeypatch.setattr(mw.MainWindow, "_build_ui", lambda self: None)
+    monkeypatch.setattr(mw.MainWindow, "_selected_profile_epub_backend", lambda self: "native")
+    monkeypatch.setattr(mw, "themed_message_box", lambda *args, **kwargs: _MessageBoxStub())
+    build = Mock()
+    monkeypatch.setattr(mw, "build_epub_exporter", build)
+
+    def click_export(message: QMessageBox) -> None:
+        (button,) = [b for b in message.buttons() if b.text() == "Eksportuj do EPUB"]
+        assert button.isEnabled()
+        button.click()
+
+    monkeypatch.setattr(QMessageBox, "exec", click_export)
+    markdown = tmp_path / "tekst.md"
+    markdown.write_text("Tekst", encoding="utf-8")
+    window = mw.MainWindow(Mock())
+    try:
+        window._on_epub_tools_ready(False, False)
+        window._last_markdown_outputs = [markdown]
+        window._show_done_message(success=1, errors=0, total=1.0)
+    finally:
+        window.deleteLater()
+
+    build.assert_called_once_with("native")
+    build.return_value.export.assert_called_once_with(
+        "Tekst", markdown.with_suffix(".epub"), source_dir=tmp_path
+    )
 
 
 def test_gui_export_writes_native_epub_with_chapter_text(

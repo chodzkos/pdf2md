@@ -720,6 +720,11 @@ class ScanPipelineEngine(ConversionEngine):
         from pdf2md.scan.validation import page_quality_score, should_rerun_page
 
         if page_numbers is None or len(page_numbers) != len(pages):
+            if page_numbers is not None:
+                logger.warning(
+                    f"ScanPipeline: liczba numerów źródłowych ({len(page_numbers)}) różni się "
+                    f"od liczby stron ({len(pages)}) — w raporcie numeracja według pozycji."
+                )
             page_numbers = list(range(1, len(pages) + 1))
         results: list[dict[str, object]] = []
         for number, md in zip(page_numbers, pages, strict=True):

@@ -2,8 +2,8 @@
 
 Silnik OCR pomijający stronę (strażnik VLM: ``failed_pages``, brak pliku w ``md_pages``) nie
 może przesuwać numeracji w raporcie. Testy idą przez prawdziwy ``ScanPipelineEngine.convert``
-i czytają opublikowany ``report.html``; udawany jest wyłącznie OCR (bez sieci i modeli) —
-liczy strony wygenerowanego PDF-a i zapisuje ``md_pages`` tak jak ``VLMEndpointEngine``.
+i czytają opublikowany ``report.html``. Atrapy OCR i dostawcy korekty nie używają sieci
+ani modeli. Plikowy OCR zapisuje ``md_pages`` tak jak ``VLMEndpointEngine``.
 
 Przypadek „wszystkie strony odrzucone" idzie przez prawdziwe ``pdf2md scan --allow-empty
 --json`` (Click): pusta książka jest publikowana, ale raport nie może wymyślać strony.
@@ -15,9 +15,11 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from click.testing import CliRunner
+from loguru import logger
 from pypdf import PdfReader, PdfWriter
 
 from pdf2md.cli.main import cli
@@ -97,13 +99,16 @@ def _expected_row(number: int) -> list[str]:
     return [str(number), str(len(_page_text(number))), "0", "0", "0", "nie"]
 
 
-def _run(tmp_path: Path, *, pages: int, skip: set[int]) -> tuple[ConversionResult, Path]:
+def _run(
+    tmp_path: Path, *, pages: int, ocr: ConversionEngine, llm_provider: object = None
+) -> tuple[ConversionResult, Path]:
     pdf = _make_pdf(tmp_path / "ksiazka.pdf", pages)
     out = tmp_path / "out"
     result = ScanPipelineEngine().convert(
         str(pdf),
         output_dir=str(out),
-        ocr_engine=_SkippingOCREngine(skip),
+        ocr_engine=ocr,
+        llm_provider=llm_provider,
         profile={"output": {"epub": False, "quality_report": True}},
     )
     report = out / "report.html"
@@ -113,7 +118,7 @@ def _run(tmp_path: Path, *, pages: int, skip: set[int]) -> tuple[ConversionResul
 
 def test_report_keeps_source_number_when_first_page_skipped(tmp_path: Path) -> None:
     """PDF 2 strony, OCR pomija stronę 1 → jedyny wiersz raportu to strona 2."""
-    result, report = _run(tmp_path, pages=2, skip={1})
+    result, report = _run(tmp_path, pages=2, ocr=_SkippingOCREngine({1}))
 
     assert result.pages == 2
     assert result.metadata["failed_pages"] == [1]
@@ -122,7 +127,7 @@ def test_report_keeps_source_number_when_first_page_skipped(tmp_path: Path) -> N
 
 def test_report_keeps_source_numbers_when_middle_page_skipped(tmp_path: Path) -> None:
     """PDF 3 strony, OCR pomija stronę 2 → wiersze raportu to strony 1 i 3."""
-    result, report = _run(tmp_path, pages=3, skip={2})
+    result, report = _run(tmp_path, pages=3, ocr=_SkippingOCREngine({2}))
 
     assert result.pages == 3
     assert result.metadata["failed_pages"] == [2]
@@ -131,9 +136,60 @@ def test_report_keeps_source_numbers_when_middle_page_skipped(tmp_path: Path) ->
 
 def test_report_numbering_stays_continuous_without_skips(tmp_path: Path) -> None:
     """Bez pominiętych stron numeracja jest ciągła: 1, 2, 3."""
-    _result, report = _run(tmp_path, pages=3, skip=set())
+    _result, report = _run(tmp_path, pages=3, ocr=_SkippingOCREngine(set()))
 
     assert _report_rows(report) == [_expected_row(1), _expected_row(2), _expected_row(3)]
+
+
+@pytest.mark.parametrize("explicit_pages", [False, True], ids=["markdown", "page_markdowns"])
+def test_report_uses_failed_pages_without_page_files(tmp_path: Path, explicit_pages: bool) -> None:
+    texts = [_page_text(2), _page_text(3)]
+    ocr = Mock(spec=ConversionEngine)
+    ocr.convert.return_value = ConversionResult(
+        markdown="" if explicit_pages else "\n\n---\n\n".join(texts),
+        page_markdowns=texts if explicit_pages else None,
+        engine_used="MemoryOCR",
+        pages=3,
+        metadata={"failed_pages": [1]},
+    )
+
+    _, report = _run(tmp_path, pages=3, ocr=ocr)
+
+    assert _report_rows(report) == [_expected_row(2), _expected_row(3)]
+
+
+def test_report_keeps_source_numbers_after_batch_correction(tmp_path: Path) -> None:
+    """Korekta zmienia długości tekstów, pomija pustą stronę 3, ale nie jej wiersz."""
+    ocr = _SkippingOCREngine({2}, blank=frozenset({3}))
+    provider = Mock()
+    provider.name = "TestLLM"
+    provider.correct.side_effect = lambda text, **kwargs: text + "!"
+
+    _, report = _run(tmp_path, pages=4, ocr=ocr, llm_provider=provider)
+
+    corrected = [call.args[0] for call in provider.correct.call_args_list]
+    assert corrected == [_page_text(1), _page_text(4)]
+    assert [row[:2] for row in _report_rows(report)] == [
+        ["1", str(len(_page_text(1) + "!"))],
+        ["3", "0"],
+        ["4", str(len(_page_text(4) + "!"))],
+    ]
+
+
+def test_validation_warns_only_for_mismatched_page_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(logger, "warning", warnings.append)
+    engine = ScanPipelineEngine()
+    pages = [_page_text(2), _page_text(4)]
+
+    engine._validate_pages(pages)
+    engine._validate_pages(pages, [2, 4])
+    assert not warnings
+
+    rows = engine._validate_pages(pages, [2])
+    assert [row["page"] for row in rows] == [1, 2]
+    assert len(warnings) == 1
+    assert "numeracja według pozycji" in warnings[0]
 
 
 # ── pdf2md scan --allow-empty --json: wszystkie strony odrzucone ─────────────

@@ -67,16 +67,46 @@ def test_profile_editor_shows_only_available_epub_backends(
         dialog.deleteLater()
 
 
-def test_profile_editor_saves_epub_backend_choice(
-    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("pandoc", [False, True])
+def test_profile_editor_keeps_unavailable_backend_on_dpi_change(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pandoc: bool
 ) -> None:
-    """Wybór Calibre w edytorze profilu jest zapisywany w profilu użytkownika."""
+    """Zmiana DPI nie zastępuje Native, nawet gdy GUI może wyeksportować przez Pandoc."""
     monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
-    _set_backends(monkeypatch, pandoc=True, native=True, calibre=True)
+    monkeypatch.setattr(ps, "themed_message_box", lambda *args, **kwargs: _MessageBoxStub())
+    _set_backends(monkeypatch, pandoc=pandoc, native=False, calibre=False)
+    base = load_profile("balanced")
+    base.output.epub_backend = "native"
+    profiles.save_custom_profile(base, "base-native")
+
+    dialog = ProfileEditDialog("base-native")
+    try:
+        dialog._dpi.setValue(600)
+        dialog._name.setText("new-dpi")
+        dialog._on_save()
+    finally:
+        dialog.deleteLater()
+
+    saved = load_profile("new-dpi")
+    assert saved.dpi == 600
+    assert saved.output.epub_backend == base.output.epub_backend
+
+
+@pytest.mark.parametrize("all_available", [True, False])
+def test_profile_editor_saves_epub_backend_choice(
+    qapp: QApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, all_available: bool
+) -> None:
+    """Calibre można zapisać także wtedy, gdy jest jedynym zamiennikiem Pandoca."""
+    monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", tmp_path / "profiles")
+    _set_backends(monkeypatch, pandoc=all_available, native=all_available, calibre=True)
     monkeypatch.setattr(ps, "themed_message_box", lambda *args, **kwargs: _MessageBoxStub())
 
     dialog = ProfileEditDialog("balanced")
     try:
+        assert dialog._epub_backend.isEnabled()
+        if not all_available:
+            assert dialog._epub_backend.currentData() is None
+            assert "Pandoc" in dialog._epub_backend.placeholderText()
         calibre_idx = dialog._epub_backend.findData("calibre")
         assert calibre_idx >= 0
         dialog._epub_backend.setCurrentIndex(calibre_idx)
@@ -159,7 +189,7 @@ def test_epub_backend_falls_back_from_missing_calibre_to_pandoc(
 
 
 def test_epub_backend_none_available(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Bez żadnego backendu eksport jest odmawiany z komunikatem, a nie kierowany do Native."""
+    """Gdy nie ma żadnego backendu, GUI odmawia eksportu i wyświetla komunikat."""
     _set_backends(monkeypatch, pandoc=False, native=False, calibre=False)
 
     backend, warning = mw._resolve_epub_backend("native")
@@ -210,23 +240,43 @@ def test_profile_editor_combo_matches_usable_backends(
         dialog.deleteLater()
 
 
-def test_native_probe_fails_without_ebooklib(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Sonda ``native`` wykonuje prawdziwe importy buildera — brak ebooklib ją wyłącza."""
-    for name in [m for m in sys.modules if m == "ebooklib" or m.startswith("ebooklib.")]:
-        monkeypatch.delitem(sys.modules, name)
+@pytest.mark.parametrize("missing", ["ebooklib", "markdown_it"])
+def test_native_probe_fails_without_dependency(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    """Brak którejkolwiek zależności buildera wyłącza Native."""
+    if missing == "markdown_it":
+        # Nawet z samym dodatkiem gui builder ma dotrzeć do importu markdown_it.
+        monkeypatch.setitem(sys.modules, "ebooklib", SimpleNamespace(epub=object()))
     for name in (
         "pdf2md.exporters.native_epub_exporter",
         "pdf2md.exporters.epub",
         "pdf2md.exporters.epub.builder",
     ):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.setitem(sys.modules, "ebooklib", None)  # import ebooklib → ImportError
+    monkeypatch.setitem(sys.modules, missing, None)
     monkeypatch.setattr(exporters, "check_pandoc", lambda: False)
     monkeypatch.setattr(exporters, "check_calibre", lambda: True)
 
     assert exporters.native_epub_available() is False
     assert exporters.available_epub_backends() == ("calibre",)
     assert mw._resolve_epub_backend("native")[0] == "calibre"
+
+
+def test_native_probe_handles_broken_installation(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Błąd inicjalizacji opcjonalnego pakietu nie blokuje edytora ani eksportu."""
+
+    def broken_import(name: str) -> None:
+        raise AttributeError(f"Uszkodzony moduł: {name}")
+
+    monkeypatch.setattr(exporters, "importlib", SimpleNamespace(import_module=broken_import))
+    monkeypatch.setattr(exporters, "check_pandoc", lambda: False)
+    monkeypatch.setattr(exporters, "check_calibre", lambda: True)
+    with caplog.at_level("DEBUG", logger=exporters.__name__):
+        assert ps.available_epub_backend_options() == [("calibre", "Calibre")]
+    assert "AttributeError" in caplog.text
 
 
 def test_gui_export_writes_native_epub_with_chapter_text(

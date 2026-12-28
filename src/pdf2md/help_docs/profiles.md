@@ -59,17 +59,19 @@ flagą `pdf2md convert --epub-backend`. Dostępność Pandoca/Calibre pokazuje `
 ### Wybór backendu w GUI
 
 Lista w **Edytuj profil** i eksport z okna podsumowania konwersji korzystają z tego samego
-wykrywania, więc pokazują i używają tylko backendów, które działają w tym środowisku:
+wykrywania, więc uwzględniają tylko backendy, które działają w tym środowisku:
 
 - `pandoc` — gdy Pandoc jest w PATH,
 - `native` — gdy można załadować wbudowany eksporter; wymaga m.in. `ebooklib`, którego nie
   instaluje sam dodatek `gui` (jest w dodatkach `scan` i `engines-core`),
 - `calibre` — gdy wykryto `ebook-convert`.
 
-Dostępny backend zapisany w profilu jest używany zawsze. Gdy jest niedostępny, GUI pokazuje
-ostrzeżenie i bierze pierwszy dostępny w kolejności **Pandoc → Native → Calibre**. Przykład:
+Jeśli backend z profilu jest dostępny, GUI zawsze go używa. Jeśli nie, przy eksporcie pokazuje
+ostrzeżenie i wybiera pierwszy dostępny w kolejności **Pandoc → Native → Calibre**. Przykład:
 bez Pandoca i bez `ebooklib` eksport idzie przez Calibre; bez Pandoca, ale z `ebooklib` — przez
 Native, chyba że profil wskazuje Calibre. Gdy nie ma żadnego backendu, eksport nie jest
 wykonywany, a lista w edytorze pokazuje „Brak dostępnych backendów”.
+
+Edytor zachowuje niedostępny backend z profilu, dopóki nie wybierzesz innego z listy.
 
 Ta kolejność dotyczy tylko GUI — `pdf2md convert --epub-backend` działa jak dotąd.

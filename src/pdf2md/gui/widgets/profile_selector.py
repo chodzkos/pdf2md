@@ -98,6 +98,7 @@ class ProfileEditDialog(QDialog):
 
         self._epub_backend = QComboBox()
         self._populate_epub_backend(profile.output.epub_backend)
+        self._epub_backend.currentIndexChanged.connect(self._sync_epub_backend_enabled)
         self._epub.toggled.connect(self._sync_epub_backend_enabled)
         epub_row = QHBoxLayout()
         epub_row.addWidget(self._epub)
@@ -132,11 +133,18 @@ class ProfileEditDialog(QDialog):
             self._epub_backend.setCurrentIndex(selected_idx)
         elif self._epub_backend.count() == 0:
             self._epub_backend.addItem("Brak dostępnych backendów", None)
+        else:
+            # Zastępstwo dotyczy eksportu, nie zapisu profilu. Bez wyboru currentData() to None.
+            label = _EPUB_BACKEND_LABELS[selected_backend]
+            self._epub_backend.setPlaceholderText(f"{label} — niedostępny")
+            self._epub_backend.setCurrentIndex(-1)
 
         self._sync_epub_backend_enabled()
 
     def _sync_epub_backend_enabled(self) -> None:
-        self._epub_backend.setEnabled(self._epub.isChecked() and self._epub_backend.count() > 1)
+        combo = self._epub_backend
+        can_change = combo.count() > 1 or combo.currentIndex() == -1
+        combo.setEnabled(self._epub.isChecked() and can_change)
 
     def _on_save(self) -> None:
         from pdf2md.scan.profiles import load_profile, save_custom_profile

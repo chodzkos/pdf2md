@@ -38,7 +38,8 @@ def native_epub_available() -> bool:
     """
     try:
         importlib.import_module("pdf2md.exporters.native_epub_exporter")
-    except (ImportError, OSError):
+    except Exception:
+        # Uszkodzony pakiet może zgłosić np. AttributeError już podczas importu.
         logger.debug("Natywny eksporter EPUB niedostępny", exc_info=True)
         return False
     return True

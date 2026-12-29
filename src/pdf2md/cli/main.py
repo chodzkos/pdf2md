@@ -233,7 +233,10 @@ def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        matches = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
+        if glob.has_magic(pattern) and not Path(pattern).is_file():
+            matches = sorted(glob.glob(pattern))
+        else:
+            matches = [pattern]
         for match in matches:
             path = Path(match)
             if path not in seen:

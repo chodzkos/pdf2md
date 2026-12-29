@@ -416,6 +416,31 @@ def test_convert_batch_mixed_results(env: Path) -> None:
     assert sorted(path.name for path in out_dir.iterdir()) == ["tekst.md"]
 
 
+@pytest.mark.parametrize("with_neighbor", [False, True])
+def test_convert_prefers_literal_path_over_glob(env: Path, with_neighbor: bool) -> None:
+    pdf = _copy(TEXT_PDF, env / "r[1].pdf")
+    if with_neighbor:
+        _copy(TEXT_PDF, env / "r1.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    assert [entry["input"] for entry in _payload(result)["data"]["files"]] == [str(pdf)]
+
+
+def test_convert_expands_glob(env: Path) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    second = _copy(TEXT_PDF, env / "r[1].pdf")
+
+    result = _run("convert", str(env / "*.pdf"), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    assert [entry["input"] for entry in _payload(result)["data"]["files"]] == [
+        str(first),
+        str(second),
+    ]
+
+
 def test_convert_batch_all_ok_exit_0(env: Path) -> None:
     first = _copy(TEXT_PDF, env / "a.pdf")
     second = _copy(TEXT_PDF, env / "b.pdf")

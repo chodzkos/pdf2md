@@ -171,6 +171,34 @@ class ConversionRunner:
                 return engine
         raise ValueError(f"Silnik '{key}' nie jest zarejestrowany w tej instalacji.")
 
+    @property
+    def allowed_engines(self) -> frozenset[str]:
+        """Klucze silników, których wolno użyć w tej usłudze."""
+        return self._allowed
+
+    def describe_engines(self) -> list[dict[str, object]]:
+        """Silniki z katalogu ze stanem w tej usłudze (dla API): dozwolony, dostępny, ciężki."""
+        registered = {_normalize(engine.name): engine for engine in self._engines()}
+        rows: list[dict[str, object]] = []
+        for item in ENGINE_CATALOG:
+            key, name = str(item["key"]), str(item["name"])
+            engine = registered.get(_normalize(key)) or registered.get(_normalize(name))
+            try:
+                available = engine is not None and bool(engine.is_available())
+            except Exception:
+                available = False
+            rows.append(
+                {
+                    "key": key,
+                    "name": name,
+                    "available": available,
+                    "allowed": key in self._allowed,
+                    "heavy": bool(item["heavy"]),
+                    "ocr": bool(engine.supports_ocr) if engine is not None else bool(item["ocr"]),
+                }
+            )
+        return rows
+
     def _lang(self, job: Job) -> str:
         lang = job.options.get("lang")
         if isinstance(lang, str) and lang.strip():

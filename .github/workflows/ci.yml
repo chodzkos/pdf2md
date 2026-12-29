@@ -33,8 +33,8 @@ jobs:
         run: uv python install ${{ matrix.python-version }}
 
       # Testy GUI (i mypy modułów pdf2md.gui) potrzebują PySide6 + gui-kit z dodatku [gui].
-      - name: Zainstaluj zależności (z dodatkiem gui)
-        run: uv sync --extra gui --extra bench
+      - name: Zainstaluj zależności (gui, bench i server do testów API)
+        run: uv sync --extra gui --extra bench --extra server
 
       - name: Sprawdź wejście GUI z dodatkiem (bez otwierania okna)
         if: runner.os == 'Windows'
@@ -47,7 +47,7 @@ jobs:
       - name: Audyt zależności — pip-audit (Ubuntu + Python 3.12)
         if: runner.os == 'Linux' && matrix.python-version == '3.12'
         run: |
-          uv export --format requirements-txt --no-emit-project --extra gui --extra bench \
+          uv export --format requirements-txt --no-emit-project --extra gui --extra bench --extra server \
             --no-emit-package chodzkos-gui-kit \
             --no-emit-package chodzkos-detection > req-audit.txt
           wyjatki="$(sh scripts/audyt-wyjatki.sh)"

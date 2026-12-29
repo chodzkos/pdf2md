@@ -2,6 +2,11 @@
 
 Ten dokument opisuje codzienna prace z GUI i CLI pdf2md. Konfiguracja jest wspolna dla obu interfejsow i jest zapisywana w `~/.config/pdf2md/config.toml`.
 
+## API HTTP (`pdf2md serve`)
+
+Dodatek `server` pozwala zlecać konwersje przez HTTP bez uruchamiania GUI. Serwer domyślnie
+nasłuchuje tylko lokalnie. [Instalacja, przykłady żądań i zabezpieczenia](API.md).
+
 ## PDF z warstwą tekstu (CLI)
 
 Jeśli wynikiem ma być przeszukiwalny PDF zamiast Markdownu, zainstaluj dodatek

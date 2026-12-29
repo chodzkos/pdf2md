@@ -1,8 +1,8 @@
 # Warstwa usługowa: kolejka zadań (E14)
 
 Pakiet `pdf2md.service` pozwala zlecać konwersje jako zadania w trwałej kolejce i wykonywać je po
-kolei w procesie bez okna i bez terminala. To biblioteka — komendy `pdf2md serve` (API HTTP) i aplikacja
-na telefon to kolejne etapy ([plan v2](ROADMAP_V2.md), E15–E16). Pakiet nie importuje Qt ani Click.
+kolei w procesie bez okna i bez terminala. To biblioteka bez Qt i Click. Z tej samej kolejki korzysta
+[`pdf2md serve` — API HTTP](API.md); poniższe przykłady dotyczą bezpośredniego użycia biblioteki.
 
 ## Najkrótszy przykład
 

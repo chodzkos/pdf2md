@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import time
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, cast
@@ -95,6 +96,7 @@ from pdf2md.llm import PROVIDER_ALIASES, normalize_provider_key, provider_key_of
 from pdf2md.llm.base import LLMProvider
 from pdf2md.llm.local_provider import LocalOpenAIProvider
 from pdf2md.scan.correction import CorrectionUsage
+from pdf2md.service import WorkerAlreadyRunningError
 from pdf2md.utils.logging import setup_logging
 
 if TYPE_CHECKING:
@@ -122,7 +124,7 @@ LLM_MODES = ("none", "whole_document", "by_page", "by_chunk", "by_heading")
 
 
 #: Komendy logujące tylko na stderr — bez pliku logs/pdf2md.log w katalogu roboczym.
-STDERR_LOG_COMMANDS = frozenset({"bench"})
+STDERR_LOG_COMMANDS = frozenset({"bench", "serve"})
 
 
 def _setup_command_logging(command: str | None, verbose: bool = False) -> None:
@@ -1873,6 +1875,86 @@ def ocr_pdf_cmd(input_pdf: str, output: str, lang: str) -> None:
         error_cls = CliUsageError if exc.usage else CliError
         raise error_cls(exc.message, exc.code) from exc
     console.print(f"[green]Zapisano:[/] {escape(str(result.output))} (stron: {result.pages})")
+
+
+@cli.command()
+@click.option(
+    "--data-dir",
+    required=True,
+    type=click.Path(file_okay=False, path_type=Path),
+    help="Katalog danych usługi: baza zadań, przesłane pliki i wyniki.",
+)
+@click.option("--host", default="127.0.0.1", show_default=True, help="Adres nasłuchu.")
+@click.option("--port", default=8642, show_default=True, type=click.IntRange(1, 65535))
+@click.option(
+    "--allowed-host",
+    "allowed_hosts",
+    multiple=True,
+    metavar="HOST[:PORT]",
+    help=(
+        "Dozwolona wartość nagłówka Host, dokładnie tak, jak wysyła ją klient (można powtarzać). "
+        "Domyślnie adres nasłuchu i localhost z portem."
+    ),
+)
+@click.option(
+    "--max-upload-mb",
+    default=200,
+    show_default=True,
+    type=click.IntRange(min=1),
+    help="Największy przyjmowany plik.",
+)
+@click.option(
+    "--gate-command",
+    metavar="POLECENIE",
+    help="Bramka zasobów dla ciężkich silników: kod wyjścia 0 = wolno (docs/SERVICE.md).",
+)
+@click.option(
+    "--retention-days",
+    type=click.IntRange(min=1),
+    help="Usuwaj z bazy zadania zakończone dawniej niż tyle dni (bez plików).",
+)
+def serve(
+    data_dir: Path,
+    host: str,
+    port: int,
+    allowed_hosts: tuple[str, ...],
+    max_upload_mb: int,
+    gate_command: str | None,
+    retention_days: int | None,
+) -> None:
+    """Uruchamia API HTTP z kolejką zadań (dodatek server).
+
+    Token dostępu jest czytany wyłącznie ze zmiennej PDF2MD_SERVE_TOKEN. Nasłuch poza
+    adresem lokalnym wymaga tokenu i listy --allowed-host.
+    """
+    try:
+        server_app = importlib.import_module("pdf2md.server.app")
+    except ImportError as exc:
+        if (exc.name or "").split(".")[0] not in {"fastapi", "uvicorn", "starlette"}:
+            raise
+        raise CliError(
+            "Komenda serve wymaga dodatku server (FastAPI, uvicorn). "
+            "Zainstaluj: uv sync --extra server",
+            "server_not_installed",
+        ) from exc
+    token = os.environ.get(server_app.TOKEN_ENV, "").strip() or None
+    try:
+        hosts = server_app.default_allowed_hosts(host, port, allowed_hosts, token=token)
+    except ValueError as exc:
+        raise CliUsageError(str(exc), "invalid_serve_options") from exc
+    try:
+        server_app.serve(
+            data_dir,
+            host=host,
+            port=port,
+            allowed_hosts=hosts,
+            token=token,
+            max_upload_bytes=max_upload_mb * 1024 * 1024,
+            gate_command=shlex.split(gate_command) if gate_command else None,
+            retention=timedelta(days=retention_days) if retention_days else None,
+        )
+    except WorkerAlreadyRunningError as exc:
+        raise CliError(str(exc), "worker_already_running") from exc
 
 
 @cli.command("list-engines")

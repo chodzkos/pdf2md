@@ -1,0 +1,103 @@
+# API HTTP — `pdf2md serve`
+
+Serwer przyjmuje plik, zwraca identyfikator zadania i wykonuje konwersję w tle. Korzysta
+z [kolejki SQLite](SERVICE.md). Nie wymaga Qt. [Schemat OpenAPI](openapi.json).
+
+## Uruchomienie lokalne
+
+Z katalogu projektu, dla PDF z warstwą tekstu:
+
+```sh
+uv sync --extra server --extra pymupdf
+uv run --no-sync pdf2md serve --data-dir ./dane
+```
+
+`server` instaluje FastAPI i uvicorn, nie silniki. Dodaj do tego samego `uv sync` dodatki
+potrzebne do konwersji, np. `--extra ocr-lite` zamiast `--extra pymupdf` do skanów.
+`--data-dir` jest wymagany. Użyj osobnego, prywatnego katalogu na lokalnym dysku.
+
+W drugim terminalu (przykład bez tokenu):
+
+```sh
+api=http://127.0.0.1:8642/api
+curl -fsS "$api/health"
+curl -fsS "$api/engines"
+curl -fsS -H 'Content-Type: application/octet-stream' --data-binary @tests/fixtures/test_text_1page.pdf \
+  "$api/jobs?engine=pymupdf4llm&format=md"
+# Wstaw wartość pola id z odpowiedzi 201:
+id='<id>'
+curl -fsS "$api/jobs/$id"
+# Gdy state = done:
+curl -fsS "$api/jobs/$id/result" -o wynik.md
+```
+
+## Zlecenia i wyniki
+
+`POST /api/jobs` przyjmuje jeden plik jako **surowe bajty**, nie formularz. Limit to domyślnie
+200 MiB (`--max-upload-mb`), sprawdzany także w trakcie odbioru bez `Content-Length`.
+O typie decyduje sygnatura na początku pliku (PDF, JPEG, PNG, TIFF), nie nazwa ani nagłówek
+`Content-Type`. To rozpoznanie typu, nie pełna kontrola poprawności dokumentu. Obraz wymaga
+silnika z OCR. `201` oznacza przyjęcie do kolejki, nie sukces konwersji.
+
+Opcje w adresie żądania:
+
+- `format=md` (domyślnie), `zip`, `epub` lub `pdf`. Format wybierz przy wysyłaniu.
+- `engine` — klucz z `/api/engines`; bez niego obowiązuje domyślny silnik operatora.
+  Wybierz silnik z `allowed` i `available` równymi `true`. Niedostępny silnik może dać
+  `failed` dopiero w kolejce. Usługa nie wybiera zamiennika.
+- `lang` — język OCR, np. `pol%2Beng` (plus w adresie zakoduj jako `%2B`).
+- `allow_empty=true` — zezwala na pusty Markdown. Inne opcje, w tym hasło do PDF, adres
+  serwera modelu i post-processing LLM, nie są przyjmowane. `scan-pipeline` jest wyłączony.
+
+| Format | Co można pobrać |
+|---|---|
+| `md` | Markdown |
+| `zip` | Markdown wraz z obrazami rastrowymi, jeśli silnik je zapisał; osobno także Markdown. Archiwum pomija dowiązania, pliki ukryte i nietypowe nazwy (dozwolone litery ASCII, cyfry, `_`, kropka, spacja i łącznik; początek od litery, cyfry lub `_`). |
+| `epub` | EPUB z tekstu Markdown oraz osobno Markdown. Serwer nie otwiera plików ani adresów wskazanych w tekście, nie osadza ilustracji. Wymaga np. `--extra scan` (natywny eksporter). |
+| `pdf` | PDF z warstwą tekstu. Tylko wejście PDF i opcja `lang` (domyślnie `pol+eng`), bez `engine`. Wymaga `--extra ocr-pdf` i [programów systemowych](USAGE.md#pdf-z-warstwą-tekstu-cli). |
+
+| Żądanie | Wynik |
+|---|---|
+| `GET /api/health` | Stan wykonawcy (`worker_running`), wersja, liczba oczekujących i trwających zadań, limit i formaty. `formats` sprawdza dodatki Python, nie programy systemowe ani silniki. |
+| `GET /api/engines` | Katalog z dostępnością, dopuszczeniem, obsługą OCR i oznaczeniem ciężkich silników |
+| `GET /api/jobs` | Lista w kolejności dodania; opcjonalny filtr `?state=queued` itp. |
+| `GET /api/jobs/{id}` | [Stan](SERVICE.md#stany-zadania), postęp od 0 do 1, ewentualny błąd lub oczekiwanie na zasoby i gotowe formaty `results` |
+| `POST /api/jobs/{id}/cancel` | Anulowanie w kolejce lub prośba o przerwanie trwającej pracy. Jeśli silnik zdąży skończyć, wynik pozostaje dostępny. |
+| `GET /api/jobs/{id}/result` | Załącznik w zamówionym formacie. `?format=md` wybiera Markdown z `results`, nie uruchamia nowej konwersji. |
+
+Błędy: `400` — niedozwolony Host, opcja, silnik lub niedostępny format; `401` — brak
+poprawnego tokenu; `403` — obce pochodzenie; `404` — brak zadania lub formatu wyniku;
+`409` — zadanie nie ma jeszcze wyniku albo zakończyło się bez niego; `413` — przekroczony
+limit; `415` — nierozpoznana lub niedozwolona zawartość; `422` — nieprawidłowy parametr.
+Tekst błędu silnika i komunikat bramki mogą zawierać dane prywatne. Szczegóły pozostają
+w bazie operatora, a klient widzi tylko ogólny opis.
+
+## Dostęp i przechowywanie
+
+- Domyślny nasłuch to `127.0.0.1:8642` (`--host`, `--port`). `--allowed-host` można powtarzać.
+  Zastępuje domyślną listę lokalną; podaj dokładną wartość nagłówka `Host`, z portem, jeśli
+  klient go wysyła. Nie ma wzorców ani otwartego CORS. Przeglądarka powinna używać tego samego
+  pochodzenia co API.
+- Aby wymagać tokenu dla wszystkich żądań, ustaw przed startem `PDF2MD_SERVE_TOKEN`
+  na losowy sekret. Klient podaje go w nagłówku `Authorization` ze schematem `Bearer`,
+  nigdy w adresie. Nasłuch poza pętlą zwrotną wymaga tokenu i jawnego `--allowed-host`.
+  HTTP nie szyfruje danych. Nie wystawiaj serwera publicznie. Użytkownicy mają wspólną
+  kolejkę i dostęp do wszystkich wyników. Bez tokenu dotyczy to też innych procesów lokalnych.
+- Używaj zaufanych silników i dokumentów. Serwer nie izoluje konwerterów w piaskownicy.
+  Silniki korzystające z serwera modelu wysyłają dane do adresu skonfigurowanego przez operatora.
+  Przed włączeniem usługi sprawdź konfigurację tych silników.
+- Jeden wykonawca na `jobs.sqlite3`. Opcjonalne `--gate-command` wskazuje polecenie
+  [bramki zasobów](SERVICE.md#bramka-zasobów) dla ciężkich silników i OCRmyPDF.
+  Zatrzymanie czeka na trwające zadanie. Po awarii zadania w toku stają się `interrupted`.
+- Nazwa od klienta nie jest używana: wejście trafia do osobnego podkatalogu `uploads/`,
+  wyniki do `results/{id}/`. Po wykonaniu lub anulowaniu serwer usuwa wejście. Po awarii
+  mogą pozostać niedokończone przesyłki. `--retention-days` usuwa tylko wpisy zakończonych
+  zadań z bazy. Operator odpowiada za wolne miejsce, pozostałości przesyłek i usuwanie wyników.
+
+## Aktualizacja schematu
+
+Z dodatkiem `server`, bez uruchamiania serwera:
+
+```sh
+uv run --no-sync python -c 'import json; from pathlib import Path; from pdf2md.server.app import openapi_schema; Path("docs/openapi.json").write_text(json.dumps(openapi_schema(), ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")'
+```

@@ -110,7 +110,7 @@
 ### Naprawione
 
 - **GUI: backend EPUB `native` tylko wtedy, gdy działa (#115).** Lista w „Edytuj profil” i eksport EPUB po konwersji oferowały `native` bezwarunkowo — także bez `ebooklib` (sam dodatek `gui` go nie instaluje), więc bez Pandoca eksport trafiał do niedziałającego backendu zamiast do Calibre. Oba miejsca biorą teraz dostępność i kolejność z jednego źródła (`pdf2md.exporters.available_epub_backends`). Jeśli import natywnego eksportera się nie powiedzie, GUI pomija `native` i zapisuje przyczynę w dzienniku. Przy eksporcie pierwszeństwo ma backend z profilu, a w razie jego braku pierwszy dostępny w kolejności Pandoc → Native → Calibre. Gdy nie ma żadnego backendu, GUI odmawia eksportu. Zmiana innych ustawień profilu nie zastępuje niedostępnego backendu. CLI bez zmian. Opis: pomoc „Profile skanowania” → „Wybór backendu w GUI”.
-
+- **Skan: numery stron w `report.html`.** Po pominięciu strony przez OCR raport zachowuje numery stron źródłowego PDF-a. Gdy OCR odrzuci wszystkie strony, `--allow-empty` publikuje raport bez wierszy zamiast fikcyjnej strony 1. Przyjęta pusta strona nadal ma wiersz z liczbą znaków równą 0.
 - Przy `--json` błędy składni w obecności `--help` lub `--version` zwracają `usage_error` w JSON. Poprawne żądanie pomocy lub wersji nadal wypisuje tekst.
 - Zastąpienie obrazu Doclinga zachowuje jego uprawnienia dostępu. `--version` po nazwie podkomendy jest błędem użycia zwracanym w JSON przy `--json`; globalne `pdf2md --version` nadal wypisuje wersję.
 - **Poprawki po ponownym audycie E02.**

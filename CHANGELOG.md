@@ -109,6 +109,7 @@
 
 ### Naprawione
 
+- **Skan: numery stron w `report.html`.** Po pominięciu strony przez OCR raport zachowuje numery stron źródłowego PDF-a. Gdy OCR odrzuci wszystkie strony, `--allow-empty` publikuje raport bez wierszy zamiast fikcyjnej strony 1. Przyjęta pusta strona nadal ma wiersz z liczbą znaków równą 0.
 - Przy `--json` błędy składni w obecności `--help` lub `--version` zwracają `usage_error` w JSON. Poprawne żądanie pomocy lub wersji nadal wypisuje tekst.
 - Zastąpienie obrazu Doclinga zachowuje jego uprawnienia dostępu. `--version` po nazwie podkomendy jest błędem użycia zwracanym w JSON przy `--json`; globalne `pdf2md --version` nadal wypisuje wersję.
 - **Poprawki po ponownym audycie E02.**

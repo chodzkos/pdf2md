@@ -258,6 +258,7 @@ class JobStore:
         options: Mapping[str, Any] | None = None,
         *,
         is_upload: bool = False,
+        before_insert: Callable[[], None] | None = None,
     ) -> Job:
         """Dodaje zadanie na koniec kolejki i zwraca je w stanie ``QUEUED``.
 
@@ -267,6 +268,11 @@ class JobStore:
 
         ``is_upload=True`` podaje wyłącznie usługa, która sama przyjęła plik wejściowy
         i usunie go po zadaniu (``Job.is_upload``). Domyślnie plik należy do dodającego.
+
+        ``before_insert`` to szybki warunek wołany po uzyskaniu blokady zapisu, tuż przed
+        wstawieniem wiersza (czekanie na SQLite mogło potrwać). Jego wyjątek wycofuje
+        transakcję i wraca do wywołującego — zadanie nie powstaje. Nie może czekać ani
+        sięgać do tej bazy: trzyma blokadę zapisu.
 
         Zgłasza ``ValueError``, gdy ``options`` nie da się zapisać jako JSON
         (wtedy nic nie trafia do bazy).
@@ -291,11 +297,23 @@ class JobStore:
             int(bool(is_upload)),
         )
         with self._write() as conn:
+            if before_insert is not None:
+                before_insert()
             conn.execute(
                 f"INSERT INTO jobs ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 row,
             )
         return _job_from_row(row)
+
+    def active_counts(self) -> tuple[int, int]:
+        """Zwraca liczby zadań ``(QUEUED, RUNNING)`` jednym zapytaniem, bez tworzenia obiektów Job."""
+        with self._read() as conn:
+            queued, running = conn.execute(
+                "SELECT COUNT(CASE WHEN state = ? THEN 1 END), "
+                "COUNT(CASE WHEN state = ? THEN 1 END) FROM jobs",
+                (JobState.QUEUED.value, JobState.RUNNING.value),
+            ).fetchone()
+        return int(queued), int(running)
 
     def get(self, job_id: str) -> Job | None:
         """Zwraca zadanie o podanym identyfikatorze albo ``None``, gdy takiego nie ma."""

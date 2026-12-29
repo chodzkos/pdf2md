@@ -1894,6 +1894,31 @@ def _split_gate_command(command: str) -> list[str]:
     return list(lexer)
 
 
+def _parse_gate_command(command: str | None) -> list[str] | None:
+    """Argumenty ``--gate-command`` albo ``None``, gdy opcji nie podano.
+
+    Podana wartość musi dać się podzielić i zaczynać od nazwy programu — inaczej błąd użycia
+    (pusta wartość nie może po cichu wyłączyć bramki).
+    """
+    if command is None:
+        return None
+    try:
+        argv = _split_gate_command(command)
+    except ValueError as exc:
+        raise CliUsageError(
+            "Opcja --gate-command: polecenia nie da się podzielić na argumenty "
+            "(niedomknięty cudzysłów albo urwany znak ucieczki).",
+            "invalid_serve_options",
+        ) from exc
+    if not argv or not argv[0].strip():
+        raise CliUsageError(
+            "Opcja --gate-command wymaga niepustego polecenia: "
+            "pierwszym argumentem musi być nazwa programu.",
+            "invalid_serve_options",
+        )
+    return argv
+
+
 @cli.command()
 @click.option(
     "--data-dir",
@@ -1959,6 +1984,7 @@ def serve(
         hosts = server_app.default_allowed_hosts(host, port, allowed_hosts, token=token)
     except ValueError as exc:
         raise CliUsageError(str(exc), "invalid_serve_options") from exc
+    gate_argv = _parse_gate_command(gate_command)
     try:
         server_app.serve(
             data_dir,
@@ -1967,7 +1993,7 @@ def serve(
             allowed_hosts=hosts,
             token=token,
             max_upload_bytes=max_upload_mb * 1024 * 1024,
-            gate_command=_split_gate_command(gate_command) if gate_command else None,
+            gate_command=gate_argv,
             retention=timedelta(days=retention_days) if retention_days else None,
         )
     except WorkerAlreadyRunningError as exc:

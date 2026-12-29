@@ -16,6 +16,7 @@ import stat
 import threading
 import zipfile
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from pdf2md.server import results as results_module
 from pdf2md.server.app import create_app, default_allowed_hosts, openapi_schema
 from pdf2md.server.results import ResultRunner
 from pdf2md.service import ConversionRunner, GateDecision, Job, JobState, JobStore, Worker
+from pdf2md.service import jobs as jobs_module
 from pdf2md.service.lease import WorkerAlreadyRunningError, WorkerLease
 from tests.unit.test_service_runner import FakeEngine
 
@@ -664,11 +666,20 @@ def test_lista_silnikow_z_dostepnoscia(service: Service, client: Client) -> None
 def test_stan_uslugi(service: Service, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(results_module, "ocrmypdf_version", lambda: None)
     client = service.client(worker_running=lambda: True)
-    _submit(client)
-    health = client.get("/api/health").json()
+    running, _, _, cancelled = (_submit(client) for _ in range(4))
+    assert service.store.claim(service.worker._lease, running) is not None
+    assert client.post(f"/api/jobs/{cancelled}/cancel").json()["state"] == "cancelled"
 
+    def forbidden(row: tuple[Any, ...]) -> Job:
+        pytest.fail("/api/health ma liczyć zadania w bazie, a nie odtwarzać obiekty Job")
+
+    monkeypatch.setattr(jobs_module, "_job_from_row", forbidden)
+    response = client.get("/api/health")
+
+    assert response.status_code == 200, response.text
+    health = response.json()
     assert health["status"] == "ok" and health["worker_running"] is True
-    assert health["queued"] == 1 and health["running"] == 0
+    assert health["queued"] == 2 and health["running"] == 1
     assert health["max_upload_bytes"] == LIMIT
     assert health["formats"]["md"] is True and health["formats"]["pdf"] is False
     assert str(service.root) not in str(health)
@@ -798,6 +809,53 @@ def test_wykonawca_padl_w_trakcie_odbioru_plik_jest_sprzatany(service: Service) 
     response = client.post("/api/jobs", content=PDF)
 
     assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "worker_unavailable"
+    assert service.store.list() == [] and service.files() == []
+    assert list((service.root / "uploads").iterdir()) == []
+
+
+def test_wykonawca_zatrzymany_gdy_dodanie_do_kolejki_czeka_na_baze_plik_jest_sprzatany(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wykonawca kończy pracę, gdy ``enqueue`` czeka na blokadę zapisu: zadanie nie powstaje."""
+    connect = sqlite3.connect
+    enqueue_waits = threading.Event()
+
+    def trace(statement: str) -> None:
+        if statement.upper().startswith("BEGIN IMMEDIATE"):
+            enqueue_waits.set()
+
+    def traced_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = connect(*args, **kwargs)
+        conn.set_trace_callback(trace)
+        return conn
+
+    thread = threading.Thread(target=service.worker.run, daemon=True)  # pusta kolejka
+    client = service.client(worker_running=thread.is_alive)
+    blocker = connect(service.store.db_path, isolation_level=None)
+    pool = ThreadPoolExecutor(max_workers=1)
+    thread.start()
+    try:
+        blocker.execute("BEGIN IMMEDIATE")  # blokada zapisu: enqueue musi poczekać
+        monkeypatch.setattr(sqlite3, "connect", traced_connect)
+        upload = pool.submit(client.post, "/api/jobs", content=PDF)
+
+        assert enqueue_waits.wait(timeout=30), "POST nie doszedł do zapisu w kolejce"
+        assert [Path(name).name for name in service.files()] == ["document.pdf"]
+        assert not upload.done()  # czeka na blokadę trzymaną przez test
+        service.worker.stop()
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+
+        blocker.execute("ROLLBACK")
+        response = upload.result(timeout=30)
+    finally:
+        blocker.close()  # zwalnia blokadę także po błędzie — POST nie zostaje zawieszony
+        service.worker.stop()
+        thread.join(timeout=30)
+        pool.shutdown(wait=True)
+
+    assert response.status_code == 503, response.text
     assert response.json()["detail"]["code"] == "worker_unavailable"
     assert service.store.list() == [] and service.files() == []
     assert list((service.root / "uploads").iterdir()) == []

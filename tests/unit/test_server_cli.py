@@ -184,6 +184,24 @@ def test_serve_przekazuje_polecenie_bramki_wedlug_systemu(
     assert calls[0][1]["gate_command"] == [r"C:\Program Files\bramka.exe", r"C:\stan\gpu.txt"]
 
 
+@pytest.mark.parametrize(
+    "command",
+    ["", " \t ", '""', '"/usr/bin/env true'],
+    ids=["pusty", "biale-znaki", "pusta-nazwa-programu", "niedomkniety-cudzyslow"],
+)
+def test_serve_odrzuca_bledne_polecenie_bramki_bledem_uzycia_przed_startem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str
+) -> None:
+    calls = _capture_serve(monkeypatch)
+    args = ["serve", "--data-dir", str(tmp_path / "dane"), "--gate-command", command]
+
+    result = CliRunner().invoke(cli, args)
+
+    assert result.exit_code == 2 and isinstance(result.exception, SystemExit)
+    assert "--gate-command" in result.output and "Traceback" not in result.output
+    assert calls == [] and not (tmp_path / "dane").exists()
+
+
 # Proces potomny: prawdziwe CLI, uvicorn i Worker; podmienione jest tylko wykonanie konwersji
 # (bez silników i modeli), sterowane plikami-znacznikami w katalogu ``marks``.
 _SERVE_SCRIPT = """

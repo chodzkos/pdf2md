@@ -401,7 +401,10 @@ def create_app(
             suffix = await _receive(request, source, max_upload_bytes, pdf_only=format == "pdf")
             source = source.rename(upload_dir / f"document{suffix}")
             require_worker()  # odbiór mógł trwać długo; błąd niżej sprząta przesłany plik
-            job = await run_in_threadpool(store.enqueue, source, options, is_upload=True)
+            # I jeszcze raz pod blokadą zapisu: czekanie na SQLite też mogło potrwać.
+            job = await run_in_threadpool(
+                store.enqueue, source, options, is_upload=True, before_insert=require_worker
+            )
         except BaseException:
             runner.remove_upload(source)  # tylko ten plik i pusty podkatalog
             raise
@@ -473,12 +476,13 @@ def create_app(
     )
     def health() -> HealthView:
         require_worker()
+        queued, running = store.active_counts()
         return HealthView(
             status="ok",
             version=__version__,
             worker_running=worker_running is not None,
-            queued=len(store.list(JobState.QUEUED)),
-            running=len(store.list(JobState.RUNNING)),
+            queued=queued,
+            running=running,
             max_upload_bytes=max_upload_bytes,
             formats=available_formats(),
         )

@@ -97,7 +97,8 @@ w bazie operatora, a klient widzi tylko ogólny opis.
   potem zamykają proces. Drugie Ctrl+C pomija tylko czekanie na otwarte połączenia HTTP.
   Po awarii zadania w toku stają się `interrupted`.
 - Nazwa od klienta nie jest używana: wejście trafia do osobnego podkatalogu `uploads/`,
-  wyniki do `results/{id}/`. Po wykonaniu lub anulowaniu serwer usuwa wejście. Po awarii
+  wyniki do `results/{id}/`. Po wykonaniu lub anulowaniu serwer usuwa przesłany plik i jego
+  podkatalog, jeśli jest pusty; plików zadań dodanych do kolejki poza API nie rusza. Po awarii
   mogą pozostać niedokończone przesyłki. `--retention-days` usuwa tylko wpisy zakończonych
   zadań z bazy. Operator odpowiada za wolne miejsce, pozostałości przesyłek i usuwanie wyników.
 

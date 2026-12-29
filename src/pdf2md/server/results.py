@@ -9,14 +9,15 @@
   adres wskazany w treści dokumentu nie jest otwierany (ilustracje nie są pakowane);
 - ``pdf`` — PDF z warstwą tekstu przez OCRmyPDF (E13), bez silnika konwersji.
 
-Pierwsza ścieżka wyniku to plik w zamówionym formacie. Plik przesłany przez klienta jest
-usuwany po wykonaniu zadania. Moduł nie importuje FastAPI.
+Pierwsza ścieżka wyniku to plik w zamówionym formacie. Plik przesłany przez klienta API
+(``Job.is_upload``) jest usuwany po wykonaniu zadania; plików wejściowych zadań dodanych
+do kolejki inaczej moduł nie rusza. Moduł nie importuje FastAPI.
 """
 
 from __future__ import annotations
 
+import contextlib
 import re
-import shutil
 import zipfile
 from dataclasses import replace
 from pathlib import Path
@@ -62,7 +63,7 @@ class ResultRunner:
     Args:
         conversion: Wykonanie konwersji do Markdown (lista silników, katalog wyników).
         uploads_root: Katalog plików przesłanych przez API; każde zadanie ma w nim własny
-            podkatalog, usuwany po wykonaniu zadania.
+            podkatalog. Po wykonaniu zadania usuwany jest przesłany plik i pusty podkatalog.
     """
 
     def __init__(self, conversion: ConversionRunner, uploads_root: str | Path) -> None:
@@ -79,11 +80,25 @@ class ResultRunner:
             return OCR_PDF_ENGINE
         return self.conversion.engine_key(job)
 
+    def remove_upload(self, path: Path) -> None:
+        """Usuwa plik przesyłki ``path`` i jej podkatalog, jeśli został pusty.
+
+        Działa tylko dla pliku w bezpośrednim, prawdziwym podkatalogu ``uploads_root``:
+        podkatalog podmieniony na dowiązanie jest pomijany. Inne pliki w podkatalogu
+        zostają. Błędy sprzątania są pomijane — nie mogą zmienić stanu zadania.
+        """
+        directory = path.parent
+        with contextlib.suppress(OSError, RuntimeError):
+            real = self.uploads_root.resolve() / directory.name
+            if directory.parent != self.uploads_root or directory.resolve() != real:
+                return
+            path.unlink(missing_ok=True)
+            directory.rmdir()  # niepusty katalog zostaje (OSError)
+
     def discard_upload(self, job: Job) -> None:
-        """Usuwa katalog przesłanego pliku — tylko gdy leży bezpośrednio w ``uploads_root``."""
-        upload_dir = job.input_path.parent
-        if upload_dir.parent == self.uploads_root:
-            shutil.rmtree(upload_dir, ignore_errors=True)
+        """Usuwa plik wejściowy zadania — tylko przyjęty przez API (``Job.is_upload``)."""
+        if job.is_upload:
+            self.remove_upload(job.input_path)
 
     def __call__(self, job: Job, ctx: JobContext) -> list[Path]:
         try:

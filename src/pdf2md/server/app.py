@@ -32,7 +32,6 @@ import asyncio
 import hmac
 import ipaddress
 import re
-import shutil
 import signal
 import tempfile
 import threading
@@ -397,14 +396,14 @@ def create_app(
         runner.uploads_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         upload_dir = runner.uploads_root / uuid.uuid4().hex
         upload_dir.mkdir(mode=0o700)
+        source = upload_dir / "upload.part"
         try:
-            part = upload_dir / "upload.part"
-            suffix = await _receive(request, part, max_upload_bytes, pdf_only=format == "pdf")
-            source = part.rename(upload_dir / f"document{suffix}")
+            suffix = await _receive(request, source, max_upload_bytes, pdf_only=format == "pdf")
+            source = source.rename(upload_dir / f"document{suffix}")
             require_worker()  # odbiór mógł trwać długo; błąd niżej sprząta przesłany plik
-            job = await run_in_threadpool(store.enqueue, source, options)
+            job = await run_in_threadpool(store.enqueue, source, options, is_upload=True)
         except BaseException:
-            shutil.rmtree(upload_dir, ignore_errors=True)
+            runner.remove_upload(source)  # tylko ten plik i pusty podkatalog
             raise
         return view(job)
 
@@ -562,21 +561,29 @@ class _Server(uvicorn.Server):
         # a domyślna obsługa SIGTERM zabija proces. Tu zatrzymanie jest zawsze łagodne.
         if self.should_exit and sig == signal.SIGINT:
             self.force_exit = True  # drugie Ctrl+C: uvicorn nie czeka na połączenia HTTP
+        # Ta flaga zatrzymuje wykonawcę od razu: jego pętla czyta ją jako ``should_stop``
+        # (także tuż przed pobraniem zadania), więc kolejne zadanie nie ruszy, nawet gdy
+        # bieżące skończy się przed następnym taktem pętli zdarzeń.
         self.should_exit = True
         if self._loop is not None:
-            # Od razu, nie przy następnym takcie pętli: wykonawca nie może zdążyć pobrać
-            # kolejnego zadania. Przez pętlę zdarzeń, bo obsługa sygnału przerywa wątek
-            # główny w dowolnym miejscu i nie powinna sama sięgać po blokady.
+            # Tylko obudzenie wykonawcy czekającego na zadania. Przez pętlę zdarzeń, bo
+            # stop() bierze blokadę, a obsługa sygnału przerywa wątek główny w dowolnym
+            # miejscu i nie powinna sama sięgać po blokady.
             self._loop.call_soon_threadsafe(self._worker.stop)
 
     async def main_loop(self) -> None:
         self._loop = asyncio.get_running_loop()
         worker = self._worker
         try:
-            for job in worker.start():  # przerwane restartem nie ruszą — ich pliki są zbędne
+            for job in worker.start():  # przerwane restartem nie ruszą — przesyłki są zbędne
                 self._runner.discard_upload(job)
             if not self.should_exit:  # sygnał mógł nadejść w trakcie worker.start()
-                thread = threading.Thread(target=worker.run, name="pdf2md-worker", daemon=True)
+                thread = threading.Thread(
+                    target=worker.run,
+                    args=(lambda: self.should_exit,),
+                    name="pdf2md-worker",
+                    daemon=True,
+                )
                 thread.start()
                 self._thread = thread
             await super().main_loop()

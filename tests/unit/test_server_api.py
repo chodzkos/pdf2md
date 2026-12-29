@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
@@ -23,6 +24,8 @@ from urllib.parse import unquote
 import pytest
 
 pytest.importorskip("fastapi")
+
+import uvicorn
 
 from pdf2md.core.staging import atomic_write_file
 from pdf2md.engines.base import ConversionResult
@@ -690,6 +693,62 @@ def test_wynik_zadania_dodanego_poza_api_ma_nazwe_pliku_wejsciowego(
     assert "raport" not in str(result.headers) + json.dumps(state)
 
 
+def _external_job(service: Service) -> tuple[Job, Path]:
+    """E14: plik użytkownika dodany przez ``JobStore.enqueue``, ułożony jak przesłany przez API."""
+    directory = service.root / "uploads" / ("ab" * 16)
+    directory.mkdir(parents=True)
+    (directory / "document.pdf").write_bytes(PDF)
+    (directory / "notatki.txt").write_bytes(TEXT)
+    return service.store.enqueue(directory / "document.pdf"), directory
+
+
+def test_konwersja_zadania_spoza_api_nie_usuwa_plikow_z_katalogu_uploads(
+    service: Service, client: Client
+) -> None:
+    job, directory = _external_job(service)
+
+    finished = service.worker.run_once()
+
+    assert finished is not None and finished.id == job.id and finished.state is JobState.DONE
+    assert client.get(f"/api/jobs/{job.id}").json()["state"] == "done"
+    assert sorted(path.name for path in directory.iterdir()) == ["document.pdf", "notatki.txt"]
+    assert (directory / "document.pdf").read_bytes() == PDF
+    assert (directory / "notatki.txt").read_bytes() == TEXT
+
+
+def test_anulowanie_zadania_spoza_api_nie_usuwa_plikow_z_katalogu_uploads(
+    service: Service, client: Client
+) -> None:
+    job, directory = _external_job(service)
+
+    response = client.post(f"/api/jobs/{job.id}/cancel")
+
+    assert response.status_code == 200 and response.json()["state"] == "cancelled"
+    stored = service.store.get(job.id)
+    assert stored is not None and stored.state is JobState.CANCELLED
+    assert sorted(path.name for path in directory.iterdir()) == ["document.pdf", "notatki.txt"]
+    assert (directory / "document.pdf").read_bytes() == PDF
+    assert (directory / "notatki.txt").read_bytes() == TEXT
+
+
+def test_po_zadaniu_api_znika_tylko_przeslany_plik_a_sasiedni_zostaje(
+    service: Service, client: Client
+) -> None:
+    converted, cancelled = _submit(client), _submit(client)
+    neighbours = sorted(Path(name).with_name("notatki.txt").as_posix() for name in service.files())
+    assert len(neighbours) == 2
+    for name in neighbours:
+        (service.root / "uploads" / name).write_bytes(TEXT)
+
+    assert client.post(f"/api/jobs/{cancelled}/cancel").json()["state"] == "cancelled"
+    finished = service.worker.run_once()
+
+    assert finished is not None and finished.id == converted and finished.state is JobState.DONE
+    assert service.files() == neighbours  # oba przesłane pliki zniknęły, sąsiednie nie
+    for name in neighbours:
+        assert (service.root / "uploads" / name).read_bytes() == TEXT
+
+
 def test_wydawany_jest_tylko_glowny_wynik_o_wlasciwym_rozszerzeniu(
     service: Service, tmp_path: Path
 ) -> None:
@@ -894,6 +953,53 @@ def test_zajeta_baza_konczy_serve_bez_sladu_anulowania(
     logged = capsys.readouterr().err + caplog.text
     assert "Traceback" not in logged and "CancelledError" not in logged
     assert store.list() == []
+
+
+def test_sigterm_zatrzymuje_wykonawce_zanim_petla_zdarzen_wykona_zlecone_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pierwsze zadanie kończy się po sygnale, a przed taktem pętli zdarzeń: drugie nie rusza."""
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    first, second = store.enqueue(tmp_path / "a.pdf"), store.enqueue(tmp_path / "b.pdf")
+    entered, release = threading.Event(), threading.Event()
+    started: list[str] = []
+    checks: dict[str, bool] = {}  # sprawdzane po asyncio.run: asercja w pętli woła shutdown()
+
+    def convert(job: Job, ctx: Any) -> list[Path]:
+        started.append(job.id)
+        if job.id == first.id:
+            entered.set()
+            assert release.wait(timeout=30)
+        else:
+            worker.stop()  # kod bez poprawki: nie czekaj na takt pętli zdarzeń
+        return []
+
+    worker = Worker(store, convert, engine_of=lambda job: "pymupdf4llm")
+
+    async def held_main_loop(self: Any) -> None:
+        # Bez await: pętla zdarzeń stoi, więc nic zleconego przez call_soon_threadsafe
+        # nie wykona się, zanim wątek wykonawcy skończy pracę.
+        checks["entered"] = entered.wait(timeout=30)
+        if checks["entered"]:
+            self.handle_exit(signal.SIGTERM, None)
+        release.set()
+        self._thread.join(timeout=30)
+        checks["joined"] = not self._thread.is_alive()
+
+    monkeypatch.setattr(uvicorn.Server, "main_loop", held_main_loop)  # bez sieci
+    runner = ResultRunner(ConversionRunner(tmp_path / "results"), tmp_path / "uploads")
+    app = create_app(store, runner, allowed_hosts=[HOST])
+    server = app_module._Server(uvicorn.Config(app), worker, runner)
+
+    asyncio.run(server.main_loop())
+
+    assert checks == {"entered": True, "joined": True} and server.should_exit
+    done, waiting = store.get(first.id), store.get(second.id)
+    assert done is not None and done.state is JobState.DONE
+    assert waiting is not None and waiting.state is JobState.QUEUED
+    assert waiting.started_at is None and started == [first.id]
+    with Worker(store, lambda job, ctx: []):  # własność bazy została zwolniona
+        pass
 
 
 def test_schemat_w_docs_jest_aktualny() -> None:

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **API HTTP (E15).** `pdf2md serve` (dodatek `server`, bez Qt) przyjmuje pliki do kolejki, pokazuje stan usługi, dostępne silniki i postęp zadań, pozwala anulować konwersje i pobierać Markdown, EPUB, PDF z warstwą tekstu lub ZIP z obrazami. Domyślnie nasłuchuje tylko lokalnie. Sprawdza nagłówek `Host`, opcjonalny token oraz rozmiar i typ przesyłanego pliku. [Instrukcja i schemat OpenAPI](docs/API.md).
+- **API HTTP (E15).** `pdf2md serve` (dodatek `server`, bez Qt) przyjmuje pliki do kolejki, pokazuje stan usługi, dostępne silniki i postęp zadań, pozwala anulować konwersje i pobierać Markdown, EPUB, PDF z warstwą tekstu lub ZIP z obrazami. Domyślnie nasłuchuje tylko lokalnie. Poza pętlą zwrotną wymaga niepustego tokenu i jawnej listy dozwolonych hostów, również przy wywołaniu `serve()` z Pythona. Sprawdza nagłówek `Host` oraz rozmiar i typ przesyłanego pliku. [Instrukcja i schemat OpenAPI](docs/API.md).
 
 - PyMuPDF4LLM korzysta z `Document.to_markdown()` w PyMuPDF 2.2. Opcjonalny dodatek `ocr-lite` uruchamia lokalny OCR skanów przez RapidOCR i ONNX Runtime; bez dodatku OCR jest wyłączony. Jawne `use_ocr=False` w `convert()` wyłącza OCR także przy zainstalowanym RapidOCR; bez tej opcji wybór pozostaje automatyczny. Wersje PyMuPDF, RapidOCR i ONNX Runtime są porównywane przez `packaging` (nowa bezpośrednia zależność, Apache-2.0/BSD): wydanie próbne, np. `2.2rc1`, nie spełnia minimum `2.2`, a brakujące lub nieczytelne metadane wyłączają silnik albo OCR.
 

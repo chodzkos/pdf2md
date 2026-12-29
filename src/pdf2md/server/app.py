@@ -460,6 +460,28 @@ def openapi_schema() -> dict[str, Any]:
         return app.openapi()
 
 
+def _require_listen_rules(host: str, hosts: frozenset[str], token: str | None) -> None:
+    """Nasłuch poza pętlą zwrotną wymaga tokenu i niepustej listy ``hosts`` — ``ValueError``.
+
+    ``hosts`` to lista już sprawdzona przez ``_exact_hosts`` (albo pusta, gdy jej nie podano).
+    Brak tokenu, pusty napis i same białe znaki nie są tokenem.
+    """
+    try:
+        local = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        local = False
+    if local:
+        return
+    if not token or not token.strip():
+        raise ValueError(
+            f"Nasłuch poza adresem lokalnym ({host}) wymaga tokenu w zmiennej {TOKEN_ENV}."
+        )
+    if not hosts:
+        raise ValueError(
+            f"Nasłuch poza adresem lokalnym ({host}) wymaga listy nazw w --allowed-host."
+        )
+
+
 def default_allowed_hosts(
     host: str, port: int, allowed_hosts: Iterable[str], *, token: str | None
 ) -> frozenset[str]:
@@ -472,18 +494,7 @@ def default_allowed_hosts(
     """
     given = list(allowed_hosts)
     hosts = _exact_hosts(given) if given else frozenset()
-    try:
-        local = host == "localhost" or ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        local = False
-    if not local and not token:
-        raise ValueError(
-            f"Nasłuch poza adresem lokalnym ({host}) wymaga tokenu w zmiennej {TOKEN_ENV}."
-        )
-    if not local and not hosts:
-        raise ValueError(
-            f"Nasłuch poza adresem lokalnym ({host}) wymaga listy nazw w --allowed-host."
-        )
+    _require_listen_rules(host, hosts, token)
     if hosts:
         return hosts
     names = (f"[{host}]" if ":" in host else host, "localhost")
@@ -505,10 +516,15 @@ def serve(
     """Uruchamia wykonawcę kolejki i serwer HTTP; wraca po zatrzymaniu serwera.
 
     W ``data_dir`` (tworzonym z prawami 0700) powstają ``jobs.sqlite3``, ``uploads/``
-    i ``results/``. Zgłasza ``ValueError`` dla niepoprawnej listy hostów — zanim cokolwiek
-    powstanie na dysku — i ``WorkerAlreadyRunningError``, gdy tę bazę obsługuje inny proces.
+    i ``results/``.
+
+    Lista ``allowed_hosts`` musi być poprawna i niepusta. Poza pętlą zwrotną token musi
+    zawierać znak inny niż biały. W obu przypadkach ``ValueError`` następuje przed
+    utworzeniem katalogów i startem wykonawcy. Zgłasza ``WorkerAlreadyRunningError``, gdy
+    tę bazę obsługuje inny proces.
     """
     hosts = _exact_hosts(allowed_hosts)
+    _require_listen_rules(host, hosts, token)
     root = Path(data_dir).absolute()
     for directory in (root, root / "uploads", root / "results"):
         directory.mkdir(parents=True, exist_ok=True, mode=0o700)

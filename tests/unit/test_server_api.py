@@ -699,6 +699,25 @@ def test_serve_tworzy_katalog_danych_0700_i_nie_loguje_adresow_zadan(
             assert stat.S_IMODE(directory.stat().st_mode) & 0o777 == 0o700, directory
 
 
+@pytest.mark.parametrize("token", [None, "", "   "], ids=["brak", "pusty", "spacje"])
+def test_serve_poza_adresem_lokalnym_wymaga_tokenu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, token: str | None
+) -> None:
+    def forbidden(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("serve bez tokenu nie może dojść do wykonawcy ani nasłuchu")
+
+    monkeypatch.setattr(app_module.uvicorn, "run", forbidden)  # nigdy na żywo
+    monkeypatch.setattr(app_module, "Worker", forbidden)
+    root = tmp_path / "nadrzedny" / "dane"
+
+    with pytest.raises(ValueError, match="PDF2MD_SERVE_TOKEN"):
+        app_module.serve(
+            root, host="0.0.0.0", port=8642, allowed_hosts=["dom.example:8642"], token=token
+        )
+
+    assert not root.exists()  # przed utworzeniem plików i startem wykonawcy
+
+
 def test_katalog_przeslanych_plikow_jest_prywatny(service: Service, client: Client) -> None:
     _submit(client)
     if os.name != "nt":

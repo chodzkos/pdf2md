@@ -875,14 +875,19 @@ def test_serve_tworzy_katalog_danych_0700_i_nie_loguje_adresow_zadan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[Any] = []
-    monkeypatch.setattr(app_module._Server, "run", lambda self: calls.append(self.config))
+
+    async def no_serving(self: Any) -> None:  # nasłuch otwarty, pętla kończy się od razu
+        calls.append(self.config)
+
+    monkeypatch.setattr(uvicorn.Server, "main_loop", no_serving)
     root = tmp_path / "nadrzedny" / "dane"
 
-    app_module.serve(root, host="127.0.0.1", port=8642, allowed_hosts=["localhost:8642"])
+    # Port 0: katalog i baza powstają dopiero po otwarciu prawdziwego nasłuchu.
+    app_module.serve(root, host="127.0.0.1", port=0, allowed_hosts=["localhost:8642"])
 
-    (config,) = calls  # atrapa Server.run: żaden serwer nie rusza
+    (config,) = calls
     assert config.access_log is False and config.server_header is False
-    assert (config.host, config.port) == ("127.0.0.1", 8642)
+    assert (config.host, config.port) == ("127.0.0.1", 0)
     assert (root / "jobs.sqlite3").is_file()
     if os.name != "nt":
         for directory in (root, root / "uploads", root / "results"):
@@ -940,6 +945,39 @@ def test_zajety_port_nie_rusza_kolejki(tmp_path: Path, monkeypatch: pytest.Monke
         pass
 
 
+def test_zajety_port_nie_migruje_bazy_e14(tmp_path: Path) -> None:
+    """Nieudany nasłuch: baza w schemacie E14 i katalog danych zostają nietknięte."""
+    root = tmp_path / "dane"
+    db_path = root / "jobs.sqlite3"
+    JobStore(db_path).enqueue(tmp_path / "a.pdf", {"engine": "pymupdf4llm"})
+    with contextlib.closing(sqlite3.connect(db_path)) as conn:  # schemat E14: bez is_upload
+        conn.execute("ALTER TABLE jobs DROP COLUMN is_upload")
+        conn.commit()
+
+    def snapshot() -> tuple[list[Any], list[Any], list[str]]:
+        # Czytamy bezpośrednio przez SQLite — JobStore przy otwarciu sam migruje schemat.
+        with contextlib.closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as conn:
+            columns = conn.execute("PRAGMA table_info(jobs)").fetchall()
+            rows = conn.execute("SELECT * FROM jobs").fetchall()
+        return columns, rows, sorted(path.name for path in root.iterdir())
+
+    before = snapshot()
+    columns, rows, files = before
+    assert "is_upload" not in {column[1] for column in columns}
+    assert len(rows) == 1 and JobState.QUEUED.value in rows[0]
+    assert files == ["jobs.sqlite3"]
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        port = busy.getsockname()[1]
+        with pytest.raises(SystemExit) as exit_info:
+            app_module.serve(root, host="127.0.0.1", port=port, allowed_hosts=[f"127.0.0.1:{port}"])
+
+    assert exit_info.value.code not in (0, None)
+    assert snapshot() == before
+
+
 def test_zajeta_baza_konczy_serve_bez_sladu_anulowania(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -989,7 +1027,7 @@ def test_sigterm_zatrzymuje_wykonawce_zanim_petla_zdarzen_wykona_zlecone_stop(
     monkeypatch.setattr(uvicorn.Server, "main_loop", held_main_loop)  # bez sieci
     runner = ResultRunner(ConversionRunner(tmp_path / "results"), tmp_path / "uploads")
     app = create_app(store, runner, allowed_hosts=[HOST])
-    server = app_module._Server(uvicorn.Config(app), worker, runner)
+    server = app_module._Server(uvicorn.Config(app), lambda: (worker, runner))
 
     asyncio.run(server.main_loop())
 

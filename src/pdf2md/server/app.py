@@ -536,18 +536,41 @@ def default_allowed_hosts(
     return frozenset(defaults | set(names) if port == 80 else defaults)
 
 
+class _DeferredApp:
+    """Aplikacja ASGI podstawiana dopiero po otwarciu nasłuchu (zob. ``_Server.main_loop``).
+
+    Wymaga ``lifespan="off"``: uvicorn woła zdarzenia lifespan przed otwarciem nasłuchu,
+    a aplikacja API i tak nie ma własnych haków startu ani zamknięcia.
+    """
+
+    def __init__(self) -> None:
+        self.app: ASGIApp | None = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Brak aplikacji jest możliwy tylko w trakcie zamykania po nieudanym przygotowaniu.
+        app = self.app
+        if app is None:
+            detail = {"code": "worker_unavailable", "message": _NO_WORKER}
+            app = JSONResponse({"detail": detail}, 503)
+        await app(scope, receive, send)
+
+
 class _Server(uvicorn.Server):
     """Serwer HTTP, którego pętla główna obejmuje cały cykl życia wykonawcy kolejki.
 
-    Wykonawca rusza dopiero po udanym otwarciu nasłuchu (nieudany start niczego w kolejce
-    nie zmienia), a kończy przed zamknięciem serwera: zadanie w toku jest doprowadzane do
-    końca, kolejne nie jest pobierane.
+    ``prepare`` (katalogi, baza zadań z migracją schematu, wykonawca, aplikacja) jest wołane
+    dopiero po udanym otwarciu nasłuchu, więc zajęty port nie zmienia katalogu danych ani
+    kolejki. Błąd startu wykonawcy to inny przypadek: katalogi i baza już wtedy istnieją.
+    Wykonawca kończy przed zamknięciem serwera: zadanie w toku jest doprowadzane do końca,
+    kolejne nie jest pobierane.
     """
 
-    def __init__(self, config: uvicorn.Config, worker: Worker, runner: ResultRunner) -> None:
+    def __init__(
+        self, config: uvicorn.Config, prepare: Callable[[], tuple[Worker, ResultRunner]]
+    ) -> None:
         super().__init__(config)
-        self._worker = worker
-        self._runner = runner
+        self._prepare = prepare
+        self._worker: Worker | None = None
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
@@ -565,19 +588,24 @@ class _Server(uvicorn.Server):
         # (także tuż przed pobraniem zadania), więc kolejne zadanie nie ruszy, nawet gdy
         # bieżące skończy się przed następnym taktem pętli zdarzeń.
         self.should_exit = True
-        if self._loop is not None:
+        worker = self._worker  # brak, gdy sygnał wyprzedził przygotowanie w main_loop
+        if self._loop is not None and worker is not None:
             # Tylko obudzenie wykonawcy czekającego na zadania. Przez pętlę zdarzeń, bo
             # stop() bierze blokadę, a obsługa sygnału przerywa wątek główny w dowolnym
             # miejscu i nie powinna sama sięgać po blokady.
-            self._loop.call_soon_threadsafe(self._worker.stop)
+            self._loop.call_soon_threadsafe(worker.stop)
 
     async def main_loop(self) -> None:
         self._loop = asyncio.get_running_loop()
-        worker = self._worker
+        worker: Worker | None = None
         try:
+            # uvicorn woła main_loop zaraz po otwarciu nasłuchu, a do pierwszego await niżej
+            # pętla zdarzeń nie obsłuży żadnego żądania — aplikacja zdąży powstać.
+            worker, runner = self._prepare()
+            self._worker = worker
             for job in worker.start():  # przerwane restartem nie ruszą — przesyłki są zbędne
-                self._runner.discard_upload(job)
-            if not self.should_exit:  # sygnał mógł nadejść w trakcie worker.start()
+                runner.discard_upload(job)
+            if not self.should_exit:  # sygnał mógł nadejść w trakcie przygotowania i startu
                 thread = threading.Thread(
                     target=worker.run,
                     args=(lambda: self.should_exit,),
@@ -588,17 +616,18 @@ class _Server(uvicorn.Server):
                 self._thread = thread
             await super().main_loop()
         except BaseException:
-            # uvicorn nie woła shutdown(), gdy main_loop rzuci: bez tego nasłuch zostaje
-            # otwarty, a anulowany lifespan wypisuje ślad CancelledError.
+            # uvicorn nie woła shutdown(), gdy main_loop rzuci: bez tego nasłuch zostaje otwarty.
             await self.shutdown()
             raise
         finally:
             self.should_exit = True
-            worker.stop()
-            if self._thread is not None:
-                # Zadanie w toku jest zawsze kończone; serwer dalej odpowiada na pytania o stan.
-                await asyncio.to_thread(self._thread.join)
-            worker.close()
+            if worker is not None:
+                worker.stop()
+                if self._thread is not None:
+                    # Zadanie w toku jest zawsze kończone; serwer dalej odpowiada
+                    # na pytania o stan.
+                    await asyncio.to_thread(self._thread.join)
+                worker.close()
 
 
 def serve(
@@ -615,42 +644,50 @@ def serve(
     """Uruchamia wykonawcę kolejki i serwer HTTP; wraca po zatrzymaniu serwera.
 
     W ``data_dir`` (tworzonym z prawami 0700) powstają ``jobs.sqlite3``, ``uploads/``
-    i ``results/``.
+    i ``results/`` — dopiero po otwarciu nasłuchu.
 
     Lista ``allowed_hosts`` musi być poprawna i niepusta. Poza pętlą zwrotną token musi
     zawierać znak inny niż biały. W obu przypadkach ``ValueError`` następuje przed
-    utworzeniem katalogów i startem wykonawcy. Zgłasza ``WorkerAlreadyRunningError``, gdy
-    tę bazę obsługuje inny proces.
+    otwarciem nasłuchu, utworzeniem katalogów i startem wykonawcy. Zgłasza
+    ``WorkerAlreadyRunningError``, gdy tę bazę obsługuje inny proces.
 
-    Wykonawca rusza dopiero po otwarciu nasłuchu: zajęty port kończy się ``SystemExit``
-    bez zmian w kolejce. SIGTERM i Ctrl+C zatrzymują usługę łagodnie — zadanie w toku
-    jest zawsze kończone, kolejne nie jest pobierane, a funkcja wraca normalnie. Drugie
-    Ctrl+C skraca tylko czekanie na otwarte połączenia HTTP.
+    Katalogi, baza (wraz z migracją schematu) i wykonawca powstają dopiero po otwarciu
+    nasłuchu: zajęty port kończy się ``SystemExit`` bez zmian w katalogu danych, bazie
+    i kolejce. SIGTERM i Ctrl+C zatrzymują usługę łagodnie — zadanie w toku jest zawsze
+    kończone, kolejne nie jest pobierane, a funkcja wraca normalnie. Drugie Ctrl+C skraca
+    tylko czekanie na otwarte połączenia HTTP.
     """
     hosts = _exact_hosts(allowed_hosts)
     _require_listen_rules(host, hosts, token)
     root = Path(data_dir).absolute()
-    for directory in (root, root / "uploads", root / "results"):
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    store = JobStore(root / "jobs.sqlite3")
-    runner = ResultRunner(ConversionRunner(root / "results"), root / "uploads")
-    worker = Worker(
-        store,
-        runner,
-        engine_of=runner.engine_key,
-        gate=CommandGate(list(gate_command)) if gate_command else None,
-        retention=retention,
-    )
-    app = create_app(
-        store,
-        runner,
-        allowed_hosts=hosts,
-        token=token,
-        max_upload_bytes=max_upload_bytes,
-        # Serwer powstaje niżej; funkcja jest wołana dopiero przy obsłudze żądań.
-        worker_running=lambda: server.worker_running(),
-    )
+    deferred = _DeferredApp()
+
+    def prepare() -> tuple[Worker, ResultRunner]:
+        for directory in (root, root / "uploads", root / "results"):
+            directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        store = JobStore(root / "jobs.sqlite3")
+        runner = ResultRunner(ConversionRunner(root / "results"), root / "uploads")
+        worker = Worker(
+            store,
+            runner,
+            engine_of=runner.engine_key,
+            gate=CommandGate(list(gate_command)) if gate_command else None,
+            retention=retention,
+        )
+        deferred.app = create_app(
+            store,
+            runner,
+            allowed_hosts=hosts,
+            token=token,
+            max_upload_bytes=max_upload_bytes,
+            worker_running=server.worker_running,
+        )
+        return worker, runner
+
     # Bez dziennika żądań: adresy zawierają identyfikatory zadań i parametry klienta.
-    config = uvicorn.Config(app, host=host, port=port, server_header=False, access_log=False)
-    server = _Server(config, worker, runner)
+    # Bez lifespan: uvicorn wołałby aplikację przed otwarciem nasłuchu (zob. _DeferredApp).
+    config = uvicorn.Config(
+        deferred, host=host, port=port, server_header=False, access_log=False, lifespan="off"
+    )
+    server = _Server(config, prepare)
     server.run()

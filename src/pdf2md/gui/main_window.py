@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pdf2md import exporters
 from pdf2md.core.config import get_settings
 from pdf2md.core.encryption import is_pdf_encrypted, verify_pdf_password
 from pdf2md.core.input_types import SUPPORTED_INPUT_EXTENSIONS, is_image_input
@@ -111,21 +112,21 @@ def _epub_backend_label(backend: str) -> str:
 
 
 def _resolve_epub_backend(preferred_backend: str) -> tuple[str | None, str | None]:
-    """Wybiera dostępny backend EPUB i zwraca opcjonalny komunikat fallbacku."""
+    """Wybiera dostępny backend EPUB i zwraca opcjonalny komunikat fallbacku.
+
+    Dostępny backend z profilu wygrywa. W przeciwnym razie pierwszy dostępny w kolejności
+    Pandoc, Native, Calibre (``available_epub_backends`` — to samo źródło, co lista
+    w „Edytuj profil”).
+    """
     preferred = preferred_backend.lower().strip()
-    available: list[str] = []
-    if check_pandoc():
-        available.append("pandoc")
-    available.append("native")
-    if check_calibre():
-        available.append("calibre")
+    available = exporters.available_epub_backends()
 
     if preferred in available:
         return preferred, None
     if not available:
         return None, "Pandoc, Native ani Calibre nie są dostępne. Nie można wyeksportować EPUB."
 
-    fallback = "pandoc" if "pandoc" in available else available[0]
+    fallback = available[0]
     message = (
         f"Backend EPUB z profilu ({_epub_backend_label(preferred)}) jest niedostępny.\n"
         f"Używam dostępnego backendu: {_epub_backend_label(fallback)}."

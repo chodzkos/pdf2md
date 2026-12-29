@@ -206,5 +206,6 @@ To samo z poziomu okna:
   „Pusty wynik konwersji (empty_output)…” i nie jest zapisywany (dla skanów wybierz silnik z OCR).
 - **Anuluj** — przerywa konwersję na najbliższej granicy strony/pliku (ukończone pliki zostają).
 - **Eksport do EPUB** — po konwersji okno podsumowania oferuje eksport wyniku do EPUB (backend
-  wg profilu / configu: pandoc | native | calibre).
+  wg profilu: pandoc | native | calibre; gdy niedostępny — pierwszy dostępny w tej kolejności,
+  patrz „Profile skanowania”).
 - **Ustawienia** (⚙) — klucze API, ustawienia domyślne, Ollama (przycisk „Wykryj modele”).

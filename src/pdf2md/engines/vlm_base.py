@@ -34,6 +34,7 @@ class VLMEngine(ConversionEngine):
     requires_gpu = True
     supports_ocr = True
     supports_llm = False
+    accepts_should_cancel = True  # anulowanie na granicy strony (``should_cancel``)
 
     #: Nazwa dystrybucji do importlib.metadata.version() — ustaw w podklasie.
     package_name: str = ""

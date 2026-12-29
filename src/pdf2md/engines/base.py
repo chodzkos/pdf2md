@@ -52,6 +52,10 @@ class ConversionEngine(ABC):
     supports_deferred_output: bool = False
     #: Silnik sam eksportuje wynik i przyjmuje opcję ``allow_empty`` (pusty wynik).
     accepts_allow_empty: bool = False
+    #: Silnik przyjmuje opcję ``should_cancel`` (``Callable[[], bool]``) i przerywa pracę
+    #: wyjątkiem ``ConversionCancelled`` na granicy strony. Warstwa usługowa (E14) podaje ją
+    #: tylko takim silnikom — inne przekazałyby nieznaną opcję dalej do biblioteki.
+    accepts_should_cancel: bool = False
 
     @abstractmethod
     def is_available(self) -> bool:

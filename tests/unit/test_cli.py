@@ -646,12 +646,26 @@ def test_history_csv_with_explicit_limit(
     assert captured["limit"] == 5
 
 
+@pytest.mark.parametrize(
+    ("windows", "editor", "executable"),
+    [
+        (False, "code --wait", "code"),
+        (False, r"/opt/my\ editor --wait", "/opt/my editor"),
+        (True, r"C:\Tools\edytor.exe --wait", r"C:\Tools\edytor.exe"),
+        (True, r'"C:\Program Files\edytor.exe" --wait', r"C:\Program Files\edytor.exe"),
+    ],
+    ids=["code", "posix-space", "windows", "windows-space"],
+)
 def test_config_edit_uses_editor(
     cli_test_env: Path,
     monkeypatch: pytest.MonkeyPatch,
+    windows: bool,
+    editor: str,
+    executable: str,
 ) -> None:
     calls: list[list[str]] = []
-    monkeypatch.setenv("EDITOR", "code --wait")
+    monkeypatch.setattr("pdf2md.cli.main._WINDOWS", windows)
+    monkeypatch.setenv("EDITOR", editor)
 
     def fake_run(command: list[str], *, check: bool) -> SimpleNamespace:
         calls.append(command)
@@ -663,7 +677,7 @@ def test_config_edit_uses_editor(
     result = CliRunner().invoke(cli, ["config", "edit"])
 
     assert result.exit_code == 0
-    assert calls == [["code", "--wait", str(config._CONFIG_FILE)]]
+    assert calls == [[executable, "--wait", str(config._CONFIG_FILE)]]
 
 
 def test_cli_helper_functions(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

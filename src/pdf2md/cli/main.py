@@ -1880,8 +1880,8 @@ def ocr_pdf_cmd(input_pdf: str, output: str, lang: str) -> None:
 _WINDOWS = os.name == "nt"
 
 
-def _split_gate_command(command: str) -> list[str]:
-    """Dzieli ``--gate-command`` na argumenty według bieżącego systemu (``_WINDOWS``).
+def _split_command(command: str) -> list[str]:
+    """Dzieli polecenie z ``EDITOR`` lub ``--gate-command`` na argumenty zależnie od systemu.
 
     W POSIX jak ``shlex.split``. W Windows ukośnik wsteczny jest zwykłym znakiem (ścieżki
     ``C:\\katalog\\bramka.exe`` zostają całe), a cudzysłowy nadal łączą argument ze spacjami.
@@ -1903,7 +1903,7 @@ def _parse_gate_command(command: str | None) -> list[str] | None:
     if command is None:
         return None
     try:
-        argv = _split_gate_command(command)
+        argv = _split_command(command)
     except ValueError as exc:
         raise CliUsageError(
             "Opcja --gate-command: polecenia nie da się podzielić na argumenty "
@@ -2560,7 +2560,7 @@ def config_edit() -> None:
     """Otwiera config.toml w edytorze z EDITOR albo nano."""
     get_settings()
     editor = os.environ.get("EDITOR", "nano")
-    command = [*shlex.split(editor), str(config_module._CONFIG_FILE)]
+    command = [*_split_command(editor), str(config_module._CONFIG_FILE)]
     raise SystemExit(subprocess.run(command, check=False).returncode)
 
 

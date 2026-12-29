@@ -103,6 +103,12 @@ llm = [
 bench = [
     "rapidfuzz>=3.9",
 ]
+# API HTTP (`pdf2md serve`, E15; decyzja D5): FastAPI (MIT) i uvicorn (BSD-3-Clause).
+# Bez python-multipart — plik przychodzi jako surowe ciało żądania.
+server = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+]
 scan = [
     "opencv-python>=4.8",
     "numpy>=1.26",

@@ -15,6 +15,17 @@ Te same konwersje co w GUI wykonasz z linii poleceń. Wszystkie komendy:
 | `pdf2md list-profiles` | Profile/presety (wbudowane + użytkownika) |
 | `pdf2md doctor` | Diagnostyka środowiska (GPU/CUDA, Ollama, narzędzia, klucze API) |
 | `pdf2md config` | `show` / `set` / `edit` — zarządzanie `config.toml` |
+| `pdf2md serve` | API HTTP z kolejką zadań (dodatek `server`, domyślnie tylko lokalnie) |
+
+## serve — API HTTP z kolejką
+
+`uv sync --extra server --extra pymupdf` instaluje serwer i przykładowy silnik do PDF z tekstem.
+`uv run --no-sync pdf2md serve --data-dir ./dane` uruchamia usługę na pętli zwrotnej (port 8642).
+Wyślij plik jako ciało `POST /api/jobs`, sprawdzaj `GET /api/jobs/{id}` i po przejściu do
+`done` pobierz `GET /api/jobs/{id}/result`. Format wybierz przy wysyłaniu: `?format=md`,
+`zip`, `epub` (dodatek `scan`) albo `pdf` (dodatek `ocr-pdf` i Tesseract).
+Wszyscy klienci mają dostęp do wszystkich wyników. Token ustawia się przez `PDF2MD_SERVE_TOKEN`.
+Opcje: `pdf2md serve --help`. Szczegóły: `docs/API.md` w repozytorium.
 
 ## convert — konwersja
 

@@ -76,24 +76,33 @@ def test_przekroczenie_czasu_jest_odmowa_i_nie_wiesza_wykonawcy(tmp_path: Path) 
 def test_limit_czasu_konczy_tez_proces_potomny_bramki(tmp_path: Path) -> None:
     lock = tmp_path / "child.sqlite3"
     ready = tmp_path / "ready"
+    finished = tmp_path / "finished"
     child = (
         "import pathlib, sqlite3, sys, time\n"
         "db = sqlite3.connect(sys.argv[1])\n"
         "db.execute('BEGIN IMMEDIATE')\n"
         "pathlib.Path(sys.argv[2]).touch()\n"
-        "time.sleep(10)\n"
+        "time.sleep(60)\n"
+        "pathlib.Path(sys.argv[3]).touch()\n"
     )
     command = _py(
         "import subprocess, sys; subprocess.run(sys.argv[1:])",
-        *_py(child, str(lock), str(ready)),
+        *_py(child, str(lock), str(ready), str(finished)),
     )
+    # Zadanie i bramka powstają przed pomiarem — bezpiecznik obejmuje samo check().
+    job = _job(tmp_path)
+    gate = CommandGate(command, timeout_seconds=2)
     started = time.monotonic()
-    decision = CommandGate(command, timeout_seconds=2).check(_job(tmp_path))
+    decision = gate.check(job)
+    assert time.monotonic() - started < 20
     assert not decision.allowed and decision.reason and "2 s" in decision.reason
-    assert ready.exists() and time.monotonic() - started < 8
-    # Proces potomny zwolnił blokadę przed końcem sleep (również gdy został zombie).
+    assert ready.exists()
+    # Dowodem nie jest czas: potomek trzyma blokadę do końca życia, a znacznik tworzy
+    # dopiero po sleep, jeszcze przed jej zwolnieniem. Blokada zdobyta bez znacznika
+    # oznacza więc, że został zakończony, a nie doczekał naturalnego końca.
     with closing(sqlite3.connect(lock, timeout=1)) as db:
         db.execute("BEGIN IMMEDIATE")
+        assert not finished.exists()
 
 
 def test_brak_programu_jest_odmowa_a_nie_wyjatkiem(tmp_path: Path) -> None:

@@ -101,6 +101,10 @@ def _engine_from_options(job: Job) -> str | None:
     return engine if isinstance(engine, str) and engine else None
 
 
+def _either(first: Callable[[], bool], second: Callable[[], bool]) -> Callable[[], bool]:
+    return lambda: first() or second()
+
+
 def _describe(exc: BaseException) -> str:
     text = str(exc).strip()
     return text or type(exc).__name__
@@ -203,16 +207,24 @@ class Worker:
 
     # ── praca ─────────────────────────────────────────────────────────────────────────────
 
-    def run(self) -> None:
+    def run(self, should_stop: Callable[[], bool] | None = None) -> None:
         """Pętla wykonawcy: wykonuje zadania do wywołania :meth:`stop`.
 
         Wymaga wcześniejszego :meth:`start`. ``stop()`` jest trwałe — po nim pętla tego
         obiektu już nie ruszy (utwórz nowego wykonawcę). Błędy zadań trafiają do stanu
         zadania; błąd samej kolejki (np. baza niedostępna) przerywa pętlę wyjątkiem.
+
+        ``should_stop`` to opcjonalny dodatkowy warunek zatrzymania, sprawdzany razem ze
+        ``stop()`` — także tuż przed pobraniem zadania. Dla flagi ustawianej tam, gdzie nie
+        wolno brać blokad (obsługa sygnału): gdy zwróci prawdę, kolejne zadanie nie ruszy.
+        Czekania na zadania nie przerywa — do tego służy ``stop()``.
         """
-        while not self._stop.is_set():
+        stopped = (
+            self._stop.is_set if should_stop is None else _either(self._stop.is_set, should_stop)
+        )
+        while not stopped():
             self._cleanup_if_due()
-            if self._run_one(honor_stop=True) is None:
+            if self._run_one(stopped) is None:
                 self._stop.wait(self._poll_seconds)
 
     def run_once(self) -> Job | None:
@@ -224,13 +236,14 @@ class Worker:
         zamknij wykonawcę i utwórz nowego: zadanie pozostawione „w toku” blokuje kolejne
         do ponownego zajęcia własności bazy.
         """
-        return self._run_one(honor_stop=False)
+        return self._run_one(None)
 
-    def _run_one(self, *, honor_stop: bool) -> Job | None:
+    def _run_one(self, stopped: Callable[[], bool] | None) -> Job | None:
+        """``stopped`` — warunek zatrzymania pętli; ``None`` znaczy „nie sprawdzaj”."""
         with self._run_lock:
             if not self._lease.held:
                 raise RuntimeError("Wykonawca nie jest uruchomiony — wywołaj start().")
-            job = self._claim_next(honor_stop=honor_stop)
+            job = self._claim_next(stopped)
             return self._execute(job) if job is not None else None
 
     def _is_heavy(self, job: Job) -> bool:
@@ -249,10 +262,10 @@ class Worker:
             return decision
         return GateDecision(allowed=False, reason=decision.reason or _DEFAULT_WAIT_REASON)
 
-    def _claim_next(self, *, honor_stop: bool) -> Job | None:
+    def _claim_next(self, stopped: Callable[[], bool] | None) -> Job | None:
         heavy_blocked = self._gate_retry_at is not None and self._clock() < self._gate_retry_at
         for job in self.store.list(JobState.QUEUED):
-            if honor_stop and self._stop.is_set():
+            if stopped is not None and stopped():
                 return None
             if self._is_heavy(job):
                 if heavy_blocked:
@@ -265,9 +278,7 @@ class Worker:
                     self._gate_retry_at = self._clock() + self._gate_retry_seconds
                     heavy_blocked = True
                     continue
-            claimed = self.store.claim(
-                self._lease, job.id, should_stop=self._stop.is_set if honor_stop else None
-            )
+            claimed = self.store.claim(self._lease, job.id, should_stop=stopped)
             if claimed is not None:  # None: anulowane między odczytem a startem
                 return claimed
         return None

@@ -10,6 +10,7 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 
 - Konwersja pojedynczych PDF-ow i batchy do Markdown.
 - GUI w PySide6 (dodatek `gui`) oraz CLI oparte o Click — instalacja bazowa jest bez Qt (serwer/headless).
+- [API HTTP](docs/API.md) z kolejką zadań: `pdf2md serve` (dodatek `server`), domyślnie tylko lokalnie.
 - Silniki: PyMuPDF4LLM, Docling (rdzeniowe) oraz Marker 2.x (dodatek `marker`), MinerU, PaddleOCR-VL, `vlm-endpoint`, LiteParse (opcjonalne, w tym VLM-OCR dla skanów).
 - OCR dla skanow, dokumentow wielokolumnowych, tabel i materialow naukowych.
 - Opcjonalne LLM: Ollama, Anthropic Claude, OpenAI i Google Gemini.

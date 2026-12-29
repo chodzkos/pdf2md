@@ -84,6 +84,8 @@ class Job:
     ``cancel_requested`` — poproszono o anulowanie zadania w toku (stan zmieni się, gdy
     wykonanie zauważy prośbę; jeśli zdąży się skończyć, zostaje ``DONE``).
     ``wait_reason`` — dlaczego zadanie nadal czeka w kolejce (odmowa bramki zasobów).
+    ``is_upload`` — plik wejściowy przyjęła usługa (API HTTP) i to ona go usuwa; dla zadań
+    dodanych inaczej (wartość domyślna) plik wejściowy należy do dodającego.
     """
 
     id: str
@@ -98,6 +100,7 @@ class Job:
     wait_reason: str | None = None
     started_at: str | None = None
     finished_at: str | None = None
+    is_upload: bool = False
 
 
 _SCHEMA = """
@@ -114,7 +117,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     cancel_requested INTEGER NOT NULL DEFAULT 0,
     wait_reason      TEXT,
     started_at       TEXT,
-    finished_at      TEXT
+    finished_at      TEXT,
+    is_upload        INTEGER NOT NULL DEFAULT 0
 )
 """
 #: Kolumny dodane po pierwszym wycinku E14 — dokładane do istniejącej bazy przy otwarciu.
@@ -123,10 +127,11 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("wait_reason", "TEXT"),
     ("started_at", "TEXT"),
     ("finished_at", "TEXT"),
+    ("is_upload", "INTEGER NOT NULL DEFAULT 0"),
 )
 _COLUMNS = (
     "id, input_path, options, state, progress, output_paths, error, created_at, "
-    "cancel_requested, wait_reason, started_at, finished_at"
+    "cancel_requested, wait_reason, started_at, finished_at, is_upload"
 )
 _BUSY_TIMEOUT_SECONDS = 30.0
 
@@ -149,6 +154,7 @@ def _job_from_row(row: tuple[Any, ...]) -> Job:
         wait_reason,
         started_at,
         finished_at,
+        is_upload,
     ) = row
     return Job(
         id=job_id,
@@ -163,6 +169,7 @@ def _job_from_row(row: tuple[Any, ...]) -> Job:
         wait_reason=wait_reason,
         started_at=started_at,
         finished_at=finished_at,
+        is_upload=bool(is_upload),
     )
 
 
@@ -245,12 +252,27 @@ class JobStore:
 
     # ── strona klienta ────────────────────────────────────────────────────────────────────
 
-    def enqueue(self, input_path: str | Path, options: Mapping[str, Any] | None = None) -> Job:
+    def enqueue(
+        self,
+        input_path: str | Path,
+        options: Mapping[str, Any] | None = None,
+        *,
+        is_upload: bool = False,
+        before_insert: Callable[[], None] | None = None,
+    ) -> Job:
         """Dodaje zadanie na koniec kolejki i zwraca je w stanie ``QUEUED``.
 
         Ścieżka względna jest od razu zamieniana na bezwzględną względem katalogu roboczego
         procesu, który dodaje zadanie — wykonawca może działać w innym katalogu. Dowiązania
         i ``..`` zostają bez zmian; istnienie pliku nie jest sprawdzane.
+
+        ``is_upload=True`` podaje wyłącznie usługa, która sama przyjęła plik wejściowy
+        i usunie go po zadaniu (``Job.is_upload``). Domyślnie plik należy do dodającego.
+
+        ``before_insert`` to szybki warunek wołany po uzyskaniu blokady zapisu, tuż przed
+        wstawieniem wiersza (czekanie na SQLite mogło potrwać). Jego wyjątek wycofuje
+        transakcję i wraca do wywołującego — zadanie nie powstaje. Nie może czekać ani
+        sięgać do tej bazy: trzyma blokadę zapisu.
 
         Zgłasza ``ValueError``, gdy ``options`` nie da się zapisać jako JSON
         (wtedy nic nie trafia do bazy).
@@ -272,12 +294,26 @@ class JobStore:
             None,
             None,
             None,
+            int(bool(is_upload)),
         )
         with self._write() as conn:
+            if before_insert is not None:
+                before_insert()
             conn.execute(
-                f"INSERT INTO jobs ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", row
+                f"INSERT INTO jobs ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                row,
             )
         return _job_from_row(row)
+
+    def active_counts(self) -> tuple[int, int]:
+        """Zwraca liczby zadań ``(QUEUED, RUNNING)`` jednym zapytaniem, bez tworzenia obiektów Job."""
+        with self._read() as conn:
+            queued, running = conn.execute(
+                "SELECT COUNT(CASE WHEN state = ? THEN 1 END), "
+                "COUNT(CASE WHEN state = ? THEN 1 END) FROM jobs",
+                (JobState.QUEUED.value, JobState.RUNNING.value),
+            ).fetchone()
+        return int(queued), int(running)
 
     def get(self, job_id: str) -> Job | None:
         """Zwraca zadanie o podanym identyfikatorze albo ``None``, gdy takiego nie ma."""
@@ -377,7 +413,8 @@ class JobStore:
     ) -> Job | None:
         """``QUEUED`` → ``RUNNING``; ``None``, gdy zadanie nie czeka już w kolejce.
 
-        Nie przejmuje zadania, jeśli pętla została zatrzymana lub inne zadanie jest w toku.
+        Nie przejmuje zadania, jeśli inne zadanie jest w toku albo ``should_stop`` (pytane
+        po uzyskaniu blokady zapisu) zwraca prawdę — pętla wykonawcy została zatrzymana.
         """
         self._require(lease)
         with self._write() as conn:

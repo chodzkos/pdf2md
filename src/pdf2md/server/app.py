@@ -17,22 +17,30 @@ Zasady bezpieczeństwa:
 - **Opcje zadania:** zamknięta lista ``format``, ``engine``, ``lang``, ``allow_empty``; każdy
   inny parametr odrzuca żądanie. Bez hasła PDF, LLM i ``scan-pipeline``.
 - **Odpowiedzi** nie zawierają ścieżek serwera ani tekstu błędu silnika czy bramki — tylko
-  stały opis; szczegóły zostają w bazie zadań. Wydawane są wyłącznie zwykłe pliki
-  ``document.<format>`` (oraz ``document.md`` zadań ``epub``/``zip``) z katalogu zadania.
+  stały opis; szczegóły zostają w bazie zadań. Wydawany jest wyłącznie główny wynik zadania
+  (pierwsza zapisana ścieżka, z rozszerzeniem zamówionego formatu) oraz — dla ``epub``
+  i ``zip`` — Markdown o tym samym rdzeniu nazwy; tylko zwykłe pliki bezpośrednio
+  w katalogu zadania. Klient zawsze dostaje nazwę ``document.<format>``.
+- **Wykonawca:** gdy pętla kolejki nie działa (awaria, zatrzymywanie usługi), ``POST /jobs``
+  i ``GET /health`` odpowiadają 503 — plik nie jest przyjmowany do kolejki, której nikt
+  nie obsłuży.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import ipaddress
 import re
 import shutil
+import signal
 import tempfile
 import threading
 import uuid
 from collections.abc import Callable, Iterable, Sequence
 from datetime import timedelta
 from pathlib import Path
+from types import FrameType
 from typing import Annotated, Any, Literal
 
 import uvicorn
@@ -87,6 +95,7 @@ _SAFE_ERRORS = {
     JobState.INTERRUPTED: "Zadanie przerwane przez restart usługi. Wyślij plik ponownie.",
 }
 _SAFE_WAIT = "Zadanie czeka na zgodę bramki zasobów."
+_NO_WORKER = "Wykonawca kolejki nie działa albo usługa kończy pracę. Pliki nie są przyjmowane."
 
 Format = Literal["md", "epub", "pdf", "zip"]
 JobId = Annotated[str, PathParam(pattern="^[0-9a-f]{32}$", description="Identyfikator zadania.")]
@@ -245,11 +254,19 @@ def create_app(
     Args:
         allowed_hosts: Dozwolone wartości nagłówka ``Host`` — dokładne, z portem, jeśli
             klient go wysyła (np. ``127.0.0.1:8642``). Wzorce (``*``) są odrzucane.
-        token: Jeśli podany, wymagany w ``Authorization: Bearer``.
+        token: Jeśli podany, wymagany w ``Authorization: Bearer``. Białe znaki na brzegach
+            są pomijane; pusty napis i same białe znaki znaczą „bez tokenu” (jak w CLI).
         max_upload_bytes: Największy przyjmowany plik.
-        worker_running: Czy wykonawca kolejki działa (dla ``/api/health``).
+        worker_running: Czy wykonawca kolejki działa. Gdy zwraca fałsz, ``POST /api/jobs``
+            i ``GET /api/health`` odpowiadają 503. Bez tej funkcji aplikacja nie wie nic
+            o wykonawcy: przyjmuje pliki, a ``/api/health`` podaje ``worker_running: false``.
     """
     hosts = _exact_hosts(allowed_hosts)
+    token = (token or "").strip() or None
+
+    def require_worker() -> None:
+        if worker_running is not None and not worker_running():
+            raise _error(503, "worker_unavailable", _NO_WORKER)
 
     app = FastAPI(
         title="pdf2md",
@@ -264,7 +281,7 @@ def create_app(
             e403="Żądanie z obcego pochodzenia (nagłówek Origin).",
         ),
     )
-    app.add_middleware(_Guard, hosts=hosts, token=token or None)
+    app.add_middleware(_Guard, hosts=hosts, token=token)
     base_openapi = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -283,18 +300,27 @@ def create_app(
     app.openapi = openapi  # type: ignore[method-assign]
 
     def result_files(job: Job) -> dict[str, Path]:
-        """Pliki wyniku według formatu: tylko wytworzone dla zadania i tylko zwykłe pliki."""
-        fmt, found = job_format(job), {}
-        if job.state is JobState.DONE and fmt in FORMATS:
-            job_dir = runner.job_dir(job.id)
-            real_dir = runner.conversion.output_root.resolve() / job.id
-            formats = (fmt, "md") if fmt in ("epub", "zip") else (fmt,)
-            for name in formats:
-                path = job_dir / f"document.{name}"
-                # Dowiązanie (pliku albo podmienionego katalogu zadania) rozwiązuje się inaczej.
-                unlinked = path.resolve() == real_dir / path.name
-                if path in job.output_paths and unlinked and path.is_file():
-                    found[name] = path
+        """Pliki wyniku według formatu — z zapisanych ścieżek zadania, nie z nazw na dysku.
+
+        Umowa ``ResultRunner``: pierwsza ścieżka to wynik w zamówionym formacie; dla ``epub``
+        i ``zip`` druga to Markdown o tym samym rdzeniu nazwy. Pozostałe ścieżki (pliki
+        towarzyszące silnika) nie są wydawane. Nazwa zależy od pliku wejściowego
+        (``raport.pdf`` → ``raport.md``), więc liczy się rozszerzenie, nie nazwa.
+        """
+        fmt, paths = job_format(job), job.output_paths
+        found: dict[str, Path] = {}
+        if job.state is not JobState.DONE or fmt not in FORMATS or not paths:
+            return found
+        wanted = [(fmt, paths[0])]
+        if fmt in ("epub", "zip") and len(paths) > 1 and paths[1].stem == paths[0].stem:
+            wanted.append(("md", paths[1]))
+        job_dir = runner.job_dir(job.id)
+        real_dir = runner.conversion.output_root.resolve() / job.id
+        for name, path in wanted:
+            direct = path.parent == job_dir and path.suffix == f".{name}"
+            # Dowiązanie (pliku albo podmienionego katalogu zadania) rozwiązuje się inaczej.
+            if direct and path.resolve() == real_dir / path.name and path.is_file():
+                found[name] = path
         return found
 
     def view(job: Job) -> JobView:
@@ -329,6 +355,7 @@ def create_app(
         responses=_errors(
             e413="Plik przekracza limit rozmiaru.",
             e415="Zawartość nie jest plikiem PDF, PNG, JPEG ani TIFF (albo jest za krótka).",
+            e503="Wykonawca kolejki nie działa; plik nie został przyjęty.",
         ),
     )
     async def create_job(
@@ -338,6 +365,7 @@ def create_app(
         lang: Annotated[str | None, Query(pattern=_LANG_PATTERN, max_length=64)] = None,
         allow_empty: bool = False,
     ) -> JobView:
+        require_worker()  # przed odbiorem pliku
         if not _JOB_OPTIONS.issuperset(request.query_params):
             raise _error(
                 400,
@@ -373,6 +401,7 @@ def create_app(
             part = upload_dir / "upload.part"
             suffix = await _receive(request, part, max_upload_bytes, pdf_only=format == "pdf")
             source = part.rename(upload_dir / f"document{suffix}")
+            require_worker()  # odbiór mógł trwać długo; błąd niżej sprząta przesłany plik
             job = await run_in_threadpool(store.enqueue, source, options)
         except BaseException:
             shutil.rmtree(upload_dir, ignore_errors=True)
@@ -437,12 +466,18 @@ def create_app(
     def list_engines() -> list[EngineView]:
         return [EngineView.model_validate(row) for row in runner.conversion.describe_engines()]
 
-    @app.get("/api/health", response_model=HealthView, summary="Stan usługi")
+    @app.get(
+        "/api/health",
+        response_model=HealthView,
+        summary="Stan usługi",
+        responses=_errors(e503="Wykonawca kolejki nie działa."),
+    )
     def health() -> HealthView:
+        require_worker()
         return HealthView(
             status="ok",
             version=__version__,
-            worker_running=worker_running() if worker_running is not None else False,
+            worker_running=worker_running is not None,
             queued=len(store.list(JobState.QUEUED)),
             running=len(store.list(JobState.RUNNING)),
             max_upload_bytes=max_upload_bytes,
@@ -502,6 +537,63 @@ def default_allowed_hosts(
     return frozenset(defaults | set(names) if port == 80 else defaults)
 
 
+class _Server(uvicorn.Server):
+    """Serwer HTTP, którego pętla główna obejmuje cały cykl życia wykonawcy kolejki.
+
+    Wykonawca rusza dopiero po udanym otwarciu nasłuchu (nieudany start niczego w kolejce
+    nie zmienia), a kończy przed zamknięciem serwera: zadanie w toku jest doprowadzane do
+    końca, kolejne nie jest pobierane.
+    """
+
+    def __init__(self, config: uvicorn.Config, worker: Worker, runner: ResultRunner) -> None:
+        super().__init__(config)
+        self._worker = worker
+        self._runner = runner
+        self._thread: threading.Thread | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def worker_running(self) -> bool:
+        """Czy pętla wykonawcy żyje i usługa nie kończy pracy."""
+        thread = self._thread
+        return thread is not None and thread.is_alive() and not self.should_exit
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        # Bez zapamiętywania sygnału: uvicorn wysłałby go ponownie po zamknięciu serwera,
+        # a domyślna obsługa SIGTERM zabija proces. Tu zatrzymanie jest zawsze łagodne.
+        if self.should_exit and sig == signal.SIGINT:
+            self.force_exit = True  # drugie Ctrl+C: uvicorn nie czeka na połączenia HTTP
+        self.should_exit = True
+        if self._loop is not None:
+            # Od razu, nie przy następnym takcie pętli: wykonawca nie może zdążyć pobrać
+            # kolejnego zadania. Przez pętlę zdarzeń, bo obsługa sygnału przerywa wątek
+            # główny w dowolnym miejscu i nie powinna sama sięgać po blokady.
+            self._loop.call_soon_threadsafe(self._worker.stop)
+
+    async def main_loop(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        worker = self._worker
+        try:
+            for job in worker.start():  # przerwane restartem nie ruszą — ich pliki są zbędne
+                self._runner.discard_upload(job)
+            if not self.should_exit:  # sygnał mógł nadejść w trakcie worker.start()
+                thread = threading.Thread(target=worker.run, name="pdf2md-worker", daemon=True)
+                thread.start()
+                self._thread = thread
+            await super().main_loop()
+        except BaseException:
+            # uvicorn nie woła shutdown(), gdy main_loop rzuci: bez tego nasłuch zostaje
+            # otwarty, a anulowany lifespan wypisuje ślad CancelledError.
+            await self.shutdown()
+            raise
+        finally:
+            self.should_exit = True
+            worker.stop()
+            if self._thread is not None:
+                # Zadanie w toku jest zawsze kończone; serwer dalej odpowiada na pytania o stan.
+                await asyncio.to_thread(self._thread.join)
+            worker.close()
+
+
 def serve(
     data_dir: str | Path,
     *,
@@ -522,6 +614,11 @@ def serve(
     zawierać znak inny niż biały. W obu przypadkach ``ValueError`` następuje przed
     utworzeniem katalogów i startem wykonawcy. Zgłasza ``WorkerAlreadyRunningError``, gdy
     tę bazę obsługuje inny proces.
+
+    Wykonawca rusza dopiero po otwarciu nasłuchu: zajęty port kończy się ``SystemExit``
+    bez zmian w kolejce. SIGTERM i Ctrl+C zatrzymują usługę łagodnie — zadanie w toku
+    jest zawsze kończone, kolejne nie jest pobierane, a funkcja wraca normalnie. Drugie
+    Ctrl+C skraca tylko czekanie na otwarte połączenia HTTP.
     """
     hosts = _exact_hosts(allowed_hosts)
     _require_listen_rules(host, hosts, token)
@@ -537,22 +634,16 @@ def serve(
         gate=CommandGate(list(gate_command)) if gate_command else None,
         retention=retention,
     )
-    for job in worker.start():  # przerwane restartem nie ruszą ponownie — ich pliki są zbędne
-        runner.discard_upload(job)
-    with worker:
-        thread = threading.Thread(target=worker.run, name="pdf2md-worker", daemon=True)
-        thread.start()
-        app = create_app(
-            store,
-            runner,
-            allowed_hosts=hosts,
-            token=token,
-            max_upload_bytes=max_upload_bytes,
-            worker_running=thread.is_alive,
-        )
-        try:
-            # Bez dziennika żądań: adresy zawierają identyfikatory zadań i parametry klienta.
-            uvicorn.run(app, host=host, port=port, server_header=False, access_log=False)
-        finally:
-            worker.stop()
-            thread.join()
+    app = create_app(
+        store,
+        runner,
+        allowed_hosts=hosts,
+        token=token,
+        max_upload_bytes=max_upload_bytes,
+        # Serwer powstaje niżej; funkcja jest wołana dopiero przy obsłudze żądań.
+        worker_running=lambda: server.worker_running(),
+    )
+    # Bez dziennika żądań: adresy zawierają identyfikatory zadań i parametry klienta.
+    config = uvicorn.Config(app, host=host, port=port, server_header=False, access_log=False)
+    server = _Server(config, worker, runner)
+    server.run()

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import io
 import json
 import os
 import secrets
 import shutil
+import socket
+import sqlite3
 import stat
+import threading
 import zipfile
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -20,12 +24,14 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from pdf2md.core.staging import atomic_write_file
 from pdf2md.engines.base import ConversionResult
 from pdf2md.server import app as app_module
 from pdf2md.server import results as results_module
 from pdf2md.server.app import create_app, default_allowed_hosts, openapi_schema
 from pdf2md.server.results import ResultRunner
 from pdf2md.service import ConversionRunner, GateDecision, Job, JobState, JobStore, Worker
+from pdf2md.service.lease import WorkerAlreadyRunningError, WorkerLease
 from tests.unit.test_service_runner import FakeEngine
 
 HOST = "pdf2md.test:8000"
@@ -34,6 +40,8 @@ PDF = (FIXTURES / "marker_bars.pdf").read_bytes()
 BIG_PDF = (FIXTURES / "test_scan.pdf").read_bytes()
 PNG = (FIXTURES / "bench" / "test_text_1page-s001-czysta.png").read_bytes()
 JPG = (FIXTURES / "bench" / "test_text_1page-s001-zepsuta.jpg").read_bytes()
+TIFF_LE = b"II*\x00" + bytes(16)  # sama sygnatura: API rozpoznaje typ, nie sprawdza obrazu
+TIFF_BE = b"MM\x00*" + bytes(16)
 TEXT = (FIXTURES / "bench" / "test_text_1page-s001-czysta.txt").read_bytes()
 LIMIT = 256 * 1024  # mieści PDF, PNG i JPG z fixture'ów; BIG_PDF go przekracza
 MIME = {
@@ -311,8 +319,7 @@ def test_format_pdf_uzywa_ocrmypdf_zamiast_silnika(
 
     def fake_ocr(source: Path, target: Path, *, lang: str) -> None:
         calls.append((Path(source), lang))
-        Path(target).parent.mkdir(parents=True)
-        shutil.copyfile(source, target)
+        atomic_write_file(target, lambda staged: shutil.copyfile(source, staged))
 
     monkeypatch.setattr(results_module, "ocrmypdf_version", lambda: "17.0")
     monkeypatch.setattr(results_module, "run_ocr_pdf", fake_ocr)
@@ -342,7 +349,14 @@ def test_format_pdf_odrzuca_silnik_obraz_i_brak_ocrmypdf(
 
 
 @pytest.mark.parametrize(
-    ("content", "name"), [(PNG, "document.png"), (JPG, "document.jpg")], ids=["png", "jpg"]
+    ("content", "name"),
+    [
+        (PNG, "document.png"),
+        (JPG, "document.jpg"),
+        (TIFF_LE, "document.tif"),
+        (TIFF_BE, "document.tif"),
+    ],
+    ids=["png", "jpg", "tiff-le", "tiff-be"],
 )
 def test_obraz_jest_przyjmowany_po_zawartosci(
     service: Service, client: Client, content: bytes, name: str
@@ -444,7 +458,7 @@ def test_obcy_naglowek_host_jest_odrzucany(service: Service, client: Client) -> 
 def test_lista_hostow_przyjmuje_tylko_dokladne_nazwy(
     service: Service, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hosts: list[str]
 ) -> None:
-    monkeypatch.setattr(app_module.uvicorn, "run", lambda app, **kwargs: None)  # nigdy na żywo
+    monkeypatch.setattr(app_module._Server, "run", lambda self: None)  # nigdy na żywo
     with pytest.raises(ValueError):
         create_app(service.store, service.runner, allowed_hosts=hosts)
     with pytest.raises(ValueError):
@@ -657,6 +671,123 @@ def test_stan_uslugi(service: Service, monkeypatch: pytest.MonkeyPatch) -> None:
     assert str(service.root) not in str(health)
 
 
+def test_wynik_zadania_dodanego_poza_api_ma_nazwe_pliku_wejsciowego(
+    service: Service, client: Client, tmp_path: Path
+) -> None:
+    """E14: ``JobStore.enqueue("raport.pdf")`` bez opcji ``format`` daje ``raport.md``."""
+    source = tmp_path / "raport.pdf"
+    source.write_bytes(PDF)
+    job = service.store.enqueue(source)
+    finished = service.worker.run_once()
+    assert finished is not None and finished.state is JobState.DONE
+    assert finished.output_paths == (service.job_dir(job.id) / "raport.md",)
+
+    state = client.get(f"/api/jobs/{job.id}").json()
+    assert state["state"] == "done" and state["format"] == "md" and state["results"] == ["md"]
+    result = client.get(f"/api/jobs/{job.id}/result")
+    assert result.status_code == 200 and result.text.startswith("# Tytuł")
+    assert result.headers["content-disposition"] == 'attachment; filename="document.md"'
+    assert "raport" not in str(result.headers) + json.dumps(state)
+
+
+def test_wydawany_jest_tylko_glowny_wynik_o_wlasciwym_rozszerzeniu(
+    service: Service, tmp_path: Path
+) -> None:
+    store = JobStore(tmp_path / "inna.sqlite3")
+    client = Client(create_app(store, service.runner, allowed_hosts=[HOST]))
+
+    def results(options: dict[str, Any], names: list[str]) -> Any:
+        job = store.enqueue(tmp_path / "wejscie.pdf", options)
+
+        def runner(job: Job, ctx: Any) -> list[Path]:
+            paths = [service.runner.job_dir(job.id) / name for name in names]
+            for path in paths:
+                atomic_write_file(path, lambda staged: staged.write_bytes(TEXT))
+            return paths
+
+        with Worker(store, runner, engine_of=lambda job: "pymupdf4llm") as worker:
+            assert worker.run_once() is not None
+        return client.get(f"/api/jobs/{job.id}").json()["results"]
+
+    assert results({}, ["a.md", "b.md", "a.zip"]) == ["md"]
+    assert results({}, ["a.txt", "a.md"]) == []  # główny wynik ma złe rozszerzenie
+    assert results({}, ["pod/a.md"]) == []  # nie bezpośrednio w katalogu zadania
+    assert results({"format": "zip"}, ["a.zip", "a.md", "a.pdf"]) == ["zip", "md"]
+    assert results({"format": "zip"}, ["a.zip", "inny.md"]) == ["zip"]  # inny rdzeń nazwy
+    assert results({"format": "zip"}, ["a.zip", "obraz.png", "a.md"]) == ["zip"]
+    assert results({"format": "pdf"}, ["a.pdf", "a.md"]) == ["pdf"]  # md tylko dla epub/zip
+
+
+@pytest.mark.parametrize("path", ["/api/health", "/api/jobs"], ids=["health", "jobs"])
+def test_bez_wykonawcy_usluga_odpowiada_503(service: Service, path: str) -> None:
+    client = service.client(worker_running=lambda: False)
+
+    response = client.post(path, content=PDF) if path == "/api/jobs" else client.get(path)
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "worker_unavailable"
+    assert str(service.root) not in response.text
+    assert service.store.list() == [] and service.files() == []
+    assert not (service.root / "uploads").exists()  # odmowa przed odbiorem pliku
+    assert client.get("/api/jobs").status_code == 200  # odczyt stanu działa dalej
+
+
+def test_wykonawca_padl_w_trakcie_odbioru_plik_jest_sprzatany(service: Service) -> None:
+    answers = iter([True, False])  # żywy przed odbiorem, martwy przed dodaniem do kolejki
+    client = service.client(worker_running=lambda: next(answers))
+
+    response = client.post("/api/jobs", content=PDF)
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "worker_unavailable"
+    assert service.store.list() == [] and service.files() == []
+    assert list((service.root / "uploads").iterdir()) == []
+
+
+def test_po_awarii_watku_wykonawcy_api_nie_przyjmuje_plikow(
+    service: Service, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken_finish(*args: Any, **kwargs: Any) -> Job:
+        raise sqlite3.OperationalError("disk I/O error: /tajna/sciezka")
+
+    def run() -> None:
+        # awaria kolejki kończy pętlę wykonawcy — o to chodzi w teście
+        with contextlib.suppress(sqlite3.OperationalError):
+            service.worker.run()
+
+    thread = threading.Thread(target=run, daemon=True)
+    client = service.client(worker_running=thread.is_alive)
+    monkeypatch.setattr(service.store, "finish", broken_finish)
+    service.store.enqueue(service.outside)
+    thread.start()
+    thread.join(timeout=30)
+    assert not thread.is_alive()
+    before = service.store.list()
+
+    for response in (client.post("/api/jobs", content=PDF), client.get("/api/health")):
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "worker_unavailable"
+        assert "tajna" not in response.text and "disk" not in response.text
+    assert service.store.list() == before and service.files() == []
+
+
+def test_bez_informacji_o_wykonawcy_api_przyjmuje_pliki(service: Service, client: Client) -> None:
+    """Ręczne ``create_app`` bez ``worker_running``: kolejkę obsługuje ktoś inny."""
+    health = client.get("/api/health")
+    assert health.status_code == 200 and health.json()["worker_running"] is False
+    _submit(client)
+
+
+def test_token_jest_normalizowany_jak_w_cli(service: Service) -> None:
+    token = secrets.token_urlsafe()
+    client = service.client(token=f" {token}\n")
+    ok = client.get("/api/health", headers={"authorization": f"Bearer {token}"})
+    assert ok.status_code == 200
+    assert client.get("/api/health").status_code == 401
+    # same białe znaki = brak tokenu, jak w CLI
+    assert service.client(token=" \t ").get("/api/health").status_code == 200
+
+
 # ── uruchomienie i schemat ────────────────────────────────────────────────────────────────
 
 
@@ -684,15 +815,15 @@ def test_domyslne_hosty_tylko_dla_adresu_lokalnego() -> None:
 def test_serve_tworzy_katalog_danych_0700_i_nie_loguje_adresow_zadan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(app_module.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+    calls: list[Any] = []
+    monkeypatch.setattr(app_module._Server, "run", lambda self: calls.append(self.config))
     root = tmp_path / "nadrzedny" / "dane"
 
     app_module.serve(root, host="127.0.0.1", port=8642, allowed_hosts=["localhost:8642"])
 
-    (kwargs,) = calls  # atrapa uvicorn: żaden serwer nie rusza
-    assert kwargs["access_log"] is False
-    assert (kwargs["host"], kwargs["port"]) == ("127.0.0.1", 8642)
+    (config,) = calls  # atrapa Server.run: żaden serwer nie rusza
+    assert config.access_log is False and config.server_header is False
+    assert (config.host, config.port) == ("127.0.0.1", 8642)
     assert (root / "jobs.sqlite3").is_file()
     if os.name != "nt":
         for directory in (root, root / "uploads", root / "results"):
@@ -706,7 +837,7 @@ def test_serve_poza_adresem_lokalnym_wymaga_tokenu(
     def forbidden(*args: Any, **kwargs: Any) -> None:
         pytest.fail("serve bez tokenu nie może dojść do wykonawcy ani nasłuchu")
 
-    monkeypatch.setattr(app_module.uvicorn, "run", forbidden)  # nigdy na żywo
+    monkeypatch.setattr(app_module._Server, "run", forbidden)  # nigdy na żywo
     monkeypatch.setattr(app_module, "Worker", forbidden)
     root = tmp_path / "nadrzedny" / "dane"
 
@@ -716,6 +847,62 @@ def test_serve_poza_adresem_lokalnym_wymaga_tokenu(
         )
 
     assert not root.exists()  # przed utworzeniem plików i startem wykonawcy
+
+
+def test_zajety_port_nie_rusza_kolejki(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nieudany nasłuch: wykonawca nie startuje, więc niczego nie przerywa ani nie pobiera."""
+    picked: list[str] = []
+
+    def no_models(self: ResultRunner, job: Job, ctx: Any) -> list[Path]:
+        picked.append(job.id)
+        return []
+
+    monkeypatch.setattr(ResultRunner, "__call__", no_models)
+    root = tmp_path / "dane"
+    store = JobStore(root / "jobs.sqlite3")
+    options: dict[str, Any] = {"engine": "pymupdf4llm"}  # jawnie: bez ustawień użytkownika
+    running = store.enqueue(tmp_path / "a.pdf", options)
+    queued = store.enqueue(tmp_path / "b.pdf", options)
+    with WorkerLease(store.db_path) as lease:  # zadanie „w toku” po poprzednim procesie
+        assert store.claim(lease, running.id) is not None
+    before = store.list()
+    assert [job.state for job in before] == [JobState.RUNNING, JobState.QUEUED]
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen(1)
+        port = busy.getsockname()[1]
+        with pytest.raises(SystemExit):
+            app_module.serve(root, host="127.0.0.1", port=port, allowed_hosts=[f"127.0.0.1:{port}"])
+
+    assert store.list() == before and picked == []
+    assert store.get(queued.id) == before[1]
+    with Worker(store, lambda job, ctx: []):  # własność bazy została zwolniona
+        pass
+
+
+def test_zajeta_baza_konczy_serve_bez_sladu_anulowania(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Bazę obsługuje inny wykonawca: błąd wraca do wywołującego, a serwer zamyka się czysto."""
+    root = tmp_path / "dane"
+    store = JobStore(root / "jobs.sqlite3")
+
+    with WorkerLease(store.db_path), pytest.raises(WorkerAlreadyRunningError):
+        app_module.serve(root, host="127.0.0.1", port=0, allowed_hosts=["127.0.0.1"])
+
+    logged = capsys.readouterr().err + caplog.text
+    assert "Traceback" not in logged and "CancelledError" not in logged
+    assert store.list() == []
+
+
+def test_schemat_w_docs_jest_aktualny() -> None:
+    """``docs/openapi.json`` odtwarza się poleceniem z ``docs/API.md`` — tu tylko porównanie."""
+    stored = Path(__file__).resolve().parents[2] / "docs" / "openapi.json"
+    schema = openapi_schema()
+    assert json.loads(stored.read_text(encoding="utf-8")) == schema
+    assert "503" in schema["paths"]["/api/jobs"]["post"]["responses"]
+    assert "503" in schema["paths"]["/api/health"]["get"]["responses"]
 
 
 def test_katalog_przeslanych_plikow_jest_prywatny(service: Service, client: Client) -> None:

@@ -411,6 +411,16 @@
               }
             },
             "description": "Żądanie z obcego pochodzenia (nagłówek Origin)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Wykonawca kolejki nie działa."
           }
         },
         "summary": "Stan usługi"
@@ -642,6 +652,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorView"
+                }
+              }
+            },
+            "description": "Wykonawca kolejki nie działa; plik nie został przyjęty."
           }
         },
         "summary": "Wysyła plik i tworzy zadanie"

@@ -58,17 +58,20 @@ Opcje w adresie żądania:
 
 | Żądanie | Wynik |
 |---|---|
-| `GET /api/health` | Stan wykonawcy (`worker_running`), wersja, liczba oczekujących i trwających zadań, limit i formaty. `formats` sprawdza dodatki Python, nie programy systemowe ani silniki. |
+| `GET /api/health` | Stan wykonawcy (`worker_running`), wersja, liczba oczekujących i trwających zadań, limit i formaty. `formats` sprawdza dodatki Python, nie programy systemowe ani silniki. `503`, gdy wykonawca nie działa. |
 | `GET /api/engines` | Katalog z dostępnością, dopuszczeniem, obsługą OCR i oznaczeniem ciężkich silników |
 | `GET /api/jobs` | Lista w kolejności dodania; opcjonalny filtr `?state=queued` itp. |
 | `GET /api/jobs/{id}` | [Stan](SERVICE.md#stany-zadania), postęp od 0 do 1, ewentualny błąd lub oczekiwanie na zasoby i gotowe formaty `results` |
 | `POST /api/jobs/{id}/cancel` | Anulowanie w kolejce lub prośba o przerwanie trwającej pracy. Jeśli silnik zdąży skończyć, wynik pozostaje dostępny. |
-| `GET /api/jobs/{id}/result` | Załącznik w zamówionym formacie. `?format=md` wybiera Markdown z `results`, nie uruchamia nowej konwersji. |
+| `GET /api/jobs/{id}/result` | Załącznik w zamówionym formacie, zawsze pod nazwą `document.<format>`. `?format=md` wybiera Markdown z `results`, nie uruchamia nowej konwersji. Działa też dla zadań dodanych do tej samej kolejki poza API. |
 
 Błędy: `400` — niedozwolony Host, opcja, silnik lub niedostępny format; `401` — brak
 poprawnego tokenu; `403` — obce pochodzenie; `404` — brak zadania lub formatu wyniku;
 `409` — zadanie nie ma jeszcze wyniku albo zakończyło się bez niego; `413` — przekroczony
-limit; `415` — nierozpoznana lub niedozwolona zawartość; `422` — nieprawidłowy parametr.
+limit; `415` — nierozpoznana lub niedozwolona zawartość; `422` — nieprawidłowy parametr;
+`503` (`worker_unavailable`) — wykonawca kolejki nie działa albo usługa kończy pracę:
+`POST /api/jobs` nie przyjmuje pliku, `GET /api/health` zgłasza awarię. Odczyt stanu
+i pobieranie gotowych wyników działają dalej; operator powinien uruchomić usługę ponownie.
 Tekst błędu silnika i komunikat bramki mogą zawierać dane prywatne. Szczegóły pozostają
 w bazie operatora, a klient widzi tylko ogólny opis.
 
@@ -88,7 +91,11 @@ w bazie operatora, a klient widzi tylko ogólny opis.
   Przed włączeniem usługi sprawdź konfigurację tych silników.
 - Jeden wykonawca na `jobs.sqlite3`. Opcjonalne `--gate-command` wskazuje polecenie
   [bramki zasobów](SERVICE.md#bramka-zasobów) dla ciężkich silników i OCRmyPDF.
-  Zatrzymanie czeka na trwające zadanie. Po awarii zadania w toku stają się `interrupted`.
+  W Windows ukośniki wsteczne w poleceniu są zwykłymi znakami; ścieżkę ze spacjami ujmij
+  w cudzysłów. Wykonawca rusza dopiero po otwarciu portu: zajęty port niczego w kolejce
+  nie zmienia. SIGTERM i Ctrl+C kończą zadanie w toku, nie pobierają kolejnego i dopiero
+  potem zamykają proces. Drugie Ctrl+C pomija tylko czekanie na otwarte połączenia HTTP.
+  Po awarii zadania w toku stają się `interrupted`.
 - Nazwa od klienta nie jest używana: wejście trafia do osobnego podkatalogu `uploads/`,
   wyniki do `results/{id}/`. Po wykonaniu lub anulowaniu serwer usuwa wejście. Po awarii
   mogą pozostać niedokończone przesyłki. `--retention-days` usuwa tylko wpisy zakończonych

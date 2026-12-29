@@ -1877,6 +1877,23 @@ def ocr_pdf_cmd(input_pdf: str, output: str, lang: str) -> None:
     console.print(f"[green]Zapisano:[/] {escape(str(result.output))} (stron: {result.pages})")
 
 
+_WINDOWS = os.name == "nt"
+
+
+def _split_gate_command(command: str) -> list[str]:
+    """Dzieli ``--gate-command`` na argumenty według bieżącego systemu (``_WINDOWS``).
+
+    W POSIX jak ``shlex.split``. W Windows ukośnik wsteczny jest zwykłym znakiem (ścieżki
+    ``C:\\katalog\\bramka.exe`` zostają całe), a cudzysłowy nadal łączą argument ze spacjami.
+    """
+    lexer = shlex.shlex(command, posix=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    if _WINDOWS:
+        lexer.escape = ""
+    return list(lexer)
+
+
 @cli.command()
 @click.option(
     "--data-dir",
@@ -1950,7 +1967,7 @@ def serve(
             allowed_hosts=hosts,
             token=token,
             max_upload_bytes=max_upload_mb * 1024 * 1024,
-            gate_command=shlex.split(gate_command) if gate_command else None,
+            gate_command=_split_gate_command(gate_command) if gate_command else None,
             retention=timedelta(days=retention_days) if retention_days else None,
         )
     except WorkerAlreadyRunningError as exc:

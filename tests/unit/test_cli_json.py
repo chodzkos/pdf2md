@@ -323,6 +323,32 @@ def test_convert_prefers_existing_bracketed_file(env: Path, with_neighbor: bool)
     assert not (env / "r1.md").exists()
 
 
+@pytest.mark.parametrize("is_directory", [False, True])
+def test_convert_expands_brackets_without_literal_file(env: Path, is_directory: bool) -> None:
+    pattern = env / "r[1].pdf"
+    if is_directory:
+        pattern.mkdir()
+    pdf = _copy(TEXT_PDF, env / "r1.pdf")
+
+    result = _run("convert", str(pattern), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+
+
+def test_convert_skips_glob_too_long_to_stat(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    pattern = env / ("x" * 256 + "*.pdf")
+
+    result = _run("convert", str(pdf), str(pattern), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+    assert pdf.with_suffix(".md").is_file()
+
+
 def test_convert_windows_argv_preserves_brackets(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -337,6 +363,19 @@ def test_convert_windows_argv_preserves_brackets(
 
     assert pdf.with_suffix(".md").is_file()
     assert not (env / "r1.md").exists()
+
+
+def test_convert_windows_expands_recursive_glob(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    nested = env / "a" / "b"
+    nested.mkdir(parents=True)
+    pdf = _copy(TEXT_PDF, nested / "tekst.pdf")
+    monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+
+    result = _run("convert", str(env / "**" / "*.pdf"), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
 
 
 def test_convert_expands_pdf_glob(env: Path) -> None:

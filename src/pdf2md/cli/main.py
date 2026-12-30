@@ -236,7 +236,8 @@ def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        if glob.has_magic(pattern) and not Path(pattern).exists():
+        # Path.is_file() przed Pythonem 3.14 może zgłosić np. PermissionError zamiast False.
+        if glob.has_magic(pattern) and not os.path.isfile(pattern):
             matches = sorted(glob.glob(pattern, recursive=_WINDOWS))
         else:
             matches = [pattern]

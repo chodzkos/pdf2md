@@ -114,7 +114,7 @@
 
 ### Naprawione
 
-- **CLI: `pdf2md convert` (#147).** Istniejąca ścieżka ma pierwszeństwo przed wzorcem. Polecenie konwertuje `r[1].pdf` niezależnie od tego, czy obok leży `r1.pdf`. Wzorce takie jak `*.pdf` nadal działają.
+- **CLI: `pdf2md convert` (#147).** Istniejący plik ma pierwszeństwo przed wzorcem. Polecenie konwertuje `r[1].pdf` niezależnie od tego, czy obok leży `r1.pdf`. Katalog o nazwie wzorca nie blokuje jego rozwinięcia, a wzorzec w niedostępnym katalogu nie przerywa konwersji pozostałych plików.
 
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).
 

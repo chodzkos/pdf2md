@@ -253,7 +253,7 @@ def _is_literal_file(pattern: str) -> bool:
     except OSError as exc:
         if not _no_match(exc):
             raise
-        if isinstance(exc, FileNotFoundError) and os.path.islink(pattern):
+        if os.path.islink(pattern):
             raise CliError(f"Zerwane dowiązanie: {pattern}", "io_error") from exc
         return False
 
@@ -302,7 +302,13 @@ def _scan_matches(
                 try:
                     is_dir = (recursive or dirs_only) and entry.is_dir()
                 except OSError as exc:
-                    if exc.errno == errno.ELOOP or _inaccessible_junction(path, exc):
+                    # Sprawdzamy kandydata, nie odczytujemy już znalezionego katalogu.
+                    if (
+                        exc.errno == errno.ELOOP
+                        or getattr(exc, "winerror", None) == 1921  # ERROR_CANT_RESOLVE_FILENAME
+                        or (_no_match(exc) and entry.is_symlink())
+                        or _inaccessible_junction(path, exc)
+                    ):
                         continue
                     raise
                 if recursive and is_dir:

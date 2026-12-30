@@ -419,20 +419,59 @@ def test_convert_ignores_unmatched_glob_in_readable_directory(env: Path) -> None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Tworzenie dowiązań w Windows wymaga uprawnień")
-def test_convert_directory_glob_skips_symlink_loop(env: Path) -> None:
-    (env / "petla").symlink_to("petla")
+@pytest.mark.parametrize("wildcard", ["*", "**"])
+@pytest.mark.parametrize(
+    "target", ["skrot", "notes/dawny", "x" * 256], ids=["loop", "file", "long"]
+)
+def test_convert_directory_glob_skips_invalid_symlink(
+    env: Path, monkeypatch: pytest.MonkeyPatch, wildcard: str, target: str
+) -> None:
+    (env / "notes").touch()
+    (env / "skrot").symlink_to(target)
     (env / "dane").mkdir()
     pdf = _copy(TEXT_PDF, env / "dane" / "tekst.pdf")
+    if wildcard == "**":
+        monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
 
-    result = _run("convert", str(env / "*" / "*.pdf"), "-e", "textlayer", "--json")
+    result = _run("convert", str(env / wildcard / "*.pdf"), "-e", "textlayer", "--json")
 
     assert result.exit_code == 0, result.stdout
     (entry,) = _payload(result)["data"]["files"]
     assert entry["input"] == str(pdf)
+    assert pdf.with_suffix(".md").is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+def test_convert_directory_glob_reports_denied_symlink_target(env: Path) -> None:
+    blocked = env / "prywatne"
+    blocked.mkdir()
+    target = blocked / "notes"
+    target.touch()
+    link = env / "skrot"
+    link.symlink_to(target)
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+
+    blocked.chmod(0)
+    try:
+        if os.access(blocked, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 000")
+        result = _run("convert", str(pdf), str(env / "s*" / "*.pdf"), "-e", "textlayer", "--json")
+    finally:
+        blocked.chmod(0o700)
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert str(link) in error["message"]
+    assert not pdf.with_suffix(".md").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Tworzenie dowiązań w Windows wymaga uprawnień")
-@pytest.mark.parametrize("target", ["r[1].pdf", "brak.pdf"], ids=["loop", "broken"])
+@pytest.mark.parametrize(
+    "target",
+    ["r[1].pdf", "brak.pdf", "r1.pdf/dawny", "x" * 256],
+    ids=["loop", "broken", "file", "long"],
+)
 def test_convert_invalid_symlink_does_not_select_neighbor(env: Path, target: str) -> None:
     pdf = env / "r[1].pdf"
     pdf.symlink_to(target)
@@ -522,6 +561,35 @@ def test_convert_windows_expansion_disabled(
 
     assert pdf.with_suffix(".md").is_file()
     assert not neighbor.with_suffix(".md").exists()
+
+
+def test_convert_windows_directory_glob_skips_symlink_loop(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (env / "dane").mkdir()
+    pdf = _copy(TEXT_PDF, env / "dane" / "tekst.pdf")
+    scandir = os.scandir
+
+    class SymlinkLoopError(OSError):
+        winerror = 1921
+
+    def loop_is_dir() -> bool:
+        raise SymlinkLoopError(errno.EINVAL, "Cannot resolve filename")
+
+    def scan(path: Any = ".") -> Any:
+        if str(path) == str(env):
+            loop = SimpleNamespace(name="petla", is_dir=loop_is_dir)
+            with scandir(path) as entries:
+                return nullcontext([loop, *entries])
+        return scandir(path)
+
+    monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+    monkeypatch.setattr(os, "scandir", scan)
+    result = _run("convert", str(env / "*" / "*.pdf"), "-e", "textlayer", "--json")
+
+    assert result.exit_code == 0, result.stdout
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
 
 
 def test_convert_windows_expands_recursive_glob(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:

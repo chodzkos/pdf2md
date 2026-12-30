@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fnmatch
 import glob
 import importlib
 import importlib.metadata
@@ -256,13 +257,18 @@ def _is_literal_file(pattern: str) -> bool:
 
 
 def _expand_pattern(pattern: str, *, recursive: bool) -> list[str]:
-    directory = os.path.dirname(pattern) or os.curdir
+    directory, basename = os.path.split(pattern)
     try:
         if not glob.has_magic(pattern) or _is_literal_file(pattern):
             return [pattern]
-        # glob pomija błędy listowania. Sprawdź tylko katalog podany wprost.
+        # glob ukrywa błędy listowania, więc dopasuj nazwy z tego samego odczytu.
         if not glob.has_magic(directory):
-            os.listdir(directory)
+            names = os.listdir(directory or os.curdir)
+            if not (recursive and basename == "**"):
+                if not basename.startswith("."):
+                    names = [name for name in names if not name.startswith(".")]
+                matches = fnmatch.filter(names, basename)
+                return sorted(os.path.join(directory, name) for name in matches)
     except (FileNotFoundError, NotADirectoryError):
         return []
     except OSError as exc:

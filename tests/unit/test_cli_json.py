@@ -397,6 +397,37 @@ def test_convert_denied_listing_stops_before_conversion(env: Path) -> None:
     assert not list(env.rglob("*.md"))
 
 
+def test_convert_lists_glob_directory_once(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    directory = env / "z"
+    directory.mkdir()
+    second = _copy(TEXT_PDF, directory / "extra.pdf")
+    listings = 0
+
+    # glob używa scandir. Po pierwszym odczycie znika prawo do listowania, nie do plików.
+    def list_once(original: Any) -> Any:
+        def guarded(path: Any = ".") -> Any:
+            nonlocal listings
+            if str(path) == str(directory):
+                listings += 1
+                if listings > 1:
+                    raise PermissionError(errno.EACCES, "Permission denied", path)
+            return original(path)
+
+        return guarded
+
+    monkeypatch.setattr(os, "listdir", list_once(os.listdir))
+    monkeypatch.setattr(os, "scandir", list_once(os.scandir))
+    result = _run("convert", str(first), str(directory / "*.pdf"), "-e", "textlayer", "--json")
+
+    assert result.exit_code == 0, result.stdout
+    data = _payload(result)["data"]
+    assert data["summary"]["total"] == 2
+    assert [entry["input"] for entry in data["files"]] == [str(first), str(second)]
+    assert first.with_suffix(".md").is_file() and second.with_suffix(".md").is_file()
+    assert listings == 1
+
+
 @pytest.mark.parametrize("missing", [True, False])
 def test_convert_ignores_unmatched_glob(env: Path, missing: bool) -> None:
     first = _copy(TEXT_PDF, env / "r1.pdf")
@@ -533,6 +564,23 @@ def test_convert_windows_argv_preserves_brackets(
 
     assert pdf.with_suffix(".md").is_file()
     assert not (env / "r1.md").exists()
+
+
+@pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize("option", ["-o", "--output-dir"])
+def test_convert_windows_preserves_output_brackets(
+    env: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "r.pdf")
+    output = env / "out[1]"
+    (env / "out1").mkdir()
+    args = ["pdf2md", "convert", str(pdf), "-e", "textlayer", option, str(output)]
+    monkeypatch.setattr("sys.argv", args)
+
+    cli(standalone_mode=False)
+
+    assert (output / "r.md").is_file()
+    assert not (env / "out1" / "r.md").exists()
 
 
 @pytest.mark.usefixtures("windows_argv")

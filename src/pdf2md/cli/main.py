@@ -322,6 +322,27 @@ def _resolve_output_paths(
     return {path: path.with_suffix(".md") for path in files}
 
 
+def _reject_output_collisions(output_paths: dict[Path, Path]) -> None:
+    """Dwa wejścia nie mogą trafić do jednego pliku wynikowego."""
+    if len(output_paths) < 2:
+        return
+    # Domyślnie Windows i macOS nie rozróżniają wielkości liter w nazwach plików.
+    ignore_case = platform.system() in {"Windows", "Darwin"}
+    owners: dict[str, Path] = {}
+    for source, target in output_paths.items():
+        # os.replace podmienia ostatni człon, więc rozwijamy dowiązania tylko w katalogu.
+        key = os.path.join(os.path.realpath(target.parent), target.name)
+        if ignore_case:
+            key = key.casefold()
+        if key in owners:
+            raise CliUsageError(
+                f"Pliki {owners[key]} i {source} mają ten sam plik wynikowy: {target}. "
+                "Zmień nazwę jednego z plików albo wybierz osobne katalogi wyjściowe.",
+                "usage_error",
+            )
+        owners[key] = source
+
+
 def _reject_retired_engine(engine_name: str) -> None:
     """Usunięty silnik → błąd użycia z zamiennikiem; nigdy cicha podmiana innym silnikiem."""
     message = retired_engine_cli_message(engine_name)
@@ -1099,8 +1120,16 @@ class _CliGroup(JsonAwareGroup):
 def cli(ctx: click.Context) -> None:
     """Konwerter PDF do Markdown z obsługą wielu silników i modeli LLM."""
     ctx.ensure_object(dict)
+    # `convert` inicjalizuje się sam, dopiero po sprawdzeniu wejść i kolizji wyników:
+    # błąd użycia nie może zostawić katalogu logs/ ani domyślnego configu.
+    if ctx.invoked_subcommand != "convert":
+        _initialize_cli(ctx, ctx.invoked_subcommand)
+
+
+def _initialize_cli(ctx: click.Context, command: str | None) -> Settings:
+    """Logowanie, config i rejestry; ustawienia trafiają do wspólnego ``ctx.obj``."""
     try:
-        settings = _startup(verbose=False, command=ctx.invoked_subcommand)
+        settings = _startup(verbose=False, command=command)
     except ValidationError as exc:
         # Bez śladu wyjątku: tekst ValidationError zawiera `input_value`, czyli np. adres
         # local_llm_url z danymi logowania — pokazujemy tylko pole i powód.
@@ -1116,6 +1145,7 @@ def cli(ctx: click.Context) -> None:
             settings.local_llm_api_key,
         ],
     )
+    return settings
 
 
 @cli.command()
@@ -1190,9 +1220,22 @@ def convert(
     (w tym pusty wynik: empty_output), 2 — błąd użycia.
     """
     out = _human_console(json_mode)
+    input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
+    if not input_files:
+        raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
+
+    missing = [str(path) for path in input_files if not path.exists()]
+    if missing:
+        raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
+    _validate_input_formats(input_files)
+
+    output_paths = _resolve_output_paths(input_files, output, output_dir)
+    _reject_output_collisions(output_paths)
+
+    # Dopiero teraz pierwsze zapisy: logs/ i domyślny config.
+    settings = _initialize_cli(ctx, "convert")
     if verbose:
         setup_logging(verbose=True)
-    settings: Settings = ctx.obj["settings"]
     conversion_profile = _load_conversion_profile(profile_name) if profile_name else None
     engine_name = engine or _profile_value(conversion_profile, "engine") or settings.default_engine
     selected_engine = _select_engine(engine_name)
@@ -1214,16 +1257,6 @@ def convert(
     llm_model = llm_model or _profile_value(conversion_profile, "llm_model")
     llm_mode = llm_mode or _profile_value(conversion_profile, "llm_mode") or "none"
     selected_epub_backend = epub_backend or settings.epub_backend
-    input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
-    if not input_files:
-        raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
-
-    missing = [str(path) for path in input_files if not path.exists()]
-    if missing:
-        raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
-    _validate_input_formats(input_files)
-
-    output_paths = _resolve_output_paths(input_files, output, output_dir)
 
     # Dostępność i dostawca korekty liczone dla TEGO wywołania (profil + jawne flagi).
     scan_profile = cast("dict[str, object] | None", scan_kwargs.get("profile"))

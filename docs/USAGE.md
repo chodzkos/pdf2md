@@ -9,6 +9,12 @@ nasłuchuje tylko lokalnie. [Instalacja, przykłady żądań i zabezpieczenia](A
 Pod adresem usługi działa też [aplikacja w przeglądarce](API.md#aplikacja-w-przeglądarce-pwa),
 przygotowana pod telefon.
 
+## Serwer MCP (`pdf2md mcp`)
+
+Klient MCP uruchamia `pdf2md mcp` przez stdio. Narzędzia pozwalają sprawdzić PDF, wybrać silnik,
+wysłać dokument do kolejki i pobrać wynik bez czekania na konwersję w jednym wywołaniu.
+[Konfiguracja i przykładowa kolejność wywołań](MCP.md).
+
 ## PDF z warstwą tekstu (CLI)
 
 Jeśli wynikiem ma być przeszukiwalny PDF zamiast Markdownu, zainstaluj dodatek

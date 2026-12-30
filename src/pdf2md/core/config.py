@@ -152,6 +152,17 @@ vlm_endpoint_det_boxes = ""
 # Motyw GUI: auto (śledzi system), light, dark. Most do kitowego ThemeManager.
 theme = "auto"
 
+[mcp]
+# Serwer MCP (`pdf2md mcp`): adres usługi `pdf2md serve` i jej token (PDF2MD_SERVE_TOKEN usługi).
+pdf2md_api_url = "http://127.0.0.1:8642"
+pdf2md_api_token = ""
+# Limit czasu całego wywołania narzędzia, w sekundach (1-8).
+mcp_timeout = 5.0
+# Najwięcej znaków podglądu w job_result (0 = bez podglądu, najwyżej 20000).
+mcp_preview_chars = 2000
+# Katalog (ścieżka bezwzględna) na pobrane wyniki; pusty = prywatny katalog tymczasowy.
+mcp_output_dir = ""
+
 [api_keys]
 # Klucze API — bezpieczniej trzymać w .env, tu tylko fallback
 anthropic_api_key = ""
@@ -426,6 +437,82 @@ class Settings(BaseSettings):
 
     # GUI — most do kitowego ThemeManager (klucz "theme": auto/light/dark)
     theme: str = "auto"
+
+    # Serwer MCP (`pdf2md mcp`, E17): klient API usługi `pdf2md serve`.
+    pdf2md_api_url: str = "http://127.0.0.1:8642"
+    # Sekret: nagłówek Authorization, nigdy adres; poza repr(), żeby nie trafił do logów.
+    pdf2md_api_token: str = Field(default="", repr=False)
+    mcp_timeout: float = 5.0  # limit całego wywołania narzędzia, w sekundach (1-8)
+    mcp_preview_chars: int = 2000  # najwięcej znaków podglądu w job_result
+    mcp_output_dir: str = ""  # "" = prywatny katalog tymczasowy
+
+    @field_validator("pdf2md_api_url")
+    @classmethod
+    def validate_pdf2md_api_url(cls, value: str) -> str:
+        """Adres usługi: samo http(s)://host[:port], opcjonalnie z końcówką /api.
+
+        Bez danych logowania, parametrów i jakiejkolwiek innej ścieżki; zapisywane jest samo
+        origin (klient sam dodaje ``/api/…``).
+        """
+        from urllib.parse import urlsplit
+
+        normalized = value.strip()
+        message = "pdf2md_api_url musi mieć postać http(s)://host[:port] (opcjonalnie z /api)"
+        if any(ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in normalized):
+            raise ValueError(message)  # znaki, które parsery adresów traktują różnie
+        try:
+            parts = urlsplit(normalized)
+            _ = parts.port  # niepoprawny port → ValueError
+        except ValueError as exc:
+            raise ValueError(message) from exc
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            raise ValueError(message)
+        if parts.username is not None or parts.password is not None:
+            raise ValueError(
+                "pdf2md_api_url nie może zawierać danych logowania — token ustaw w pdf2md_api_token"
+            )
+        if parts.query or parts.fragment or "?" in normalized or "#" in normalized:
+            raise ValueError("pdf2md_api_url nie może zawierać parametrów (?…) ani fragmentu (#…)")
+        if parts.path not in {"", "/", "/api", "/api/"}:
+            raise ValueError(
+                "pdf2md_api_url nie może zawierać ścieżki innej niż /api — "
+                "podaj sam adres http(s)://host[:port]"
+            )
+        # Bez parametrów i fragmentu ścieżka jest końcem adresu: zostaje samo origin.
+        return normalized[: len(normalized) - len(parts.path)]
+
+    @field_validator("pdf2md_api_token")
+    @classmethod
+    def validate_pdf2md_api_token(cls, value: str) -> str:
+        """Token jako jedna wartość nagłówka: drukowalne ASCII bez spacji w środku."""
+        normalized = value.strip()
+        if not all(33 <= ord(char) <= 126 for char in normalized):
+            raise ValueError("pdf2md_api_token może zawierać tylko drukowalne znaki ASCII")
+        return normalized
+
+    @field_validator("mcp_timeout")
+    @classmethod
+    def validate_mcp_timeout(cls, value: float) -> float:
+        """Narzędzie MCP ma wracać w kilka sekund."""
+        if not 1 <= value <= 8:
+            raise ValueError("mcp_timeout musi być w zakresie 1-8 sekund")
+        return value
+
+    @field_validator("mcp_preview_chars")
+    @classmethod
+    def validate_mcp_preview_chars(cls, value: int) -> int:
+        if not 0 <= value <= 20000:
+            raise ValueError("mcp_preview_chars musi być w zakresie 0-20000")
+        return value
+
+    @field_validator("mcp_output_dir")
+    @classmethod
+    def validate_mcp_output_dir(cls, value: str) -> str:
+        """Pusty albo ścieżka bezwzględna (katalog roboczy procesu MCP jest przypadkowy)."""
+        normalized = value.strip()
+        if normalized and not Path(normalized).expanduser().is_absolute():
+            raise ValueError("mcp_output_dir musi być pusty albo być ścieżką bezwzględną")
+        return normalized
 
     @field_validator("marker_mode")
     @classmethod
@@ -735,6 +822,12 @@ def save_settings(settings: Settings) -> None:
         f"vlm_endpoint_det_boxes = {_toml_str(settings.vlm_endpoint_det_boxes)}\n",
         "\n[ui]\n",
         f"theme = {_toml_str(settings.theme)}\n",
+        "\n[mcp]\n",
+        f"pdf2md_api_url = {_toml_str(settings.pdf2md_api_url)}\n",
+        f"pdf2md_api_token = {_toml_str(settings.pdf2md_api_token)}\n",
+        f"mcp_timeout = {settings.mcp_timeout}\n",
+        f"mcp_preview_chars = {settings.mcp_preview_chars}\n",
+        f"mcp_output_dir = {_toml_str(settings.mcp_output_dir)}\n",
         "\n[api_keys]\n",
         f"anthropic_api_key = {_toml_str(settings.anthropic_api_key)}\n",
         f"openai_api_key = {_toml_str(settings.openai_api_key)}\n",

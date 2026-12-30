@@ -18,16 +18,23 @@ _SCAN_IMAGE_SHARE = 0.5
 _Rect = tuple[float, float, float, float]
 
 
-def _is_marginal_text(blocks: list[Any], footer_top: float) -> bool:
-    """Czy niepuste bloki tekstu to najwyżej kilka słów albo sama stopka."""
-    if all(block[1] >= footer_top for block in blocks):
-        return True
+def _is_marginal_text(blocks: list[Any], page: Any) -> bool:
+    """Czy niepuste bloki tekstu to najwyżej kilka słów albo sama stopka wyświetlanej strony."""
     chars = 0
     for block in blocks:  # koniec zaraz po przekroczeniu progu
         chars += sum(not char.isspace() for char in block[4])
         if chars > _MARGINAL_TEXT_CHARS:
-            return False
-    return True
+            break
+    else:
+        return True
+    # Ramki bloków są w nieobróconych współrzędnych treści, a stopka to dół strony
+    # wyświetlanej (page.rect), więc przy obrocie ramki przechodzą przez macierz obrotu.
+    footer_top = (1 - _FOOTER_SHARE) * page.rect.height
+    if not page.rotation:
+        return all(block[1] >= footer_top for block in blocks)
+    pymupdf = importlib.import_module("pymupdf")
+    matrix = page.rotation_matrix
+    return all((pymupdf.Rect(block[:4]) * matrix).y0 >= footer_top for block in blocks)
 
 
 def _union_area_reaches(rects: Collection[_Rect], threshold: float) -> bool:
@@ -57,6 +64,7 @@ def _is_scan_page(page: Any) -> bool:
     Pełna warstwa tekstowa (także na tle skanu) kończy sprawdzenie bez czytania obrazów.
     Bloki tekstu i ramki obrazów (``get_image_info()``, bez pikseli i skrótów) są w
     nieobróconych współrzędnych treści. Liczy się pole sumy ramek przyciętych do strony.
+    Stopka to dolne 10% strony wyświetlanej, czyli po obrocie.
     """
     blocks = [block for block in page.get_text("blocks") if block[6] == 0 and block[4].strip()]
     if not blocks:
@@ -65,7 +73,7 @@ def _is_scan_page(page: Any) -> bool:
     if page.rotation % 180:  # page.rect uwzględnia obrót, współrzędne treści — nie
         width, height = height, width
     threshold = _SCAN_IMAGE_SHARE * width * height
-    if threshold <= 0 or not _is_marginal_text(blocks, (1 - _FOOTER_SHARE) * height):
+    if threshold <= 0 or not _is_marginal_text(blocks, page):
         return False
     rects: set[_Rect] = set()  # ten sam obraz narysowany wielokrotnie liczy się raz
     for image in page.get_image_info():

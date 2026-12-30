@@ -674,10 +674,19 @@ Box = tuple[int, int, int, int]
 PAGE_BOX: Box = (0, 0, 600, 800)
 PAGE_NUMBER = ((300, 780), "1")
 LONG_FOOTER = ((40, 780), "1234567890" * 12)  # 120 znaków bez spacji, w jednym wierszu
+# Ta sama stopka dla strony obróconej o 180°: współrzędne treści są sprzed obrotu, więc dół
+# wyświetlanej strony to ich góra, a tekst jest wstawiany do góry nogami.
+LONG_FOOTER_180 = ((560, 20), LONG_FOOTER[1])
 
 
-def _page_pdf(pymupdf: Any, images: list[Box], texts: list[tuple[tuple[int, int], str]]) -> bytes:
+def _page_pdf(
+    pymupdf: Any,
+    images: list[Box],
+    texts: list[tuple[tuple[int, int], str]],
+    rotation: int = 0,
+) -> bytes:
     """Prawdziwy PDF w pamięci: strona 600 x 800 z rozciągniętymi obrazami i podanym tekstem."""
+    assert rotation in (0, 180)
     with pymupdf.open() as doc:
         page = doc.new_page(width=PAGE_BOX[2], height=PAGE_BOX[3])
         for shade, box in enumerate(images, start=1):  # różne obrazy, nie kopie jednego
@@ -685,14 +694,19 @@ def _page_pdf(pymupdf: Any, images: list[Box], texts: list[tuple[tuple[int, int]
             pixmap.clear_with(60 * shade)
             page.insert_image(pymupdf.Rect(*box), pixmap=pixmap, keep_proportion=False)
         for point, text in texts:
-            page.insert_text(point, text, fontsize=7)
+            page.insert_text(point, text, fontsize=7, rotate=rotation)
+        if rotation:
+            page.set_rotation(rotation)
         content: bytes = doc.tobytes()
     with pymupdf.open(stream=content, filetype="pdf") as doc:
         (page,) = doc
-        assert (page.rect.width, page.rect.height, page.rotation) == (*PAGE_BOX[2:], 0)
+        assert (page.rect.width, page.rect.height, page.rotation) == (*PAGE_BOX[2:], rotation)
         assert page.get_text().split() == " ".join(text for _, text in texts).split()
         boxes = [tuple(round(value) for value in info["bbox"]) for info in page.get_image_info()]
         assert sorted(boxes) == sorted(images)
+        if rotation:
+            blocks = [block for block in page.get_text("blocks") if block[6] == 0]
+            assert blocks and all(block[3] <= 0.1 * page.rect.height for block in blocks)
     return content
 
 
@@ -705,6 +719,10 @@ FOOTER_SCANS = [
     ),
     # Obraz na całą stronę; jedynym tekstem jest długa stopka (ponad 100 znaków).
     pytest.param(lambda pymupdf: _page_pdf(pymupdf, [PAGE_BOX], [LONG_FOOTER]), id="dluga-stopka"),
+    pytest.param(
+        lambda pymupdf: _page_pdf(pymupdf, [PAGE_BOX], [LONG_FOOTER_180], rotation=180),
+        id="dluga-stopka-180",
+    ),
 ]
 
 

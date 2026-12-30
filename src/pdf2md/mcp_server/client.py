@@ -16,10 +16,12 @@ Zasady:
   jest sprawdzany przed zbudowaniem adresu.
 - **Błędy:** klient MCP dostaje stałe opisy. Treść odpowiedzi usługi, tekst wyjątków,
   adresy i token nie trafiają do komunikatów.
-- **Wynik:** zapisywany strumieniowo do nowego pliku (``mkstemp``: prawa 0600, nigdy nie
-  nadpisuje), a do odpowiedzi trafia najwyżej ustawiona liczba znaków podglądu. Plik tworzy,
-  zapisuje, zamyka i — po błędzie albo limicie czasu — usuwa jeden wątek; wywołanie nie czeka
-  na zawieszony dysk.
+- **Wynik:** zapisywany strumieniowo do nowego pliku roboczego ``.part`` (``mkstemp``: prawa
+  0600), a nazwę z rozszerzeniem formatu dostaje dopiero po zapisaniu całości i zamknięciu —
+  bez zastępowania istniejącego pliku. Do odpowiedzi trafia najwyżej ustawiona liczba znaków
+  podglądu. Plik tworzy, zapisuje, zamyka, publikuje i — po błędzie albo limicie czasu —
+  usuwa jeden wątek; wywołanie nie czeka na zawieszony dysk. Błąd zapisu lokalnego to stały
+  opis bez ścieżki.
 """
 
 from __future__ import annotations
@@ -114,6 +116,9 @@ _NO_ENGINE = (
     "Usługa nie ma dostępnego lokalnego silnika dla tego dokumentu (skan lub obraz wymaga "
     "OCR). Wybierz silnik jawnie — listę podaje list_engines."
 )
+_SAVE_FAILED = "Nie można zapisać wyniku. Sprawdź katalog mcp_output_dir i uprawnienia do zapisu."
+#: Rozszerzenie pliku roboczego: niedokończony wynik nie wygląda jak gotowy dokument.
+_PART = ".part"
 
 _WINDOWS = os.name == "nt"
 
@@ -300,11 +305,14 @@ class _Preview:
 class _ResultWriter:
     """Zapis wyniku w jednym wątku roboczym — jedynym właścicielu pliku.
 
-    Wątek tworzy plik (``mkstemp``), zapisuje porcje z kolejki, zamyka go i czeka na decyzję
-    ``settle``: plik zostaje albo wątek go usuwa. Pętla zdarzeń podaje po jednej porcji i czeka
-    na jej potwierdzenie, więc pobieranie nie wyprzedza dysku, a anulowanie (limit czasu) nie
-    czeka na dysk: ``settle(keep=False)`` wraca od razu, a wątek sprząta, gdy skończy bieżącą
-    operację.
+    Wątek tworzy plik roboczy ``.part`` (``mkstemp``), zapisuje porcje z kolejki, zamyka go,
+    nadaje mu nazwę z rozszerzeniem formatu (bez zastępowania istniejącego pliku) i czeka na
+    decyzję ``settle``: plik zostaje albo wątek go usuwa. Usuwa wyłącznie nazwy, które sam
+    utworzył. Pętla zdarzeń podaje po jednej porcji i czeka na jej potwierdzenie, więc
+    pobieranie nie wyprzedza dysku, a anulowanie (limit czasu) nie czeka na dysk:
+    ``settle(keep=False)`` wraca od razu, a wątek sprząta, gdy skończy bieżącą operację.
+    Błąd dysku (``OSError``, także przy tworzeniu katalogu) wraca jako ``McpError`` ze stałym
+    opisem.
     """
 
     def __init__(self, directory: Callable[[], Path], prefix: str) -> None:
@@ -314,7 +322,7 @@ class _ResultWriter:
         self._done = asyncio.Event()  # potwierdzenie wątku: porcja obsłużona albo błąd
         self._settled = threading.Event()
         self._keep = False
-        self._path = ""  # ustawia wątek po zamknięciu pliku
+        self._path = ""  # ustawia wątek po opublikowaniu pliku pod nazwą docelową
         self._error: BaseException | None = None
 
     def start(self, suffix: str) -> None:
@@ -330,7 +338,7 @@ class _ResultWriter:
         self._check()
 
     async def finish(self) -> str:
-        """Koniec danych: czeka na zamknięcie pliku i zwraca jego ścieżkę."""
+        """Koniec danych: czeka na zamknięcie i opublikowanie pliku, zwraca jego ścieżkę."""
         await self.write(None)
         return self._path
 
@@ -349,13 +357,18 @@ class _ResultWriter:
             self._loop.call_soon_threadsafe(self._done.set)
 
     def _run(self, suffix: str) -> None:
-        """Wątek: wszystkie operacje dyskowe. Błąd trafia do pętli, nigdy poza wątek."""
-        name: str | None = None
+        """Wątek: wszystkie operacje dyskowe. Błąd trafia do pętli, nigdy poza wątek.
+
+        ``suffix`` to rozszerzenie nazwy docelowej (``.md``, ``.pdf``…); do końca zapisu plik
+        ma rozszerzenie ``.part``.
+        """
+        owned: list[str] = []  # nazwy utworzone przez ten wątek; tylko je wolno mu usunąć
         try:
             # mkstemp: nowy plik o losowej nazwie, prawa 0600, nigdy nie nadpisuje istniejącego.
-            descriptor, name = tempfile.mkstemp(
-                prefix=self._prefix, suffix=suffix, dir=self._directory()
+            descriptor, work = tempfile.mkstemp(
+                prefix=self._prefix, suffix=_PART, dir=self._directory()
             )
+            owned.append(work)
             try:
                 handle = os.fdopen(descriptor, "wb")
             except BaseException:
@@ -366,15 +379,32 @@ class _ResultWriter:
                     handle.write(chunk)
                     self._notify()
             if not self._settled.is_set():
-                self._path = str(Path(name).resolve())
+                # Całość zapisana i zamknięta: nazwa docelowa pojawia się jednym krokiem.
+                # Zajęta nazwa to błąd (FileExistsError) — cudzy plik zostaje nietknięty.
+                final = work.removesuffix(_PART) + suffix
+                if _WINDOWS:
+                    os.rename(work, final)  # Windows: rename nie zastępuje istniejącego pliku
+                    owned[:] = [final]
+                else:
+                    os.link(work, final)  # POSIX: rename by zastąpił; link odmawia
+                    owned.append(final)
+                    os.unlink(work)
+                    owned.remove(work)
+                self._path = str(Path(final).resolve())
                 self._notify()
                 self._settled.wait()  # decyzja pętli: wynik oddany albo wywołanie przerwane
+        except OSError as exc:
+            # Tylko nazwa typu: tekst wyjątku zawiera ścieżkę.
+            logger.warning("MCP: błąd zapisu wyniku ({})", type(exc).__name__)
+            self._error = McpError(_SAVE_FAILED)
+            self._notify()
         except BaseException as exc:
             self._error = exc
             self._notify()
-        if name is not None and not (self._keep and self._error is None):
-            with suppress(OSError):  # także anulowanie i limit czasu: bez niedokończonego pliku
-                os.unlink(name)
+        if not (self._keep and self._error is None):
+            for name in owned:  # także anulowanie i limit czasu, również w trakcie publikacji
+                with suppress(OSError):
+                    os.unlink(name)
 
 
 def _clip(value: object) -> str | None:

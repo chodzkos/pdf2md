@@ -864,6 +864,53 @@ def test_job_result_na_wolnym_dysku_nie_blokuje_petli_i_konczy_sie_limitem(
     assert not list(cfg.output_dir.glob("*"))  # niedokończony plik usunięty
 
 
+def test_job_result_w_trakcie_zapisu_nie_wystawia_pliku_z_koncowym_rozszerzeniem(
+    tmp_path: Path,
+) -> None:
+    """Niedokończony wynik nie może wyglądać jak gotowy PDF: nazwa końcowa dopiero po zapisie."""
+    first, second = b"%PDF-1.7\n".ljust(65536, b"a"), b"b" * 1024 + b"%%EOF\n"
+    during: list[list[str]] = []
+
+    async def two_chunks() -> AsyncIterator[bytes]:
+        yield first
+        # Klient prosi o drugą porcję dopiero, gdy wątek zapisu potwierdził pierwszą.
+        during.append(sorted(path.name for path in cfg.output_dir.iterdir()))
+        yield second
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"Content-Type": "application/pdf"}, content=two_chunks()
+        )
+
+    api, cfg = _api(FakeApi(handler), tmp_path)
+
+    result = _run(api.job_result(JOB_ID, format="pdf"))
+
+    saved = Path(result["path"])
+    assert len(during) == 1 and len(during[0]) == 1  # w trakcie: sam plik roboczy
+    assert not during[0][0].lower().endswith(".pdf") and during[0][0] != saved.name
+    assert [path.name for path in cfg.output_dir.iterdir()] == [saved.name]  # po sukcesie
+    assert saved.parent == cfg.output_dir and saved.suffix == ".pdf"
+    assert saved.read_bytes() == first + second
+    assert result["size_bytes"] == len(first) + len(second) and result["format"] == "pdf"
+
+
+def test_job_result_zwykly_plik_zamiast_katalogu_wynikow_daje_opis_bez_sciezki(
+    tmp_path: Path,
+) -> None:
+    api, cfg, _ = _result_api(tmp_path, b"# A\n")
+    assert cfg.output_dir is not None
+    occupied = b"to nie jest katalog\n"
+    cfg.output_dir.write_bytes(occupied)
+
+    with pytest.raises(McpError, match="mcp_output_dir") as caught:
+        _run(api.job_result(JOB_ID))
+
+    assert str(tmp_path) not in str(caught.value)
+    assert cfg.output_dir.is_file() and cfg.output_dir.read_bytes() == occupied
+    assert [path.name for path in tmp_path.iterdir()] == [cfg.output_dir.name]
+
+
 # ── Zgodność z prawdziwą aplikacją API (w procesie, bez sieci i bez wykonawcy) ──
 
 

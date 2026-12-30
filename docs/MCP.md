@@ -57,7 +57,8 @@ mcp_output_dir = ""
    dokumentu. Z PyMuPDF używa [detekcji usługi](API.md#zlecenia-i-wyniki); z samym dodatkiem
    `mcp` używa pypdf. W tym drugim przypadku nawet sam numer strony albo stopka może
    oznaczać stronę tekstową, więc skan wygląda jak PDF z tekstem. `recommended_engine`
-   jest wtedy tylko orientacyjny — `inspect` niczego nie wysyła i o niczym nie przesądza.
+   jest wtedy tylko wskazówką — `inspect` niczego nie wysyła i o niczym nie przesądza,
+   a przy `engine="auto"` o silniku zdecyduje usługa.
 2. `list_engines()` — sprawdź klucze silników usługi. Do konwersji nadają się te z `allowed`
    i `available` równymi `true`, a do skanów także z `ocr: true`.
 3. `convert_start(path, format="md")` — **wysyła zawartość pliku** do usługi, bez nazwy
@@ -66,9 +67,10 @@ mcp_output_dir = ""
    `docling`, `mineru`), a dla skanów i obrazów tylko te z OCR:
    - Dla obrazu i dla PDF rozpoznanego przez PyMuPDF proces MCP dobiera silnik sam
      i wysyła konkretny klucz, żeby nie czekać na ponowną detekcję w usłudze.
-   - Dla PDF rozpoznanego przez pypdf wybór zostaje usłudze: proces wysyła `engine=auto`,
-     a usługa rozpoznaje typ własną detekcją, która bierze pod uwagę również powierzchnię
-     obrazów i położenie tekstu.
+   - Dla PDF bez lokalnego PyMuPDF (sam dodatek `mcp`) o silniku decyduje usługa: proces
+     nie rozpoznaje typu ani nie pyta o silniki, tylko wysyła `engine=auto`, a usługa
+     rozpoznaje typ własną detekcją, która bierze pod uwagę również powierzchnię obrazów
+     i położenie tekstu.
    - Gdy dokument wymaga OCR, a usługa nie ma dozwolonego i dostępnego lokalnego silnika
      z OCR, wywołanie kończy się błędem i zadanie nie powstaje. Sprawdź wtedy w `list_engines`,
      czy silnik z OCR jest dozwolony i dostępny. Jawny wybór silnika omija automatyczny dobór:

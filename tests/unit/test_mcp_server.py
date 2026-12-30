@@ -567,6 +567,7 @@ def test_convert_start_wysyla_same_bajty_bez_sciezki(tmp_path: Path, engine: str
 def test_convert_start_dobiera_silnik_lokalnie_zamiast_auto(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(mcp_client, "_has_pymupdf", lambda: True)
     monkeypatch.setattr(mcp_client, "_detect", _detected("scanned", "pymupdf"))
     fake = FakeApi()
     api, _ = _api(fake, tmp_path)
@@ -601,6 +602,7 @@ def test_podmiana_pliku_podczas_detekcji_przerywa_wywolanie(
                 swapped.append(False)
         return await real_detect(*args, **kwargs)
 
+    monkeypatch.setattr(mcp_client, "_has_pymupdf", lambda: True)
     monkeypatch.setattr(mcp_client, "_detect", swapping)
     fake = FakeApi()
     api, _ = _api(fake, tmp_path)
@@ -622,6 +624,7 @@ def test_podmiana_pliku_podczas_detekcji_przerywa_wywolanie(
 def test_convert_start_bez_pasujacego_silnika_nie_wysyla_pliku(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(mcp_client, "_has_pymupdf", lambda: True)
     monkeypatch.setattr(mcp_client, "_detect", _detected("scanned", "pymupdf"))
     only_text = [ENGINES[0]]
     fake = FakeApi(lambda request: httpx.Response(200, json=only_text))
@@ -637,9 +640,20 @@ def test_convert_start_bez_pasujacego_silnika_nie_wysyla_pliku(
 def test_convert_start_z_detekcja_pypdf_zleca_dobor_usludze(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    """Reguła pypdf bierze skan ze stopką za tekst, więc o silniku decyduje usługa."""
+    """Reguła pypdf bierze skan ze stopką za tekst, więc o silniku decyduje usługa.
+
+    Przypadek zapasowy: PyMuPDF jest widoczny dla klienta, ale proces detekcji użył pypdf.
+    Nawet błąd listy silników nie zatrzymuje wtedy wysyłki.
+    """
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/engines":
+            return httpx.Response(503)
+        return FakeApi.default(request)
+
+    monkeypatch.setattr(mcp_client, "_has_pymupdf", lambda: True)
     monkeypatch.setattr(mcp_client, "_detect", _detected(kind, "pypdf"))
-    fake = FakeApi()
+    fake = FakeApi(handler)
     api, _ = _api(fake, tmp_path)
 
     _run(api.convert_start(str(TEXT_PDF)))
@@ -648,6 +662,29 @@ def test_convert_start_z_detekcja_pypdf_zleca_dobor_usludze(
     assert (request.method, request.url.path) == ("POST", "/api/jobs")
     assert request.url.params["engine"] == "auto"
     assert fake.bodies[-1] == TEXT_PDF.read_bytes()
+
+
+def test_convert_start_bez_pymupdf_pomija_detekcje_i_liste_silnikow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regresja: bez PyMuPDF klient i tak zleci dobór usłudze, więc nie wykrywa typu PDF
+    i nie pobiera listy silników."""
+
+    async def detect(path: str, limit: float) -> dict[str, Any]:
+        pytest.fail("detekcja bez PyMuPDF jest zbędna")
+
+    # Jak instalacja z samym dodatkiem „mcp”: importlib.util.find_spec("pymupdf") zwraca None.
+    monkeypatch.setitem(sys.modules, "pymupdf", None)
+    monkeypatch.setattr(mcp_client, "_detect", detect)
+    fake = FakeApi()
+    api, _ = _api(fake, tmp_path)
+
+    job = _run(api.convert_start(str(TEXT_PDF)))
+
+    assert [(r.method, r.url.path) for r in fake.requests] == [("POST", "/api/jobs")]
+    assert fake.requests[0].url.params["engine"] == "auto"
+    assert fake.bodies == [TEXT_PDF.read_bytes()]
+    assert job["id"] == JOB_ID
 
 
 def test_convert_start_pdf_przyjmuje_tylko_pdf_i_nie_wysyla_silnika(tmp_path: Path) -> None:
@@ -1065,8 +1102,9 @@ def test_klient_mcp_rozmawia_z_prawdziwym_api(tmp_path: Path) -> None:
 def real_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Serwer MCP nad prawdziwym API, kolejką i silnikiem PyMuPDF4LLM bez OCR.
 
-    Tylko klient MCP rozpoznaje typ PDF regułą pypdf (jak instalacja z samym dodatkiem
-    ``mcp``); usługa używa swojej detekcji. Bez sieci, OCR i modeli.
+    Tylko klient MCP zachowuje się jak bez PyMuPDF (instalacja z samym dodatkiem ``mcp``):
+    nie wykrywa typu PDF i zleca dobór silnika usłudze, która używa swojej detekcji.
+    Bez sieci, OCR i modeli.
     """
     pymupdf = pytest.importorskip("pymupdf")
     pytest.importorskip("fastapi")
@@ -1080,10 +1118,7 @@ def real_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNames
         pytest.skip("PyMuPDF >= 2.2 nie jest zainstalowany")
     monkeypatch.setattr(PyMuPDF4LLMEngine, "supports_ocr", property(lambda self: False))
 
-    async def detect(path: str, limit: float) -> dict[str, Any]:
-        return pypdf_type(path) | {"detector": "pypdf"}
-
-    monkeypatch.setattr(mcp_client, "_detect", detect)
+    monkeypatch.setattr(mcp_client, "_has_pymupdf", lambda: False)
     root = tmp_path / "dane"
     store = JobStore(root / "jobs.sqlite3")
     runner = ResultRunner(

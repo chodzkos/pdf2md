@@ -107,9 +107,10 @@ def build_server(
             Field(
                 description=(
                     "auto (domyślnie, zalecane) dobiera lokalny silnik według typu dokumentu, "
-                    "dla skanów i obrazów tylko z OCR; gdy typ PDF rozpoznaje uproszczona "
-                    "reguła pypdf, silnik dobiera usługa. Gdy auto trafia na dokument wymagający "
-                    "OCR (skan, obraz), a silnika z OCR brak, to błąd i zadanie nie powstaje; "
+                    "dla skanów i obrazów tylko z OCR; dla PDF bez lokalnego PyMuPDF o silniku "
+                    "decyduje usługa, a inspect to tylko wskazówka. Gdy auto trafia na dokument "
+                    "wymagający OCR (skan, obraz), a silnika z OCR brak, to błąd i zadanie nie "
+                    "powstaje; "
                     "dokumentów tekstowych to nie dotyczy. Jawny klucz z list_engines omija tę "
                     "detekcję — silnik bez OCR może pominąć treść skanu, więc podawaj go tylko "
                     "na życzenie użytkownika."

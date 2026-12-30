@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import importlib.util
 import json
 import os
 import queue
@@ -246,6 +247,11 @@ def _close_quietly(handle: BinaryIO) -> None:
     """Zamknięcie uchwytu w wątku po anulowaniu wywołania: błędu nie ma już komu zgłosić."""
     with suppress(OSError):
         handle.close()
+
+
+def _has_pymupdf() -> bool:
+    """Czy klient ma PyMuPDF — sprawdzane bez importowania biblioteki."""
+    return importlib.util.find_spec("pymupdf") is not None
 
 
 def _detect_command(path: str) -> list[str]:
@@ -638,6 +644,25 @@ class PdfApi:
         """Jak w usłudze: bez OCR obejdzie się tylko PDF z tekstem na każdej stronie."""
         return found is None or found["type"] != "native"
 
+    async def _auto_engine(self, handle: BinaryIO, path: str, is_pdf: bool) -> str:
+        """Silnik dla ``engine=auto``: klucz dobrany lokalnie albo ``auto`` (dobiera usługa)."""
+        if is_pdf and not await asyncio.to_thread(_has_pymupdf):
+            # Bez PyMuPDF zostaje reguła pypdf, która bierze skan ze stopką za tekst: silnik
+            # dobiera usługa swoją detekcją, więc lokalna detekcja i lista silników są zbędne.
+            return AUTO
+        found, rows = await self._survey(handle, path, is_pdf)
+        if found is not None and found["detector"] == "pypdf":
+            # PyMuPDF jest, ale proces detekcji go nie załadował: jak wyżej, dobiera usługa.
+            return AUTO
+        if isinstance(rows, McpError):
+            raise rows
+        # PyMuPDF, obraz albo typ nierozpoznany (traktowany jak wymagający OCR): dobór lokalny,
+        # żeby odpowiedź na wysyłkę nie czekała na detekcję w usłudze (limit 20 s).
+        chosen = select_auto_engine(rows, lambda: self._needs_ocr(found))
+        if chosen is None:
+            raise McpError(_NO_ENGINE)
+        return chosen
+
     async def _inspect(self, path: str) -> dict[str, Any]:
         handle, size, suffix = await asyncio.to_thread(_open_document, path)
         is_pdf = suffix == ".pdf"
@@ -703,21 +728,7 @@ class PdfApi:
         try:
             if fmt != "pdf":
                 if automatic:
-                    found, rows = await self._survey(handle, path, suffix == ".pdf")
-                    if isinstance(rows, McpError):
-                        raise rows
-                    if found is not None and found["detector"] == "pypdf":
-                        # Reguła pypdf bierze skan ze stopką za tekst: silnik dobiera usługa
-                        # swoją detekcją (engine=auto), kosztem czekania na nią przy wysyłce.
-                        engine = AUTO
-                    else:
-                        # PyMuPDF, obraz albo typ nierozpoznany (traktowany jak wymagający OCR):
-                        # dobór lokalny, żeby odpowiedź na wysyłkę nie czekała na detekcję
-                        # w usłudze (limit 20 s).
-                        chosen = select_auto_engine(rows, lambda: self._needs_ocr(found))
-                        if chosen is None:
-                            raise McpError(_NO_ENGINE)
-                        engine = chosen
+                    engine = await self._auto_engine(handle, path, suffix == ".pdf")
                 params["engine"] = engine
             if lang is not None:
                 params["lang"] = lang

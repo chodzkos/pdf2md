@@ -164,6 +164,7 @@ Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_er
 `unsupported_input`, `unknown_engine`, `retired_engine` (silnik usunięty z pdf2md — komunikat
 podaje zamiennik), `invalid_profile`, `unknown_llm`, `password_required`,
 `ocr_required`, `empty_corpus`, `engine_unavailable`, `llm_unavailable`, `missing_dependency`,
+`io_error` (brak dostępu przy sprawdzaniu ścieżki wejściowej w `convert`),
 `conversion_failed`, `internal_error`, `interrupted`.
 
 `compare` kończy się kodem `1`, gdy co najmniej jeden uruchomiony silnik zakończył się błędem

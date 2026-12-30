@@ -8,7 +8,9 @@ więc dla skanu `tests/fixtures/test_scan.pdf` uczciwie zwraca pusty Markdown.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pypdf
@@ -337,6 +339,31 @@ def test_convert_expands_brackets_without_literal_file(env: Path, is_directory: 
     assert entry["input"] == str(pdf)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Wymaga uprawnień katalogów POSIX")
+def test_convert_denied_literal_path_does_not_select_neighbor(env: Path) -> None:
+    pdf = env / "archiwum[1]" / "raport.pdf"
+    neighbor = env / "archiwum1" / "raport.pdf"
+    pdf.parent.mkdir()
+    neighbor.parent.mkdir()
+    _copy(TEXT_PDF, pdf)
+    _copy(FIXTURES / "test_text_3pages.pdf", neighbor)
+
+    pdf.parent.chmod(0)
+    try:
+        if os.access(pdf.parent, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 000")
+        result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+    finally:
+        pdf.parent.chmod(0o700)
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert "Brak dostępu" in error["message"]
+    assert str(pdf) in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
 def test_convert_skips_glob_too_long_to_stat(env: Path) -> None:
     pdf = _copy(TEXT_PDF, env / "a.pdf")
     pattern = env / ("x" * 256 + "*.pdf")
@@ -349,6 +376,14 @@ def test_convert_skips_glob_too_long_to_stat(env: Path) -> None:
     assert pdf.with_suffix(".md").is_file()
 
 
+@pytest.fixture()
+def windows_argv(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Włącz rozwijanie sys.argv także w Click, bez zmiany os.name dla pathlib i pytest.
+    monkeypatch.setattr("click.core.os", SimpleNamespace(name="nt", environ=os.environ))
+    monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+
+
+@pytest.mark.usefixtures("windows_argv")
 @pytest.mark.parametrize("command", [["convert"], ["--", "convert"]])
 def test_convert_windows_argv_preserves_brackets(
     env: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
@@ -356,7 +391,6 @@ def test_convert_windows_argv_preserves_brackets(
     # CliRunner przekazuje gotową listę argumentów, więc omija rozwijanie sys.argv przez Click.
     pdf = _copy(TEXT_PDF, env / "r[1].pdf")
     _copy(TEXT_PDF, env / "r1.pdf")
-    monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
     monkeypatch.setenv("PDF_DIR", str(env))
     monkeypatch.setattr("sys.argv", ["pdf2md", *command, "$PDF_DIR/r[1].pdf", "-e", "textlayer"])
 
@@ -364,6 +398,25 @@ def test_convert_windows_argv_preserves_brackets(
 
     assert pdf.with_suffix(".md").is_file()
     assert not (env / "r1.md").exists()
+
+
+@pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize("positional", [True, False])
+def test_convert_windows_expansion_disabled(
+    env: Path, monkeypatch: pytest.MonkeyPatch, positional: bool
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "$PDFCASE.pdf")
+    neighbor = _copy(FIXTURES / "test_text_3pages.pdf", env / "neighbour.pdf")
+    monkeypatch.setenv("PDFCASE", "neighbour")
+    monkeypatch.setattr("sys.argv", ["pdf2md", "convert", str(pdf), "-e", "textlayer"])
+
+    if positional:
+        cli.main(None, None, None, False, False)
+    else:
+        cli.main(standalone_mode=False, windows_expand_args=False)
+
+    assert pdf.with_suffix(".md").is_file()
+    assert not neighbor.with_suffix(".md").exists()
 
 
 def test_convert_windows_expands_recursive_glob(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1508,6 +1561,7 @@ ENVELOPE_ERROR_CODES = {
     "ocr_required",
     "engine_unavailable",
     "llm_unavailable",
+    "io_error",
     "conversion_failed",
     "internal_error",
     "interrupted",

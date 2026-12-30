@@ -114,7 +114,8 @@
 
 ### Naprawione
 
-- **CLI: `pdf2md convert` (#147).** Istniejący plik ma pierwszeństwo przed wzorcem. Polecenie konwertuje `r[1].pdf` niezależnie od tego, czy obok leży `r1.pdf`. W Windows dotyczy to także wywołania `pdf2md -- convert`. Katalog, którego nazwa wygląda jak wzorzec, nie blokuje rozwinięcia tego wzorca. Przy rozwijaniu wzorców program pomija katalogi, których zawartości nie może wylistować.
+- **CLI: `pdf2md convert` (#147).** Istniejący plik ma pierwszeństwo przed wzorcem, także gdy nawiasy są w nazwie katalogu. Jeśli system odmawia dostępu przy sprawdzaniu `archiwum[1]/raport.pdf`, polecenie zwraca `io_error` (kod 1) zamiast konwertować `archiwum1/raport.pdf`. Gdy pliku nie ma albo pod tą nazwą istnieje katalog, program nadal rozwija wzorzec.
+  W Windows reguła dotyczy również `pdf2md -- convert`. Program rozwija wzorce tylko dla plików wejściowych, nie dla wartości opcji takich jak `-o` i `--output-dir`. Wywołanie `cli.main` respektuje `windows_expand_args=False` zarówno po nazwie, jak i pozycyjnie.
 
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).
 

@@ -8,6 +8,7 @@ import importlib.metadata
 import os
 import platform
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -232,12 +233,22 @@ def _engine_ocr(item: dict[str, object]) -> bool:
     return bool(engine.supports_ocr) if engine is not None else bool(item["ocr"])
 
 
+def _is_literal_file(pattern: str) -> bool:
+    # isfile() ukrywa też odmowę dostępu. Rozwinięcie wzorca mogłoby wtedy wybrać inny plik.
+    try:
+        return stat.S_ISREG(os.stat(pattern).st_mode)
+    except PermissionError as exc:
+        raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
+    except (OSError, ValueError):
+        # Wzorzec nie musi być prawidłową nazwą pliku (np. *.pdf w Windows).
+        return False
+
+
 def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        # Path.is_file() przed Pythonem 3.14 może zgłosić np. PermissionError zamiast False.
-        if glob.has_magic(pattern) and not os.path.isfile(pattern):
+        if glob.has_magic(pattern) and not _is_literal_file(pattern):
             matches = sorted(glob.glob(pattern, recursive=_WINDOWS))
         else:
             matches = [pattern]
@@ -1015,17 +1026,32 @@ def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[s
 
 
 class _CliGroup(JsonAwareGroup):
-    def main(self, args: Sequence[str] | None = None, *pos: Any, **kwargs: Any) -> Any:
+    def main(
+        self,
+        args: Sequence[str] | None = None,
+        prog_name: str | None = None,
+        complete_var: str | None = None,
+        standalone_mode: bool = True,
+        windows_expand_args: bool = True,
+        **extra: Any,
+    ) -> Any:
         # W Windows Click rozwija globy z sys.argv jeszcze przed wywołaniem convert.
         # Zachowaj rozwijanie ~ i zmiennych, ale wzorce zostaw dla _expand_files.
         if (
             args is None
             and _WINDOWS
             and (sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"])
-            and kwargs.get("windows_expand_args", True)
+            and windows_expand_args
         ):
             args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
-        return super().main(args, *pos, **kwargs)
+        return super().main(
+            args,
+            prog_name=prog_name,
+            complete_var=complete_var,
+            standalone_mode=standalone_mode,
+            windows_expand_args=windows_expand_args,
+            **extra,
+        )
 
 
 @click.group(cls=_CliGroup)

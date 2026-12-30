@@ -1134,7 +1134,17 @@ def convert(
     if not input_files:
         raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
 
-    missing = [str(path) for path in input_files if not path.exists()]
+    missing: list[str] = []
+    for path in input_files:
+        try:
+            present = path.exists()
+        except OSError as exc:
+            raise CliError(
+                f"Brak dostępu do ścieżki wejściowej: {path}",
+                "io_error",
+            ) from exc
+        if not present:
+            missing.append(str(path))
     if missing:
         raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
     _validate_input_formats(input_files)

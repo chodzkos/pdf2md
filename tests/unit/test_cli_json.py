@@ -8,6 +8,7 @@ więc dla skanu `tests/fixtures/test_scan.pdf` uczciwie zwraca pusty Markdown.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -414,6 +415,40 @@ def test_convert_batch_mixed_results(env: Path) -> None:
     assert data["summary"]["ok"] == 1
     assert data["summary"]["failed"] == 2
     assert sorted(path.name for path in out_dir.iterdir()) == ["tekst.md"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Wymaga uprawnień katalogów POSIX")
+def test_convert_unreadable_input_directory_is_io_error(env: Path) -> None:
+    directory = env / "z"
+    directory.mkdir()
+    pdf = _copy(TEXT_PDF, directory / "q.pdf")
+    readable = _copy(TEXT_PDF, env / "r.pdf")
+    directory.chmod(0)
+    try:
+        if os.access(directory, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 000")
+        result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+        text = _run("convert", str(pdf), "--engine", "textlayer")
+        mixed = _run("convert", str(pdf), str(readable), "--engine", "textlayer", "--json")
+    finally:
+        directory.chmod(0o755)
+
+    assert result.exit_code == 1
+    payload = _payload(result)
+    assert payload["error"] == {
+        "code": "io_error",
+        "message": f"Brak dostępu do ścieżki wejściowej: {pdf}",
+    }
+    assert payload["data"] is None
+    assert "Traceback" not in result.stderr
+    assert text.exit_code == 1
+    assert "Brak dostępu do ścieżki wejściowej" in text.output
+    assert "Traceback" not in text.output
+    # Sprawdzenie ścieżki przerywa całe polecenie, tak jak brak pliku.
+    assert mixed.exit_code == 1
+    assert _payload(mixed)["error"]["code"] == "io_error"
+    assert not (env / "r.md").exists()
+    assert not (directory / "q.md").exists()
 
 
 def test_convert_batch_all_ok_exit_0(env: Path) -> None:

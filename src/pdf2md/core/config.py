@@ -267,12 +267,20 @@ def resolve_mineru_alias(data: dict[str, Any], origin: str) -> dict[str, Any]:
     return data
 
 
-class _AdaptedSource(PydanticBaseSettingsSource):
-    """Opakowanie źródła ustawień: alias MinerU i token usługi ze środowiska.
+#: Klucze usługi MCP, których wartość ze środowiska trafia do pola wewnętrznego (klucz → pole).
+_ENV_OVERRIDES = {
+    "pdf2md_api_url": "mcp_url_override",
+    "pdf2md_api_token": "mcp_token_override",
+}
 
-    Alias `mineru_backend` staje się `mineru_tier`. `pdf2md_api_token` ze zmiennej środowiskowej
-    albo z `.env` trafia wyłącznie do wewnętrznego pola `mcp_token_override`, więc
-    `pdf2md_api_token` zostaje wartością z config.toml i tylko ona jest zapisywana.
+
+class _AdaptedSource(PydanticBaseSettingsSource):
+    """Opakowanie źródła ustawień: alias MinerU oraz adres i token usługi ze środowiska.
+
+    Alias `mineru_backend` staje się `mineru_tier`. `pdf2md_api_url` i `pdf2md_api_token` ze
+    zmiennej środowiskowej albo z `.env` trafiają wyłącznie do wewnętrznych pól
+    `mcp_url_override` i `mcp_token_override`, więc `pdf2md_api_url` i `pdf2md_api_token`
+    zostają wartościami z config.toml i tylko one są zapisywane.
     """
 
     def __init__(self, inner: PydanticBaseSettingsSource, origin: str) -> None:
@@ -293,9 +301,10 @@ class _AdaptedSource(PydanticBaseSettingsSource):
 
     def __call__(self) -> dict[str, Any]:
         data = dict(resolve_mineru_alias(self._inner(), self._origin))
-        data.pop("mcp_token_override", None)  # pole wewnętrzne, nie opcja konfiguracji
-        if isinstance(self._inner, EnvSettingsSource) and "pdf2md_api_token" in data:
-            data["mcp_token_override"] = data.pop("pdf2md_api_token")  # także z `.env`
+        for public, internal in _ENV_OVERRIDES.items():
+            data.pop(internal, None)  # pole wewnętrzne, nie opcja konfiguracji
+            if isinstance(self._inner, EnvSettingsSource) and public in data:
+                data[internal] = data.pop(public)  # także z `.env`
         return data
 
     def __repr__(self) -> str:
@@ -373,7 +382,7 @@ class Settings(BaseSettings):
 
         Każde źródło jest opakowane tak, by alias `mineru_backend` zamienił się w `mineru_tier`
         przed scaleniem — dzięki temu kolejność źródeł działa także dla starej nazwy. To samo
-        opakowanie oddziela token usługi ze środowiska od tokenu z config.toml.
+        opakowanie oddziela adres i token usługi ze środowiska od wartości z config.toml.
         """
         return tuple(
             _AdaptedSource(source, _source_origin(source))
@@ -449,7 +458,11 @@ class Settings(BaseSettings):
     theme: str = "auto"
 
     # Serwer MCP (`pdf2md mcp`, E17): klient API usługi `pdf2md serve`.
+    # Wartość z config.toml albo ustawiona jawnie — tylko ona jest zapisywana do pliku.
     pdf2md_api_url: str = "http://127.0.0.1:8642"
+    #: Adres z `PDF2MD_API_URL` (zmienna środowiskowa albo `.env`); None = nie ustawiono.
+    #: Pole wewnętrzne: wypełnia je tylko opakowanie źródeł, nigdy nie jest zapisywane.
+    mcp_url_override: str | None = Field(default=None, exclude=True, repr=False)
     # Sekret: nagłówek Authorization, nigdy adres; poza repr(), żeby nie trafił do logów.
     # Wartość z config.toml albo ustawiona jawnie — tylko ona jest zapisywana do pliku.
     pdf2md_api_token: str = Field(default="", repr=False)
@@ -461,15 +474,22 @@ class Settings(BaseSettings):
     mcp_output_dir: str = ""  # "" = prywatny katalog tymczasowy
 
     @property
+    def effective_api_url(self) -> str:
+        """Adres używany przez klienta: ze środowiska, inaczej z config.toml."""
+        if self.mcp_url_override is not None:
+            return self.mcp_url_override
+        return self.pdf2md_api_url
+
+    @property
     def effective_api_token(self) -> str:
         """Token używany przez klienta: ze środowiska (także pusty), inaczej z config.toml."""
         if self.mcp_token_override is not None:
             return self.mcp_token_override
         return self.pdf2md_api_token
 
-    @field_validator("pdf2md_api_url")
+    @field_validator("pdf2md_api_url", "mcp_url_override")
     @classmethod
-    def validate_pdf2md_api_url(cls, value: str) -> str:
+    def validate_pdf2md_api_url(cls, value: str | None) -> str | None:
         """Adres usługi: samo http(s)://host[:port], opcjonalnie z końcówką /api.
 
         Bez danych logowania, parametrów i jakiejkolwiek innej ścieżki; zapisywane jest samo
@@ -477,6 +497,8 @@ class Settings(BaseSettings):
         """
         from urllib.parse import urlsplit
 
+        if value is None:
+            return None
         normalized = value.strip()
         message = "pdf2md_api_url musi mieć postać http(s)://host[:port] (opcjonalnie z /api)"
         if any(ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in normalized):

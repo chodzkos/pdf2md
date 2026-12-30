@@ -142,7 +142,7 @@ class ClientConfig:
     def from_settings(cls, settings: Settings) -> ClientConfig:
         directory = settings.mcp_output_dir
         return cls(
-            base_url=settings.pdf2md_api_url,
+            base_url=settings.effective_api_url,
             token=settings.effective_api_token or None,
             timeout=settings.mcp_timeout,
             preview_chars=settings.mcp_preview_chars,
@@ -231,6 +231,12 @@ async def _chunks(handle: BinaryIO, size: int) -> AsyncIterator[bytes]:
             return
         left -= len(chunk)
         yield chunk
+
+
+def _close_quietly(handle: BinaryIO) -> None:
+    """Zamknięcie uchwytu w wątku po anulowaniu wywołania: błędu nie ma już komu zgłosić."""
+    with suppress(OSError):
+        handle.close()
 
 
 def _detect_command(path: str) -> list[str]:
@@ -652,6 +658,7 @@ class PdfApi:
         if fmt == "pdf" and (not automatic or allow_empty):
             raise McpError(_ERRORS["invalid_option"])
         handle, size, suffix = await asyncio.to_thread(_open_document, path, pdf_only=fmt == "pdf")
+        cancelled = False
         try:
             if fmt != "pdf":
                 if automatic:
@@ -678,8 +685,16 @@ class PdfApi:
                 content=_chunks(handle, size),
                 headers={"Content-Type": "application/octet-stream", "Content-Length": str(size)},
             )
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
         finally:
-            handle.close()
+            if cancelled:
+                # Anulowanie (limit czasu) nie przerywa odczytu w wątku z ``_chunks``, a close()
+                # czeka na jego blokadę: zamknięcie idzie do wątku i nikt na nie nie czeka.
+                asyncio.get_running_loop().run_in_executor(None, _close_quietly, handle)
+            else:
+                handle.close()
         return _job_view(data)
 
     def _result_dir(self) -> Path:

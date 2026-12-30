@@ -2521,8 +2521,11 @@ def config_show(ctx: click.Context) -> None:
     table.add_column("Klucz")
     table.add_column("Wartość")
 
-    # Token usługi: stan tokenu faktycznie używanego (zmienna środowiskowa przed config.toml).
-    data = settings.model_dump() | {"pdf2md_api_token": settings.effective_api_token}
+    # Adres i token usługi: wartości faktycznie używane (zmienna środowiskowa przed config.toml).
+    data = settings.model_dump() | {
+        "pdf2md_api_url": settings.effective_api_url,
+        "pdf2md_api_token": settings.effective_api_token,
+    }
     for key in sorted(data):
         value = data[key]
         if key.endswith("_api_token"):

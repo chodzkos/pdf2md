@@ -642,6 +642,57 @@ def test_convert_start_odrzuca_odpowiedz_bez_poprawnego_id(tmp_path: Path) -> No
         _run(api.convert_start(str(TEXT_PDF), engine="pymupdf4llm"))
 
 
+def test_convert_start_z_wolnym_odczytem_pliku_nie_blokuje_petli_i_konczy_sie_limitem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Odczyt stoi na dysku: limit czasu wysyłki i job_status nie czekają na zamknięcie uchwytu."""
+    reading, release, read_done, expired, closed = (threading.Event() for _ in range(5))
+
+    class SlowHandle:
+        """Jak prawdziwy plik buforowany: ``close`` czeka na blokadę trzymaną przez ``read``."""
+
+        def __init__(self) -> None:
+            self.lock = threading.Lock()
+
+        def read(self, size: int = -1) -> bytes:
+            with self.lock:
+                reading.set()
+                try:
+                    if not release.wait(5):  # nikt nie zwolnił: stała cała pętla zdarzeń
+                        expired.set()
+                    return b"%PDF"
+                finally:
+                    read_done.set()
+
+        def close(self) -> None:
+            with self.lock:
+                closed.set()
+
+    def slow_open(path: str, *, pdf_only: bool = False) -> tuple[Any, int, str]:
+        return SlowHandle(), 4, ".pdf"
+
+    monkeypatch.setattr(mcp_client, "_open_document", slow_open)
+    api, _ = _api(FakeApi(), tmp_path, timeout=0.5)
+
+    async def scenario() -> dict[str, Any]:
+        pending = asyncio.create_task(api.convert_start(str(TEXT_PDF), engine="pymupdf4llm"))
+        try:
+            assert await asyncio.to_thread(reading.wait, 5), "odczyt pliku się nie zaczął"
+            with pytest.raises(McpError, match="limit czasu podczas wysyłania"):
+                await asyncio.wait_for(pending, 5)
+            status: dict[str, Any] = await asyncio.wait_for(api.job_status(JOB_ID), 5)
+            assert not read_done.is_set()  # limit i odpowiedź przyszły, gdy odczyt jeszcze stał
+            return status
+        finally:
+            release.set()
+
+    status = _run(scenario())
+
+    assert status["state"] == "running"
+    assert read_done.wait(5) and not expired.is_set()
+    assert closed.wait(5)  # uchwyt ostatecznie zamknięty, gdy odczyt się skończył
+
+
 # ── job_result: pełny wynik w nowym pliku, w odpowiedzi tylko podgląd ────────
 
 MARKDOWN = "# Zażółć gęślą jaźń 🙂\n\n" + "Łódź, źdźbło. " * 500
@@ -920,22 +971,53 @@ def test_konfiguracja_ze_srodowiska(cli_env: None, monkeypatch: pytest.MonkeyPat
 def test_config_set_nie_zapisuje_tokenu_ze_srodowiska(
     cli_env: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Para A w pliku, para B w środowisku; adresy tylko lokalne, nikt się z nimi nie łączy.
+    file_url, env_url = "http://127.0.0.1:9001", "http://127.0.0.1:9002"
     file_token, env_token = secrets.token_urlsafe(), secrets.token_urlsafe()
-    config.save_settings(config.get_settings().model_copy(update={"pdf2md_api_token": file_token}))
-    config._settings_cache = None
+
+    def client() -> tuple[str, str | None]:
+        config._settings_cache = None
+        cfg = ClientConfig.from_settings(config.get_settings())
+        return cfg.base_url, cfg.token
+
+    config.save_settings(
+        config.get_settings().model_copy(
+            update={"pdf2md_api_url": file_url, "pdf2md_api_token": file_token}
+        )
+    )
+    monkeypatch.setenv("PDF2MD_API_URL", env_url)
     monkeypatch.setenv("PDF2MD_API_TOKEN", env_token)
-    assert ClientConfig.from_settings(config.get_settings()).token == env_token
+    assert client() == (env_url, env_token)
 
     config._settings_cache = None
     result = CliRunner().invoke(cli, ["config", "set", "theme", "dark"])
 
     assert result.exit_code == 0, result.output
     saved = config._load_toml_flat()
-    assert saved["theme"] == "dark" and saved["pdf2md_api_token"] == file_token
-    for path in config._CONFIG_DIR.iterdir():  # także żadnego pliku tymczasowego z tokenem
-        assert env_token not in path.read_text(encoding="utf-8")
+    assert saved["theme"] == "dark"
+    assert (saved["pdf2md_api_url"], saved["pdf2md_api_token"]) == (file_url, file_token)
+    for path in config._CONFIG_DIR.iterdir():  # także żadnego pliku tymczasowego z parą B
+        text = path.read_text(encoding="utf-8")
+        assert env_token not in text and env_url not in text
+    assert client() == (env_url, env_token)
+
+    monkeypatch.delenv("PDF2MD_API_URL")
+    monkeypatch.delenv("PDF2MD_API_TOKEN")
+    assert client() == (file_url, file_token)  # bez środowiska wraca para z pliku
+
+
+def test_config_set_adresu_zapisuje_podana_wartosc_a_klient_uzywa_srodowiska(
+    cli_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file_url, env_url = "http://127.0.0.1:9001", "http://127.0.0.1:9002"
+    monkeypatch.setenv("PDF2MD_API_URL", env_url)
+
+    result = CliRunner().invoke(cli, ["config", "set", "pdf2md_api_url", file_url])
+
+    assert result.exit_code == 0, result.output
+    assert config._load_toml_flat()["pdf2md_api_url"] == file_url
     config._settings_cache = None
-    assert ClientConfig.from_settings(config.get_settings()).token == env_token
+    assert ClientConfig.from_settings(config.get_settings()).base_url == env_url
 
 
 def test_config_set_tokenu_zapisuje_podana_wartosc_a_klient_uzywa_srodowiska(

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import fnmatch
 import glob
 import importlib
 import importlib.metadata
@@ -14,7 +13,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -235,132 +234,39 @@ def _engine_ocr(item: dict[str, object]) -> bool:
     return bool(engine.supports_ocr) if engine is not None else bool(item["ocr"])
 
 
-def _no_match(exc: OSError) -> bool:
-    # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
-    return (
-        isinstance(exc, (FileNotFoundError, NotADirectoryError))
-        or exc.errno == errno.ENAMETOOLONG
-        or getattr(exc, "winerror", None) in (123, 206)
-    )
-
-
 def _is_literal_file(pattern: str) -> bool:
     # isfile() ukrywa błędy odczytu. Rozwinięcie wzorca mogłoby wtedy wybrać inny plik.
     try:
         return stat.S_ISREG(os.stat(pattern).st_mode)
     except ValueError:
         return False
+    except (FileNotFoundError, NotADirectoryError):
+        pass
     except OSError as exc:
-        if not _no_match(exc):
+        # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
+        if exc.errno != errno.ENAMETOOLONG and getattr(exc, "winerror", None) not in (123, 206):
             raise
-        if os.path.islink(pattern):
-            raise CliError(f"Zerwane dowiązanie: {pattern}", "io_error") from exc
-        return False
-
-
-def _inaccessible_junction(path: str, exc: OSError) -> bool:
-    # Windows blokuje listowanie złączy zgodności, np. Documents\My Music.
-    if not _WINDOWS or not isinstance(exc, (PermissionError, FileNotFoundError)):
-        return False
-    mount_point: int | None = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
-    if mount_point is None:
-        return False
-    try:
-        tag: int | None = getattr(os.lstat(path), "st_reparse_tag", None)
-    except OSError:
-        return False  # Nie potwierdziliśmy złącza — zgłoś pierwotny błąd.
-    return tag == mount_point
-
-
-def _is_symlink_loop(exc: OSError) -> bool:
-    # Windows: ERROR_CANT_RESOLVE_FILENAME.
-    return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
-
-
-def _scan_matches(
-    directory: str, name: str, *, dirs_only: bool, matched_parent: bool
-) -> Iterator[str]:
-    # glob.glob() pomija błędy scandir(), przez co niepełna lista wygląda jak sukces.
-    recursive = _WINDOWS and name == "**"
-    pending = [directory]
-    while pending:
-        current = pending.pop()
-        try:
-            scan = os.scandir(current or os.curdir)
-        except OSError as exc:
-            # Brak katalogu startowego to brak dopasowań. Podkatalog już znaleźliśmy.
-            if not matched_parent and current == directory:
-                if _no_match(exc):
-                    continue
-            elif _inaccessible_junction(current, exc):
-                continue
-            raise
-        with scan as entries:
-            if recursive and (current or dirs_only):
-                yield current  # ** pasuje również do zera poziomów katalogów.
-            for entry in entries:
-                if entry.name.startswith(".") and not name.startswith("."):
-                    continue
-                if not fnmatch.fnmatch(entry.name, name):
-                    continue
-                path = os.path.join(current, entry.name)
-                try:
-                    is_dir = (recursive or dirs_only) and entry.is_dir()
-                except OSError as exc:
-                    # Sprawdzamy kandydata, nie odczytujemy już znalezionego katalogu.
-                    if (
-                        _is_symlink_loop(exc)
-                        or (_no_match(exc) and entry.is_symlink())
-                        or _inaccessible_junction(path, exc)
-                    ):
-                        continue
-                    raise
-                if recursive and is_dir:
-                    pending.append(path)
-                elif not dirs_only or is_dir:
-                    yield path
-
-
-def _glob_matches(pattern: str, *, dirs_only: bool = False) -> Iterator[str]:
-    parent, name = os.path.split(pattern)
-    expand_parent = parent != pattern and glob.has_magic(parent)
-    directories = _glob_matches(parent, dirs_only=True) if expand_parent else iter([parent])
-
-    for directory in directories:
-        if glob.has_magic(name):
-            yield from _scan_matches(
-                directory, name, dirs_only=dirs_only, matched_parent=expand_parent
-            )
-            continue
-
-        # Znana nazwa po wzorcu katalogu nie wymaga prawa do listowania.
-        path = os.path.join(directory, name)
-        require_dir = dirs_only or not name
-        try:
-            info = os.stat(path, follow_symlinks=require_dir)
-        except OSError as exc:
-            if _no_match(exc) or (dirs_only and _is_symlink_loop(exc)):
-                continue
-            raise
-        if not require_dir or stat.S_ISDIR(info.st_mode):
-            yield path
+    if os.path.islink(pattern):
+        raise CliError(f"Zerwane dowiązanie: {pattern}", "io_error")
+    return False
 
 
 def _expand_pattern(pattern: str) -> list[str]:
     try:
         if not glob.has_magic(pattern) or _is_literal_file(pattern):
             return [pattern]
-        return sorted(_glob_matches(pattern))
+        # glob pomija błędy listowania. Sprawdź tylko katalog podany wprost.
+        directory = os.path.dirname(pattern) or os.curdir
+        if not glob.has_magic(directory):
+            os.listdir(directory)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except PermissionError as exc:
+        raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
     except OSError as exc:
-        detail = f" ({exc.filename})" if exc.filename and exc.filename != pattern else ""
-        if isinstance(exc, PermissionError):
-            raise CliError(
-                f"Brak dostępu do ścieżki wejściowej: {pattern}{detail}", "io_error"
-            ) from exc
-        raise CliError(
-            f"Nie można sprawdzić ścieżki wejściowej: {pattern}{detail} ({exc.strerror or exc})",
-            "io_error",
-        ) from exc
+        message = f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})"
+        raise CliError(message, "io_error") from exc
+    return sorted(glob.glob(pattern, recursive=_WINDOWS))
 
 
 def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
@@ -1150,19 +1056,14 @@ class _CliGroup(JsonAwareGroup):
         windows_expand_args: bool = True,
         **extra: Any,
     ) -> Any:
-        # W Windows Click rozwija globy z sys.argv jeszcze przed wywołaniem convert.
-        # Zachowaj rozwijanie ~ i zmiennych, ale wzorce zostaw dla _expand_files.
-        if (
-            args is None
-            and _WINDOWS
-            and (sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"])
-            and windows_expand_args
-        ):
+        # W Windows zachowaj rozwijanie ~ i zmiennych, ale wzorce zostaw dla _expand_files.
+        is_convert = sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"]
+        if args is None and _WINDOWS and windows_expand_args and is_convert:
             args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
         return super().main(
             args,
-            prog_name=prog_name,
-            complete_var=complete_var,
+            prog_name,
+            complete_var,
             standalone_mode=standalone_mode,
             windows_expand_args=windows_expand_args,
             **extra,

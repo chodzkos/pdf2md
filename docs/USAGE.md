@@ -155,10 +155,10 @@ Batch z jawnym katalogiem wynikowym:
 pdf2md convert "pdfy/*.pdf" --engine docling --output-dir ./markdown
 ```
 
-Przy wzorcu `*/dane/*.pdf` program sprawdza `dane` w kazdym katalogu pasujacym do `*`.
-Jesli `b/dane` nie istnieje lub jest zapetlonym dowiazaniem, program je pomija.
-Jesli jednak brak uprawnien do przejscia przez `b` nie pozwala sprawdzic `b/dane`,
-`convert` zwraca `io_error` (kod 1) przed konwersja, nawet gdy znalazl juz `a/dane/a.pdf`.
+Jesli istnieje plik `r[1].pdf`, `pdf2md convert "r[1].pdf"` wybiera go zamiast `r1.pdf`.
+W poleceniu `pdf2md convert r1.pdf "z/*.pdf"` brak katalogu `z` lub dopasowan nie przeszkadza
+w konwersji `r1.pdf`. Jesli jednak nie mozna odczytac listy plikow w `z`, program zwraca
+`io_error` (kod 1) przed konwersja pierwszego pliku.
 
 Eksport EPUB:
 
@@ -580,7 +580,7 @@ Kody w `error.code` na poziomie koperty:
 | `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`, `bench` — w `bench` pozostale silniki sa mierzone, a `data` jest wypelnione) albo brak dostepnych silnikow (`compare`). |
 | `llm_unavailable` | 1 | Wybrany dostawca LLM nie jest gotowy. |
 | `missing_dependency` | 1 | `bench`: brak dodatku `bench` (`rapidfuzz`); komunikat podaje polecenie instalacji. |
-| `io_error` | 1 | `convert`: blad odczytu przy sprawdzaniu argumentu ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa, blad odczytu katalogu lub brak uprawnien do sprawdzenia typu celu dowiazania. Program przerywa cale polecenie przed konwersja. Przy wyszukiwaniu katalogow pomija zapetlone i zerwane dowiazania, a w Windows takze zlacza bez celu lub z odmowa dostepu. |
+| `io_error` | 1 | `convert`: blad przy sprawdzaniu doslownej sciezki ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa lub blad listowania katalogu podanego bez znakow wzorca. Program przerywa cale polecenie przed konwersja. |
 | `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`), co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`) albo co najmniej jeden dokument korpusu nieudany (`bench`; ma pierwszenstwo przed `engine_unavailable`); szczegoly w `data`. |
 | `internal_error` | 1 | Nieoczekiwany wyjatek komendy (slad na stderr). |
 | `interrupted` | 1 | Przerwanie komendy (Ctrl+C); na stderr `Aborted!`. |

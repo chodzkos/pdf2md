@@ -36,9 +36,9 @@ pdf2md convert dokument.pdf --engine marker --llm ollama --llm-mode by_heading
 pdf2md convert dokument.pdf --dry-run        # plan bez konwersji
 ```
 
-Przy wzorcu `*/dane/*.pdf` program pomija brakujący katalog `b/dane` lub zapętlone
-dowiązanie o tej nazwie. Jeśli jednak nie ma prawa przejść przez `b`, by sprawdzić
-`b/dane`, zwraca `io_error` przed konwersją któregokolwiek pliku.
+Jeśli istnieje plik `r[1].pdf`, `pdf2md convert "r[1].pdf"` wybiera go zamiast `r1.pdf`.
+Jeśli w poleceniu `pdf2md convert r1.pdf "z/*.pdf"` nie można odczytać listy plików w `z`,
+program zwraca `io_error` przed konwersją `r1.pdf`. Sam brak katalogu lub dopasowań nie jest błędem.
 
 Najważniejsze flagi:
 
@@ -168,10 +168,8 @@ Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_er
 `unsupported_input`, `unknown_engine`, `retired_engine` (silnik usunięty z pdf2md — komunikat
 podaje zamiennik), `invalid_profile`, `unknown_llm`, `password_required`,
 `ocr_required`, `empty_corpus`, `engine_unavailable`, `llm_unavailable`, `missing_dependency`,
-`io_error` (w `convert` błąd odczytu przy sprawdzaniu argumentu ze znakami wzorca,
-zerwane dowiązanie pod tą nazwą, błąd odczytu katalogu lub brak uprawnień do sprawdzenia
-typu celu dowiązania; przy wyszukiwaniu katalogów program pomija zapętlone i zerwane
-dowiązania, a w Windows także złącza bez celu lub z odmową dostępu),
+`io_error` (w `convert` błąd przy sprawdzaniu dosłownej ścieżki ze znakami wzorca,
+zerwane dowiązanie pod tą nazwą lub błąd listowania katalogu podanego bez znaków wzorca),
 `conversion_failed`, `internal_error`, `interrupted`.
 
 `compare` kończy się kodem `1`, gdy co najmniej jeden uruchomiony silnik zakończył się błędem

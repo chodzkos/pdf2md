@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -235,7 +236,10 @@ def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        matches = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
+        if glob.has_magic(pattern) and not Path(pattern).exists():
+            matches = sorted(glob.glob(pattern, recursive=_WINDOWS))
+        else:
+            matches = [pattern]
         for match in matches:
             path = Path(match)
             if path not in seen:
@@ -1009,7 +1013,21 @@ def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[s
     return error_dict("conversion_failed", f"Nieudane: {failed} z {total} {unit}.")
 
 
-@click.group(cls=JsonAwareGroup)
+class _CliGroup(JsonAwareGroup):
+    def main(self, args: Sequence[str] | None = None, *pos: Any, **kwargs: Any) -> Any:
+        # W Windows Click rozwija globy z sys.argv jeszcze przed wywołaniem convert.
+        # Zachowaj rozwijanie ~ i zmiennych, ale wzorce zostaw dla _expand_files.
+        if (
+            args is None
+            and _WINDOWS
+            and sys.argv[1:2] == ["convert"]
+            and kwargs.get("windows_expand_args", True)
+        ):
+            args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
+        return super().main(args, *pos, **kwargs)
+
+
+@click.group(cls=_CliGroup)
 @click.version_option(__version__, prog_name="pdf2md")
 @click.pass_context
 def cli(ctx: click.Context) -> None:

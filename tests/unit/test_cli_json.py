@@ -307,6 +307,49 @@ def test_convert_json_success_schema(env: Path) -> None:
     assert "Gillan" in output.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("with_neighbor", [True, False])
+def test_convert_prefers_existing_bracketed_file(env: Path, with_neighbor: bool) -> None:
+    pdf = _copy(TEXT_PDF, env / "r[1].pdf")
+    if with_neighbor:
+        _copy(FIXTURES / "test_text_3pages.pdf", env / "r1.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+    assert entry["pages"] == 1
+    assert "Gillan" in (env / "r[1].md").read_text(encoding="utf-8")
+    assert not (env / "r1.md").exists()
+
+
+def test_convert_windows_argv_preserves_brackets(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # CliRunner przekazuje gotową listę argumentów, więc omija rozwijanie sys.argv przez Click.
+    pdf = _copy(TEXT_PDF, env / "r[1].pdf")
+    _copy(TEXT_PDF, env / "r1.pdf")
+    monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+    monkeypatch.setenv("PDF_DIR", str(env))
+    monkeypatch.setattr("sys.argv", ["pdf2md", "convert", "$PDF_DIR/r[1].pdf", "-e", "textlayer"])
+
+    cli(standalone_mode=False)
+
+    assert pdf.with_suffix(".md").is_file()
+    assert not (env / "r1.md").exists()
+
+
+def test_convert_expands_pdf_glob(env: Path) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    second = _copy(TEXT_PDF, env / "r[1].pdf")
+
+    result = _run("convert", str(env / "*.pdf"), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    files = _payload(result)["data"]["files"]
+    assert [entry["input"] for entry in files] == [str(first), str(second)]
+
+
 def test_convert_scan_without_ocr_is_empty_output_exit_1(env: Path) -> None:
     """Definicja ukończenia E02: skan + silnik bez OCR → kod 1 i `empty_output`."""
     pdf = _copy(SCAN_PDF, env / "skan.pdf")

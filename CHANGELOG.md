@@ -120,6 +120,7 @@
 
 ### Naprawione
 
+- **CLI w Windows (#154).** `scan`, `compare`, `forms` i `ocr-pdf` otwierają wskazany `r[1].pdf`, nawet gdy obok leży `r1.pdf`. Polecenia te nie rozwijają już wzorców w argumentach ani w wartościach opcji, ale nadal rozwijają `~` i zmienne środowiskowe.
 - **CLI: `pdf2md convert` (#147).** Istniejący plik `r[1].pdf` ma pierwszeństwo przed pasującym do wzorca `r1.pdf`, także w Windows. Dotyczy to również nawiasów w nazwie katalogu.
   Jeśli błąd odczytu lub zerwane dowiązanie uniemożliwia sprawdzenie takiej ścieżki, polecenie zwraca `io_error` (kod 1) zamiast wybierać inny plik.
   `pdf2md convert r1.pdf 'z/*.pdf'` odczytuje listę plików w `z` tylko raz, więc utrata prawa do listowania po odczycie nie powoduje pominięcia plików. Jeśli odczyt się nie powiedzie, polecenie zwraca `io_error` przed konwersją `r1.pdf`. Brak katalogu lub dopasowań nie przerywa konwersji pozostałych plików.

@@ -13,6 +13,7 @@ import re
 import shutil
 import tempfile
 import tomllib
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
@@ -645,6 +646,44 @@ class Settings(BaseSettings):
 
 _settings_cache: Settings | None = None
 
+#: Pola ustawień z kluczami API — jedyna lista sekretów do maskowania w komunikatach.
+API_KEY_FIELDS = tuple(name for name in Settings.model_fields if name.endswith("_api_key"))
+
+
+def api_key_values(settings: Settings) -> list[str]:
+    """Niepuste klucze API z wczytanych ustawień."""
+    return [value for name in API_KEY_FIELDS if (value := getattr(settings, name))]
+
+
+def _dev_mode() -> bool:
+    return os.environ.get("PDF2MD_DEV", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def peek_api_keys() -> list[str]:
+    """Klucze API do maskowania komunikatów — bez wczytywania i walidacji ustawień.
+
+    Tylko odczyt: nic nie tworzy, nie naprawia, nie loguje i nigdy nie zgłasza błędu
+    (zepsuty config nie może przesłonić właściwego komunikatu). Bez cache zbiera wartości
+    ze wszystkich źródeł naraz: zmienne środowiskowe, `.env` (tylko tryb dev), config.toml.
+    """
+    if _settings_cache is not None:
+        return api_key_values(_settings_cache)
+    # `env_vars` to surowe zmienne (nazwy małymi literami) — bez parsowania innych ustawień.
+    sources: list[Mapping[str, object]] = [EnvSettingsSource(Settings).env_vars]
+    if _dev_mode():
+        # model_config wskazuje `.env`; plik jest czytany już przy tworzeniu źródła.
+        with suppress(OSError, UnicodeError):
+            sources.append(DotEnvSettingsSource(Settings).env_vars)
+    # ValueError obejmuje TOMLDecodeError i UnicodeError.
+    with suppress(OSError, ValueError), open(_CONFIG_FILE, "rb") as f:
+        sources.extend(section for section in tomllib.load(f).values() if isinstance(section, dict))
+    return [
+        value
+        for source in sources
+        for name in API_KEY_FIELDS
+        if isinstance(value := source.get(name), str) and value
+    ]
+
 
 def _resolve_env_file() -> str | None:
     """Ścieżka pliku `.env` do załadowania albo None.
@@ -657,7 +696,7 @@ def _resolve_env_file() -> str | None:
     env_path = Path(".env").resolve()
     if not env_path.is_file():
         return None
-    if os.environ.get("PDF2MD_DEV", "").strip().lower() in {"1", "true", "yes", "on"}:
+    if _dev_mode():
         logger.info("Tryb dev (PDF2MD_DEV=1): ładuję override z {}", env_path)
         return str(env_path)
     logger.info(

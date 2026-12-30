@@ -127,8 +127,8 @@
   W Windows `convert` rozwija wzorce tylko w ścieżkach wejściowych, nie w wartościach opcji takich jak `-o` i `--output-dir`. Rekursywne `**` działa jak dotąd tylko przy domyślnym rozwijaniu argumentów z `sys.argv`.
   W Windows `convert` sortuje teraz dopasowania każdego wzorca według ścieżki.
 
-- **CLI: `pdf2md convert` wykrywa kolizje nazw wynikowych (#153).** Gdy dwa wejścia trafiłyby do jednego pliku (np. `x/r.pdf` i `y/r.pdf` przy `--output-dir out` lub `-o out`, albo `skan.pdf` i `skan.jpg` w tym samym katalogu), polecenie wymienia oba wejścia i wynik, po czym kończy się bez zapisu (`usage_error`, kod 2), także z `--dry-run`. W Windows i macOS porównanie ignoruje wielkość liter. Ponowna konwersja pojedynczego pliku nadal zastępuje jego poprzedni wynik.
-  `convert` sprawdza ścieżki przed wczytaniem konfiguracji i wyborem silnika, więc błędy ścieżek mają teraz pierwszeństwo.
+- **CLI: `pdf2md convert` wykrywa kolizje nazw wynikowych (#153).** Gdy dwa wejścia trafiłyby do jednego pliku (np. `x/r.pdf` i `y/r.pdf` przy `--output-dir out` lub `-o out`, albo `skan.pdf` i `skan.jpg` w tym samym katalogu), polecenie wymienia oba wejścia i wynik, po czym kończy się bez zapisu (`usage_error`, kod 2), także z `--dry-run`. W Windows porównanie ignoruje wielkość liter według reguł systemu (`ß` i `ss` to różne nazwy), w macOS także postać Unicode (NFC/NFD). Ponowna konwersja pojedynczego pliku nadal zastępuje jego poprzedni wynik.
+  `convert` sprawdza ścieżki przed wczytaniem konfiguracji i wyborem silnika, więc błędy ścieżek mają teraz pierwszeństwo — także przy błędnym configu — i nie zostawiają `logs/` ani domyślnego configu. Klucze API w ich komunikatach są nadal maskowane.
 
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).
 

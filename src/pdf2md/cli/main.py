@@ -7,6 +7,7 @@ import fnmatch
 import glob
 import importlib
 import importlib.metadata
+import ntpath
 import os
 import platform
 import shlex
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from collections.abc import Sequence
 from datetime import timedelta
 from functools import partial
@@ -326,14 +328,18 @@ def _reject_output_collisions(output_paths: dict[Path, Path]) -> None:
     """Dwa wejścia nie mogą trafić do jednego pliku wynikowego."""
     if len(output_paths) < 2:
         return
-    # Domyślnie Windows i macOS nie rozróżniają wielkości liter w nazwach plików.
-    ignore_case = platform.system() in {"Windows", "Darwin"}
+    system = platform.system()
     owners: dict[str, Path] = {}
     for source, target in output_paths.items():
         # os.replace podmienia ostatni człon, więc rozwijamy dowiązania tylko w katalogu.
         key = os.path.join(os.path.realpath(target.parent), target.name)
-        if ignore_case:
-            key = key.casefold()
+        # Normalizowany jest tylko klucz porównania; ścieżki zostają dosłowne.
+        if system == "Darwin":
+            # macOS domyślnie utożsamia wielkość liter i postać Unicode (NFC/NFD).
+            key = unicodedata.normalize("NFD", key).casefold()
+        elif system == "Windows":
+            # Reguły Windows, nie casefold: „ß” i „ss” to tam różne nazwy.
+            key = ntpath.normcase(key)
         if key in owners:
             raise CliUsageError(
                 f"Pliki {owners[key]} i {source} mają ten sam plik wynikowy: {target}. "
@@ -1136,15 +1142,7 @@ def _initialize_cli(ctx: click.Context, command: str | None) -> Settings:
         raise CliError(_invalid_config_message(exc), "invalid_config") from None
     ctx.obj["settings"] = settings
     # Klucze API nigdy nie mogą trafić do komunikatów dokumentu `--json` (np. z wyjątku SDK).
-    register_secrets(
-        ctx,
-        [
-            settings.anthropic_api_key,
-            settings.openai_api_key,
-            settings.gemini_api_key,
-            settings.local_llm_api_key,
-        ],
-    )
+    register_secrets(ctx, config_module.api_key_values(settings))
     return settings
 
 
@@ -1220,17 +1218,27 @@ def convert(
     (w tym pusty wynik: empty_output), 2 — błąd użycia.
     """
     out = _human_console(json_mode)
-    input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
-    if not input_files:
-        raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
+    try:
+        input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
+        if not input_files:
+            raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
 
-    missing = [str(path) for path in input_files if not path.exists()]
-    if missing:
-        raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
-    _validate_input_formats(input_files)
+        missing = [str(path) for path in input_files if not path.exists()]
+        if missing:
+            raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
+        _validate_input_formats(input_files)
 
-    output_paths = _resolve_output_paths(input_files, output, output_dir)
-    _reject_output_collisions(output_paths)
+        output_paths = _resolve_output_paths(input_files, output, output_dir)
+        _reject_output_collisions(output_paths)
+    except Exception as exc:
+        # Ścieżka w komunikacie może zawierać klucz API. Klucze czytamy dopiero tutaj,
+        # samym odczytem: bez logs/, bez tworzenia i bez walidacji configu.
+        register_secrets(ctx, config_module.peek_api_keys())
+        # JSON redaguje JsonAwareGroup (oba kanały); w trybie tekstowym zgłaszamy kopię
+        # z zamaskowanym komunikatem — ClickException.message jest finalne.
+        if not json_mode and isinstance(exc, CliError):
+            raise type(exc)(redact_message(exc.message), exc.code) from None
+        raise
 
     # Dopiero teraz pierwsze zapisy: logs/ i domyślny config.
     settings = _initialize_cli(ctx, "convert")

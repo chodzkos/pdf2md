@@ -234,6 +234,11 @@ def _engine_ocr(item: dict[str, object]) -> bool:
     return bool(engine.supports_ocr) if engine is not None else bool(item["ocr"])
 
 
+def _invalid_name(exc: OSError) -> bool:
+    # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
+    return exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) in (123, 206)
+
+
 def _is_literal_file(pattern: str) -> bool:
     # isfile() ukrywa błędy odczytu. Rozwinięcie wzorca mogłoby wtedy wybrać inny plik.
     try:
@@ -243,37 +248,46 @@ def _is_literal_file(pattern: str) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         pass
     except OSError as exc:
-        # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
-        if exc.errno != errno.ENAMETOOLONG and getattr(exc, "winerror", None) not in (123, 206):
+        if not _invalid_name(exc):
             raise
     if os.path.islink(pattern):
         raise CliError(f"Zerwane dowiązanie: {pattern}", "io_error")
     return False
 
 
-def _expand_pattern(pattern: str) -> list[str]:
+def _expand_pattern(pattern: str, *, recursive: bool) -> list[str]:
+    directory = os.path.dirname(pattern) or os.curdir
     try:
         if not glob.has_magic(pattern) or _is_literal_file(pattern):
             return [pattern]
         # glob pomija błędy listowania. Sprawdź tylko katalog podany wprost.
-        directory = os.path.dirname(pattern) or os.curdir
         if not glob.has_magic(directory):
             os.listdir(directory)
     except (FileNotFoundError, NotADirectoryError):
         return []
-    except PermissionError as exc:
-        raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
     except OSError as exc:
+        if _invalid_name(exc):
+            return []
+        # Dla z/*/x.pdf niedostępne z oznacza brak dopasowań. Po błędzie stat
+        # nie wolno jednak wybrać innego pliku zamiast dosłownej ścieżki.
+        if (
+            ("*" in directory or "?" in directory)
+            and exc.errno in (errno.EACCES, errno.EPERM, errno.ELOOP)
+            and not any(glob.iglob(pattern, recursive=recursive))
+        ):
+            return []
+        if isinstance(exc, PermissionError):
+            raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
         message = f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})"
         raise CliError(message, "io_error") from exc
-    return sorted(glob.glob(pattern, recursive=_WINDOWS))
+    return sorted(glob.glob(pattern, recursive=recursive))
 
 
-def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
+def _expand_files(patterns: tuple[str, ...], *, recursive: bool = False) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        for match in _expand_pattern(pattern):
+        for match in _expand_pattern(pattern, recursive=recursive):
             path = Path(match)
             if path not in seen:
                 seen.add(path)
@@ -1060,6 +1074,9 @@ class _CliGroup(JsonAwareGroup):
         is_convert = sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"]
         if args is None and _WINDOWS and windows_expand_args and is_convert:
             args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
+            # Tylko przy rozwijaniu sys.argv Click obsługiwał rekursywne **.
+            obj = extra.get("obj")
+            extra["obj"] = dict(obj if isinstance(obj, dict) else {}, recursive_glob=True)
         return super().main(
             args,
             prog_name,
@@ -1191,7 +1208,7 @@ def convert(
     llm_model = llm_model or _profile_value(conversion_profile, "llm_model")
     llm_mode = llm_mode or _profile_value(conversion_profile, "llm_mode") or "none"
     selected_epub_backend = epub_backend or settings.epub_backend
-    input_files = _expand_files(files)
+    input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
     if not input_files:
         raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
 

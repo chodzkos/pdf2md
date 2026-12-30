@@ -117,6 +117,8 @@
 - **CLI: `pdf2md convert` (#147).** Istniejący plik `r[1].pdf` ma pierwszeństwo przed pasującym do wzorca `r1.pdf`, także w Windows. Dotyczy to również nawiasów w nazwie katalogu.
   Jeśli błąd odczytu lub zerwane dowiązanie uniemożliwia sprawdzenie takiej ścieżki, polecenie zwraca `io_error` (kod 1) zamiast wybierać inny plik.
   Gdy nie można odczytać listy plików w `z`, `pdf2md convert r1.pdf 'z/*.pdf'` zwraca `io_error` przed konwersją `r1.pdf`. Brak katalogu lub dopasowań nie przerywa konwersji pozostałych plików.
+  Wzorzec `z/*/x.pdf` bez dopasowań nie blokuje konwersji, nawet gdy `z` jest niedostępny. Zbyt długa nazwa katalogu we wzorcu również oznacza brak dopasowań.
+  W Windows `convert` rozwija wzorce tylko w ścieżkach wejściowych, nie w wartościach opcji takich jak `-o` i `--output-dir`. Rekursywne `**` działa jak dotąd tylko przy domyślnym rozwijaniu argumentów z `sys.argv`.
 
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).
 

@@ -39,6 +39,8 @@ pdf2md convert dokument.pdf --dry-run        # plan bez konwersji
 Jeśli istnieje plik `r[1].pdf`, `pdf2md convert "r[1].pdf"` wybiera go zamiast `r1.pdf`.
 Jeśli w poleceniu `pdf2md convert r1.pdf "z/*.pdf"` nie można odczytać listy plików w `z`,
 program zwraca `io_error` przed konwersją `r1.pdf`. Sam brak katalogu lub dopasowań nie jest błędem.
+Jeśli część katalogowa zawiera `*` lub `?` (np. `z/*/x.pdf`) i nie ma dopasowań,
+odmowa dostępu lub pętla dowiązań nie przerywa polecenia.
 
 Najważniejsze flagi:
 

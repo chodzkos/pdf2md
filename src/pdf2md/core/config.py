@@ -267,8 +267,13 @@ def resolve_mineru_alias(data: dict[str, Any], origin: str) -> dict[str, Any]:
     return data
 
 
-class _MinerUAliasSource(PydanticBaseSettingsSource):
-    """Opakowanie źródła ustawień, które przenosi alias `mineru_backend` na `mineru_tier`."""
+class _AdaptedSource(PydanticBaseSettingsSource):
+    """Opakowanie źródła ustawień: alias MinerU i token usługi ze środowiska.
+
+    Alias `mineru_backend` staje się `mineru_tier`. `pdf2md_api_token` ze zmiennej środowiskowej
+    albo z `.env` trafia wyłącznie do wewnętrznego pola `mcp_token_override`, więc
+    `pdf2md_api_token` zostaje wartością z config.toml i tylko ona jest zapisywana.
+    """
 
     def __init__(self, inner: PydanticBaseSettingsSource, origin: str) -> None:
         super().__init__(inner.settings_cls)
@@ -287,10 +292,14 @@ class _MinerUAliasSource(PydanticBaseSettingsSource):
         return self._inner.get_field_value(field, field_name)
 
     def __call__(self) -> dict[str, Any]:
-        return resolve_mineru_alias(self._inner(), self._origin)
+        data = dict(resolve_mineru_alias(self._inner(), self._origin))
+        data.pop("mcp_token_override", None)  # pole wewnętrzne, nie opcja konfiguracji
+        if isinstance(self._inner, EnvSettingsSource) and "pdf2md_api_token" in data:
+            data["mcp_token_override"] = data.pop("pdf2md_api_token")  # także z `.env`
+        return data
 
     def __repr__(self) -> str:
-        return f"_MinerUAliasSource({self._inner!r})"
+        return f"_AdaptedSource({self._inner!r})"
 
 
 def _source_origin(source: PydanticBaseSettingsSource) -> str:
@@ -363,10 +372,11 @@ class Settings(BaseSettings):
         """Ustawia priorytet: zmienne środowiskowe/.env nadpisują config.toml.
 
         Każde źródło jest opakowane tak, by alias `mineru_backend` zamienił się w `mineru_tier`
-        przed scaleniem — dzięki temu kolejność źródeł działa także dla starej nazwy.
+        przed scaleniem — dzięki temu kolejność źródeł działa także dla starej nazwy. To samo
+        opakowanie oddziela token usługi ze środowiska od tokenu z config.toml.
         """
         return tuple(
-            _MinerUAliasSource(source, _source_origin(source))
+            _AdaptedSource(source, _source_origin(source))
             for source in (env_settings, dotenv_settings, init_settings, file_secret_settings)
         )
 
@@ -441,10 +451,21 @@ class Settings(BaseSettings):
     # Serwer MCP (`pdf2md mcp`, E17): klient API usługi `pdf2md serve`.
     pdf2md_api_url: str = "http://127.0.0.1:8642"
     # Sekret: nagłówek Authorization, nigdy adres; poza repr(), żeby nie trafił do logów.
+    # Wartość z config.toml albo ustawiona jawnie — tylko ona jest zapisywana do pliku.
     pdf2md_api_token: str = Field(default="", repr=False)
+    #: Token z `PDF2MD_API_TOKEN` (zmienna środowiskowa albo `.env`); None = nie ustawiono.
+    #: Pole wewnętrzne: wypełnia je tylko opakowanie źródeł, nigdy nie jest zapisywane.
+    mcp_token_override: str | None = Field(default=None, exclude=True, repr=False)
     mcp_timeout: float = 5.0  # limit całego wywołania narzędzia, w sekundach (1-8)
     mcp_preview_chars: int = 2000  # najwięcej znaków podglądu w job_result
     mcp_output_dir: str = ""  # "" = prywatny katalog tymczasowy
+
+    @property
+    def effective_api_token(self) -> str:
+        """Token używany przez klienta: ze środowiska (także pusty), inaczej z config.toml."""
+        if self.mcp_token_override is not None:
+            return self.mcp_token_override
+        return self.pdf2md_api_token
 
     @field_validator("pdf2md_api_url")
     @classmethod
@@ -481,10 +502,12 @@ class Settings(BaseSettings):
         # Bez parametrów i fragmentu ścieżka jest końcem adresu: zostaje samo origin.
         return normalized[: len(normalized) - len(parts.path)]
 
-    @field_validator("pdf2md_api_token")
+    @field_validator("pdf2md_api_token", "mcp_token_override")
     @classmethod
-    def validate_pdf2md_api_token(cls, value: str) -> str:
+    def validate_pdf2md_api_token(cls, value: str | None) -> str | None:
         """Token jako jedna wartość nagłówka: drukowalne ASCII bez spacji w środku."""
+        if value is None:
+            return None
         normalized = value.strip()
         if not all(33 <= ord(char) <= 126 for char in normalized):
             raise ValueError("pdf2md_api_token może zawierać tylko drukowalne znaki ASCII")

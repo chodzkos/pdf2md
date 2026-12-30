@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import sys
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -553,6 +554,44 @@ def test_convert_start_dobiera_silnik_lokalnie_zamiast_auto(tmp_path: Path) -> N
     assert job["engine"] == "docling"
 
 
+@pytest.mark.parametrize("tool", ["inspect", "convert_start"])
+def test_podmiana_pliku_podczas_detekcji_przerywa_wywolanie(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """Detekcja czyta ścieżkę, a nie otwarty uchwyt: podmieniony plik nie może dać wyniku."""
+    source, other = tmp_path / "dokument.pdf", tmp_path / "inny.pdf"
+    source.write_bytes(TEXT_PDF.read_bytes())
+    other.write_bytes(SCAN_PDF.read_bytes())
+    swapped: list[bool] = []
+    real_detect = mcp_client._detect
+
+    async def swapping(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        if not swapped:
+            try:
+                os.replace(other, source)
+                swapped.append(True)
+            except PermissionError:  # Windows nie zastąpi pliku, który narzędzie trzyma otwarty
+                swapped.append(False)
+        return await real_detect(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_client, "_detect", swapping)
+    fake = FakeApi()
+    api, _ = _api(fake, tmp_path)
+
+    message = ""
+    try:
+        _run(getattr(api, tool)(str(source)))
+    except McpError as exc:
+        message = str(exc)
+
+    if swapped == [True]:
+        assert "zmieniony" in message
+        assert "POST" not in [request.method for request in fake.requests]
+    else:  # podmiana zablokowana (tylko Windows): dokument ten sam, wywołanie przechodzi
+        assert os.name == "nt" and swapped == [False] and message == ""
+        assert source.read_bytes() == TEXT_PDF.read_bytes()
+
+
 def test_convert_start_bez_pasujacego_silnika_nie_wysyla_pliku(tmp_path: Path) -> None:
     only_text = [ENGINES[0]]
     fake = FakeApi(lambda request: httpx.Response(200, json=only_text))
@@ -710,6 +749,70 @@ def test_job_result_bez_katalogu_w_konfiguracji_uzywa_prywatnego_tymczasowego(
         assert saved.parent.stat().st_mode & 0o777 == 0o700
 
 
+def test_job_result_na_wolnym_dysku_nie_blokuje_petli_i_konczy_sie_limitem(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zapis stoi na dysku: job_status odpowiada, a limit czasu job_result nie czeka na zapis."""
+    writing, release, written, expired = (threading.Event() for _ in range(4))
+    real_fdopen = os.fdopen
+
+    class SlowFile:
+        def __init__(self, handle: Any) -> None:
+            self.handle = handle
+
+        def __enter__(self) -> SlowFile:
+            return self
+
+        def __exit__(self, *exc_info: Any) -> Any:
+            return self.handle.__exit__(*exc_info)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.handle, name)
+
+        def write(self, data: bytes) -> Any:
+            writing.set()
+            try:
+                if not release.wait(10):  # nikt nie zwolnił: stała cała pętla zdarzeń
+                    expired.set()
+                return self.handle.write(data)
+            finally:
+                written.set()
+
+    def slow_fdopen(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        handle = real_fdopen(fd, mode, *args, **kwargs)
+        return SlowFile(handle) if mode == "wb" else handle
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/result"):
+            return httpx.Response(200, headers={"Content-Type": "text/markdown"}, content=b"# A\n")
+        return FakeApi.default(request)
+
+    monkeypatch.setattr(mcp_client.os, "fdopen", slow_fdopen)
+    api, cfg = _api(FakeApi(handler), tmp_path, timeout=0.5)
+
+    async def scenario() -> dict[str, Any]:
+        pending = asyncio.create_task(api.job_result(JOB_ID))
+        try:
+            assert await asyncio.to_thread(writing.wait, 5), "zapis wyniku się nie zaczął"
+            status: dict[str, Any] = await asyncio.wait_for(api.job_status(JOB_ID), 5)
+            assert not written.is_set()  # odpowiedź przyszła, gdy zapis jeszcze stał
+            with pytest.raises(McpError, match="limit czasu"):
+                await asyncio.wait_for(pending, 5)
+            assert not written.is_set()  # limit zgłoszony przed odblokowaniem zapisu
+            return status
+        finally:
+            release.set()
+
+    status = _run(scenario())
+
+    assert status["state"] == "running"
+    assert written.wait(5) and not expired.is_set()
+    deadline = time.monotonic() + 5
+    while list(cfg.output_dir.glob("*")) and time.monotonic() < deadline:
+        time.sleep(0.05)  # sprzątanie może nastąpić dopiero po zakończeniu wątku zapisu
+    assert not list(cfg.output_dir.glob("*"))  # niedokończony plik usunięty
+
+
 # ── Zgodność z prawdziwą aplikacją API (w procesie, bez sieci i bez wykonawcy) ──
 
 
@@ -812,6 +915,44 @@ def test_konfiguracja_ze_srodowiska(cli_env: None, monkeypatch: pytest.MonkeyPat
     cfg = ClientConfig.from_settings(config.get_settings())
 
     assert cfg.base_url == "http://localhost:9000" and cfg.token == token
+
+
+def test_config_set_nie_zapisuje_tokenu_ze_srodowiska(
+    cli_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file_token, env_token = secrets.token_urlsafe(), secrets.token_urlsafe()
+    config.save_settings(config.get_settings().model_copy(update={"pdf2md_api_token": file_token}))
+    config._settings_cache = None
+    monkeypatch.setenv("PDF2MD_API_TOKEN", env_token)
+    assert ClientConfig.from_settings(config.get_settings()).token == env_token
+
+    config._settings_cache = None
+    result = CliRunner().invoke(cli, ["config", "set", "theme", "dark"])
+
+    assert result.exit_code == 0, result.output
+    saved = config._load_toml_flat()
+    assert saved["theme"] == "dark" and saved["pdf2md_api_token"] == file_token
+    for path in config._CONFIG_DIR.iterdir():  # także żadnego pliku tymczasowego z tokenem
+        assert env_token not in path.read_text(encoding="utf-8")
+    config._settings_cache = None
+    assert ClientConfig.from_settings(config.get_settings()).token == env_token
+
+
+def test_config_set_tokenu_zapisuje_podana_wartosc_a_klient_uzywa_srodowiska(
+    cli_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file_token, env_token = secrets.token_urlsafe(), secrets.token_urlsafe()
+    monkeypatch.setenv("PDF2MD_API_TOKEN", env_token)
+
+    # Losowa wartość może zaczynać się od „-”; nie jest opcją Clicka.
+    result = CliRunner().invoke(cli, ["config", "set", "--", "pdf2md_api_token", file_token])
+
+    assert result.exit_code == 0, result.output
+    assert config._load_toml_flat()["pdf2md_api_token"] == file_token
+    config._settings_cache = None
+    settings = config.get_settings()
+    assert settings.pdf2md_api_token == file_token
+    assert ClientConfig.from_settings(settings).token == env_token
 
 
 @pytest.mark.parametrize(

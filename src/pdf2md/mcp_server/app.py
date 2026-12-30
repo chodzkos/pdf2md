@@ -82,8 +82,10 @@ def build_server(
             "Wysyła lokalny plik (PDF, PNG, JPEG albo TIFF) do kolejki usługi pdf2md i od razu "
             "zwraca zadanie z polem id — nie czeka na konwersję. Stan sprawdzaj przez "
             "job_status, wynik pobierz przez job_result. Do usługi trafia sama zawartość "
-            "pliku, bez nazwy i ścieżki. Plik o innej zawartości jest odrzucany i nie jest "
-            "wysyłany. Każde wywołanie tworzy nowe zadanie, więc nie powtarzaj go bez potrzeby."
+            "pliku, bez nazwy i ścieżki. Przed wysłaniem narzędzie sprawdza początkowe bajty "
+            "pliku. Brak obsługiwanej sygnatury oznacza odmowę wysyłki; poprawna sygnatura nie "
+            "potwierdza poprawności całego dokumentu. Każde wywołanie tworzy nowe zadanie, więc "
+            "nie powtarzaj go bez potrzeby."
         ),
     )
     async def convert_start(

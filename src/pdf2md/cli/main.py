@@ -1036,6 +1036,7 @@ def cli(ctx: click.Context) -> None:
             settings.gemini_api_key,
             settings.local_llm_api_key,
             settings.pdf2md_api_token,
+            settings.effective_api_token,
         ],
     )
 
@@ -2520,7 +2521,8 @@ def config_show(ctx: click.Context) -> None:
     table.add_column("Klucz")
     table.add_column("Wartość")
 
-    data = settings.model_dump()
+    # Token usługi: stan tokenu faktycznie używanego (zmienna środowiskowa przed config.toml).
+    data = settings.model_dump() | {"pdf2md_api_token": settings.effective_api_token}
     for key in sorted(data):
         value = data[key]
         if key.endswith("_api_token"):

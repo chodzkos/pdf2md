@@ -17,7 +17,9 @@ Zasady:
 - **Błędy:** klient MCP dostaje stałe opisy. Treść odpowiedzi usługi, tekst wyjątków,
   adresy i token nie trafiają do komunikatów.
 - **Wynik:** zapisywany strumieniowo do nowego pliku (``mkstemp``: prawa 0600, nigdy nie
-  nadpisuje), a do odpowiedzi trafia najwyżej ustawiona liczba znaków podglądu.
+  nadpisuje), a do odpowiedzi trafia najwyżej ustawiona liczba znaków podglądu. Plik tworzy,
+  zapisuje, zamyka i — po błędzie albo limicie czasu — usuwa jeden wątek; wywołanie nie czeka
+  na zawieszony dysk.
 """
 
 from __future__ import annotations
@@ -26,11 +28,13 @@ import asyncio
 import codecs
 import json
 import os
+import queue
 import re
 import stat
 import sys
 import tempfile
-from collections.abc import AsyncIterator, Coroutine
+import threading
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -98,6 +102,9 @@ _STATUS_ERRORS = {
     422: "Usługa odrzuciła parametr żądania (np. lang albo format).",
     503: _ERRORS["worker_unavailable"],
 }
+_CHANGED = (
+    "Plik został zmieniony albo zastąpiony w trakcie sprawdzania. Wywołaj narzędzie ponownie."
+)
 _REDIRECT = (
     "Usługa odpowiedziała przekierowaniem; przekierowania nie są obsługiwane. "
     "Sprawdź pdf2md_api_url."
@@ -136,7 +143,7 @@ class ClientConfig:
         directory = settings.mcp_output_dir
         return cls(
             base_url=settings.pdf2md_api_url,
-            token=settings.pdf2md_api_token or None,
+            token=settings.effective_api_token or None,
             timeout=settings.mcp_timeout,
             preview_chars=settings.mcp_preview_chars,
             output_dir=Path(directory).expanduser() if directory else None,
@@ -203,6 +210,16 @@ def _open_document(path_text: str, *, pdf_only: bool = False) -> tuple[BinaryIO,
         handle.close()
         raise
     return handle, info.st_size, suffix
+
+
+def _check_unchanged(handle: BinaryIO, path: str) -> None:
+    """Detekcja typu PDF czyta ścieżkę, nie uchwyt: pod ścieżką musi być wciąż ten sam plik."""
+    try:
+        same = os.path.samestat(os.fstat(handle.fileno()), os.stat(path))
+    except (OSError, ValueError):
+        same = False
+    if not same:
+        raise McpError(_CHANGED)
 
 
 async def _chunks(handle: BinaryIO, size: int) -> AsyncIterator[bytes]:
@@ -272,6 +289,86 @@ class _Preview:
         self.text += self._decoder.decode(chunk, final)
         if len(self.text) > self.limit:
             self.text, self.truncated = self.text[: self.limit], True
+
+
+class _ResultWriter:
+    """Zapis wyniku w jednym wątku roboczym — jedynym właścicielu pliku.
+
+    Wątek tworzy plik (``mkstemp``), zapisuje porcje z kolejki, zamyka go i czeka na decyzję
+    ``settle``: plik zostaje albo wątek go usuwa. Pętla zdarzeń podaje po jednej porcji i czeka
+    na jej potwierdzenie, więc pobieranie nie wyprzedza dysku, a anulowanie (limit czasu) nie
+    czeka na dysk: ``settle(keep=False)`` wraca od razu, a wątek sprząta, gdy skończy bieżącą
+    operację.
+    """
+
+    def __init__(self, directory: Callable[[], Path], prefix: str) -> None:
+        self._directory, self._prefix = directory, prefix
+        self._loop = asyncio.get_running_loop()
+        self._chunks: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
+        self._done = asyncio.Event()  # potwierdzenie wątku: porcja obsłużona albo błąd
+        self._settled = threading.Event()
+        self._keep = False
+        self._path = ""  # ustawia wątek po zamknięciu pliku
+        self._error: BaseException | None = None
+
+    def start(self, suffix: str) -> None:
+        """Uruchamia wątek w domyślnym wykonawcy pętli (zamknięcie pętli czeka na sprzątanie)."""
+        self._loop.run_in_executor(None, self._run, suffix)
+
+    async def write(self, chunk: bytes | None) -> None:
+        """Podaje wątkowi porcję (``None`` = koniec danych) i czeka, aż ją obsłuży."""
+        self._check()  # także wcześniejszy błąd, np. tworzenia pliku: wątek już nie czyta
+        self._done.clear()
+        self._chunks.put(chunk)
+        await self._done.wait()
+        self._check()
+
+    async def finish(self) -> str:
+        """Koniec danych: czeka na zamknięcie pliku i zwraca jego ścieżkę."""
+        await self.write(None)
+        return self._path
+
+    def settle(self, *, keep: bool) -> None:
+        """Decyzja wywołania, bez czekania na wątek: plik zostaje albo wątek go usunie."""
+        self._keep = keep
+        self._settled.set()
+        self._chunks.put(None)  # budzi wątek czekający na porcję
+
+    def _check(self) -> None:
+        if self._error is not None:
+            raise self._error
+
+    def _notify(self) -> None:
+        with suppress(RuntimeError):  # pętla już zamknięta: nikt nie czeka na potwierdzenie
+            self._loop.call_soon_threadsafe(self._done.set)
+
+    def _run(self, suffix: str) -> None:
+        """Wątek: wszystkie operacje dyskowe. Błąd trafia do pętli, nigdy poza wątek."""
+        name: str | None = None
+        try:
+            # mkstemp: nowy plik o losowej nazwie, prawa 0600, nigdy nie nadpisuje istniejącego.
+            descriptor, name = tempfile.mkstemp(
+                prefix=self._prefix, suffix=suffix, dir=self._directory()
+            )
+            try:
+                handle = os.fdopen(descriptor, "wb")
+            except BaseException:
+                os.close(descriptor)
+                raise
+            with handle:
+                while not self._settled.is_set() and (chunk := self._chunks.get()) is not None:
+                    handle.write(chunk)
+                    self._notify()
+            if not self._settled.is_set():
+                self._path = str(Path(name).resolve())
+                self._notify()
+                self._settled.wait()  # decyzja pętli: wynik oddany albo wywołanie przerwane
+        except BaseException as exc:
+            self._error = exc
+            self._notify()
+        if name is not None and not (self._keep and self._error is None):
+            with suppress(OSError):  # także anulowanie i limit czasu: bez niedokończonego pliku
+                os.unlink(name)
 
 
 def _clip(value: object) -> str | None:
@@ -465,10 +562,15 @@ class PdfApi:
         return _job_view(await self._json(method, f"/api/jobs/{_check_job_id(job_id)}{suffix}"))
 
     async def _survey(
-        self, path: str, is_pdf: bool
+        self, handle: BinaryIO, path_text: str, is_pdf: bool
     ) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | McpError]:
-        """Równolegle: lokalny typ PDF (tylko dla PDF) i lista silników usługi (albo jej błąd)."""
+        """Równolegle: lokalny typ PDF (tylko dla PDF) i lista silników usługi (albo jej błąd).
 
+        Detekcja czyta plik ze ścieżki, więc po niej ścieżka musi nadal wskazywać plik
+        z otwartego uchwytu ``handle`` — inaczej ``McpError`` zamiast wyniku cudzego pliku.
+        """
+
+        path = str(Path(path_text).expanduser())
         share = self.config.timeout * _SURVEY_SHARE
 
         async def detection() -> dict[str, Any] | None:
@@ -483,6 +585,8 @@ class PdfApi:
                 return McpError("Brak połączenia z usługą pdf2md albo nie odpowiada na czas.")
 
         found, rows = await asyncio.gather(detection(), engines())
+        if is_pdf:
+            await asyncio.to_thread(_check_unchanged, handle, path)
         return found, rows
 
     @staticmethod
@@ -492,9 +596,11 @@ class PdfApi:
 
     async def _inspect(self, path: str) -> dict[str, Any]:
         handle, size, suffix = await asyncio.to_thread(_open_document, path)
-        handle.close()  # inspect niczego nie wysyła
         is_pdf = suffix == ".pdf"
-        found, rows = await self._survey(str(Path(path).expanduser()), is_pdf)
+        try:  # inspect niczego nie wysyła; uchwyt służy do kontroli po detekcji
+            found, rows = await self._survey(handle, path, is_pdf)
+        finally:
+            handle.close()
         ocr = self._needs_ocr(found)
         notes: list[str] = []
         if found is not None and found["type"] == "unknown":
@@ -551,7 +657,7 @@ class PdfApi:
                 if automatic:
                     # Dobór lokalny zamiast engine=auto w usłudze: odpowiedź na wysyłkę nie
                     # czeka wtedy na detekcję po stronie usługi (jej limit to 20 s).
-                    found, rows = await self._survey(str(Path(path).expanduser()), suffix == ".pdf")
+                    found, rows = await self._survey(handle, path, suffix == ".pdf")
                     if isinstance(rows, McpError):
                         raise rows
                     chosen = select_auto_engine(rows, lambda: self._needs_ocr(found))
@@ -596,38 +702,39 @@ class PdfApi:
             limit = min(max(max_chars, 0), limit)
         params = {"format": fmt} if fmt else None
         url = f"/api/jobs/{job_id}/result"
-        async with self._client() as client, client.stream("GET", url, params=params) as response:
-            if response.status_code != 200:
-                raise await self._failure(response)
-            media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
-            got = _MEDIA_FORMATS.get(media)
-            if got is None or (fmt is not None and got != fmt):
-                raise McpError(_BAD_RESPONSE)
-            directory = await asyncio.to_thread(self._result_dir)
-            # mkstemp: nowy plik o losowej nazwie, prawa 0600, nigdy nie nadpisuje istniejącego.
-            descriptor, name = tempfile.mkstemp(
-                prefix=f"pdf2md-{job_id}-", suffix=f".{got}", dir=directory
-            )
-            preview, size = _Preview(limit), 0
-            try:
-                with os.fdopen(descriptor, "wb") as handle:
-                    async for chunk in response.aiter_bytes():
-                        size += len(chunk)
-                        if size > MAX_RESULT_BYTES:
-                            raise McpError("Wynik jest za duży, by go pobrać tym narzędziem.")
-                        handle.write(chunk)
-                        if got == "md":
-                            preview.feed(chunk)
-            except BaseException:  # także anulowanie po limicie czasu: bez niedokończonego pliku
-                with suppress(OSError):
-                    os.unlink(name)
-                raise
+        # Katalog, plik, zapis i sprzątanie należą do wątku ``writer``; tu tylko strumień HTTP.
+        writer = _ResultWriter(self._result_dir, f"pdf2md-{job_id}-")
+        preview, size = _Preview(limit), 0
+        try:
+            async with (
+                self._client() as client,
+                client.stream("GET", url, params=params) as response,
+            ):
+                if response.status_code != 200:
+                    raise await self._failure(response)
+                media = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                got = _MEDIA_FORMATS.get(media)
+                if got is None or (fmt is not None and got != fmt):
+                    raise McpError(_BAD_RESPONSE)
+                writer.start(f".{got}")
+                async for chunk in response.aiter_bytes():
+                    size += len(chunk)
+                    if size > MAX_RESULT_BYTES:
+                        raise McpError("Wynik jest za duży, by go pobrać tym narzędziem.")
+                    await writer.write(chunk)
+                    if got == "md":
+                        preview.feed(chunk)
+                saved = await writer.finish()
+        except BaseException:  # także anulowanie po limicie czasu: wątek usunie plik
+            writer.settle(keep=False)
+            raise
+        writer.settle(keep=True)
         if got == "md":
             preview.feed(b"", final=True)
         return {
             "id": job_id,
             "format": got,
-            "path": str(Path(name).resolve()),
+            "path": saved,
             "size_bytes": size,
             "preview": preview.text,
             "preview_limit": limit,

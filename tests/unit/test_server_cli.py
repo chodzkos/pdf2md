@@ -153,13 +153,13 @@ def test_polecenie_bramki_w_windows_zachowuje_backslashe(
     monkeypatch: pytest.MonkeyPatch, command: str, expected: list[str]
 ) -> None:
     monkeypatch.setattr(cli_main, "_WINDOWS", True)
-    assert cli_main._split_gate_command(command) == expected
+    assert cli_main._split_command(command) == expected
 
 
 def test_polecenie_bramki_w_posix_dzieli_jak_powloka(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_main, "_WINDOWS", False)
     command = r"""/usr/bin/env  bramka\ zasobow 'a b' "c \"d" #x"""
-    assert cli_main._split_gate_command(command) == [
+    assert cli_main._split_command(command) == [
         "/usr/bin/env",
         "bramka zasobow",
         "a b",

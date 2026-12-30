@@ -254,15 +254,38 @@ def _resolve_output_paths(
 
     if output_dir:
         out_dir = Path(output_dir)
-        return {path: out_dir / f"{path.stem}.md" for path in files}
-
-    if output:
+        resolved = {path: out_dir / f"{path.stem}.md" for path in files}
+    elif output:
         out = Path(output)
         if len(files) == 1 and out.suffix.lower() in {".md", ".epub"}:
-            return {files[0]: out}
-        return {path: out / f"{path.stem}.md" for path in files}
+            resolved = {files[0]: out}
+        else:
+            resolved = {path: out / f"{path.stem}.md" for path in files}
+    else:
+        resolved = {path: path.with_suffix(".md") for path in files}
 
-    return {path: path.with_suffix(".md") for path in files}
+    _reject_colliding_output_paths(resolved)
+    return resolved
+
+
+def _reject_colliding_output_paths(output_paths: dict[Path, Path]) -> None:
+    """Stop before conversion when two inputs would write the same result file."""
+    owners: dict[str, Path] = {}
+    collisions: list[str] = []
+    for source, destination in output_paths.items():
+        # casefold: r.md and R.md are the same file where names ignore case.
+        key = str(destination.resolve()).casefold()
+        previous = owners.get(key)
+        if previous is None:
+            owners[key] = source
+            continue
+        collisions.append(f"{previous} i {source} -> {destination}")
+    if collisions:
+        listed = "; ".join(collisions)
+        raise CliUsageError(
+            f"Wiele plików zapisałoby wynik w tym samym miejscu: {listed}.",
+            "usage_error",
+        )
 
 
 def _reject_retired_engine(engine_name: str) -> None:

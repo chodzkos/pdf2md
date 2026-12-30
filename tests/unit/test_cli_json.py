@@ -416,6 +416,98 @@ def test_convert_batch_mixed_results(env: Path) -> None:
     assert sorted(path.name for path in out_dir.iterdir()) == ["tekst.md"]
 
 
+def _assert_no_conversion_output(root: Path, inputs: list[Path]) -> None:
+    assert [path for path in root.rglob("*") if path.suffix.lower() == ".md"] == []
+    for path in inputs:
+        assert path.read_bytes() == TEXT_PDF.read_bytes() or path.suffix.lower() != ".pdf"
+
+
+def test_convert_rejects_inputs_that_share_an_output_path(env: Path) -> None:
+    first_dir = env / "x"
+    second_dir = env / "y"
+    first_dir.mkdir()
+    second_dir.mkdir()
+    first = _copy(TEXT_PDF, first_dir / "r.pdf")
+    second = _copy(TEXT_PDF, second_dir / "r.pdf")
+
+    for extra, written in (
+        (["--output-dir", str(env / "out")], env / "out"),
+        (["-o", str(env / "katalog")], env / "katalog"),
+    ):
+        result = _run(
+            "convert",
+            str(first),
+            str(second),
+            "--engine",
+            "textlayer",
+            "--json",
+            *extra,
+        )
+        assert result.exit_code == 2
+        payload = _payload(result)
+        assert payload["error"]["code"] == "usage_error"
+        assert str(first) in payload["error"]["message"]
+        assert str(second) in payload["error"]["message"]
+        assert not written.exists()
+        _assert_no_conversion_output(env, [first, second])
+
+
+def test_convert_rejects_same_stem_with_different_extensions(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "skan.pdf")
+    image = env / "skan.jpg"
+    image.write_bytes(b"\xff\xd8\xff")
+    image_bytes = image.read_bytes()
+
+    result = _run("convert", str(pdf), str(image), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["error"]["code"] == "usage_error"
+    assert str(pdf) in payload["error"]["message"]
+    assert str(image) in payload["error"]["message"]
+    assert image.read_bytes() == image_bytes
+    _assert_no_conversion_output(env, [pdf])
+
+
+def test_convert_rejects_output_names_that_differ_only_by_case(env: Path) -> None:
+    lower = _copy(TEXT_PDF, env / "r.pdf")
+    upper = _copy(TEXT_PDF, env / "R.PDF")
+    if lower.resolve() == upper.resolve():
+        pytest.skip("ten system plików nie rozróżnia wielkości liter")
+
+    result = _run(
+        "convert",
+        str(lower),
+        str(upper),
+        "--engine",
+        "textlayer",
+        "--json",
+        "--output-dir",
+        str(env / "out"),
+    )
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["error"]["code"] == "usage_error"
+    assert str(lower) in payload["error"]["message"]
+    assert str(upper) in payload["error"]["message"]
+    assert not (env / "out").exists()
+    _assert_no_conversion_output(env, [lower, upper])
+
+
+def test_convert_again_replaces_the_previous_result(env: Path) -> None:
+    pdf = _copy(TEXT_PDF, env / "tekst.pdf")
+    first = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+    assert first.exit_code == 0
+    output = env / "tekst.md"
+    output.write_text("stary wynik\n", encoding="utf-8")
+
+    second = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert second.exit_code == 0
+    assert output.read_text(encoding="utf-8") != "stary wynik\n"
+
+
 def test_convert_batch_all_ok_exit_0(env: Path) -> None:
     first = _copy(TEXT_PDF, env / "a.pdf")
     second = _copy(TEXT_PDF, env / "b.pdf")

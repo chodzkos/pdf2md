@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import glob
 import importlib
 import importlib.metadata
@@ -234,14 +235,21 @@ def _engine_ocr(item: dict[str, object]) -> bool:
 
 
 def _is_literal_file(pattern: str) -> bool:
-    # isfile() ukrywa też odmowę dostępu. Rozwinięcie wzorca mogłoby wtedy wybrać inny plik.
+    # isfile() ukrywa błędy odczytu. Rozwinięcie wzorca mogłoby wtedy wybrać inny plik.
     try:
         return stat.S_ISREG(os.stat(pattern).st_mode)
     except PermissionError as exc:
         raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
-    except (OSError, ValueError):
-        # Wzorzec nie musi być prawidłową nazwą pliku (np. *.pdf w Windows).
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return False
+    except OSError as exc:
+        # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
+        if exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) in (123, 206):
+            return False
+        raise CliError(
+            f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})",
+            "io_error",
+        ) from exc
 
 
 def _expand_files(patterns: tuple[str, ...]) -> list[Path]:

@@ -7,6 +7,7 @@ więc dla skanu `tests/fixtures/test_scan.pdf` uczciwie zwraca pusty Markdown.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -340,19 +341,25 @@ def test_convert_expands_brackets_without_literal_file(env: Path, is_directory: 
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Wymaga uprawnień katalogów POSIX")
-def test_convert_denied_literal_path_does_not_select_neighbor(env: Path) -> None:
-    pdf = env / "archiwum[1]" / "raport.pdf"
-    neighbor = env / "archiwum1" / "raport.pdf"
+@pytest.mark.parametrize("directory", ["archiwum[1]", "z"])
+def test_convert_denied_path_stops_before_conversion(env: Path, directory: str) -> None:
+    pdf = env / directory / "raport.pdf"
     pdf.parent.mkdir()
-    neighbor.parent.mkdir()
     _copy(TEXT_PDF, pdf)
-    _copy(FIXTURES / "test_text_3pages.pdf", neighbor)
+    if directory == "z":
+        first = _copy(TEXT_PDF, env / "a.pdf")
+        inputs = [str(first), str(pdf.parent / "*.pdf")]
+    else:
+        neighbor = env / "archiwum1" / "raport.pdf"
+        neighbor.parent.mkdir()
+        _copy(FIXTURES / "test_text_3pages.pdf", neighbor)
+        inputs = [str(pdf)]
 
     pdf.parent.chmod(0)
     try:
         if os.access(pdf.parent, os.X_OK):
             pytest.skip("Proces może przejść przez katalog mimo chmod 000")
-        result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+        result = _run("convert", *inputs, "--engine", "textlayer", "--json")
     finally:
         pdf.parent.chmod(0o700)
 
@@ -360,6 +367,43 @@ def test_convert_denied_literal_path_does_not_select_neighbor(env: Path) -> None
     error = _payload(result)["error"]
     assert error["code"] == "io_error"
     assert "Brak dostępu" in error["message"]
+    assert inputs[-1] in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Tworzenie dowiązań w Windows wymaga uprawnień")
+def test_convert_symlink_loop_does_not_select_neighbor(env: Path) -> None:
+    pdf = env / "r[1].pdf"
+    pdf.symlink_to(pdf.name)
+    _copy(TEXT_PDF, env / "r1.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert str(pdf) in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
+def test_convert_stat_error_does_not_select_neighbor(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "r[1].pdf")
+    _copy(FIXTURES / "test_text_3pages.pdf", env / "r1.pdf")
+    original_stat = os.stat
+
+    def failing_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if str(path) == str(pdf):
+            raise OSError(errno.EIO, "Input/output error", path)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_stat)
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
     assert str(pdf) in error["message"]
     assert not list(env.rglob("*.md"))
 

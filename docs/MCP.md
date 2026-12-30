@@ -55,19 +55,32 @@ mcp_output_dir = ""
 1. `inspect(path)` — podaj bezwzględną ścieżkę do czytelnego pliku. Rozpoznanie typu PDF
    i liczenie stron odbywa się lokalnie. O dostępne silniki proces pyta usługę bez wysyłania
    dokumentu. Z PyMuPDF używa [detekcji usługi](API.md#zlecenia-i-wyniki); z samym dodatkiem
-   `mcp` używa pypdf. W tym drugim przypadku nawet sam numer strony może oznaczać stronę
-   tekstową. Dla skanu z numeracją wybierz jawnie silnik z OCR.
-2. `list_engines()` — sprawdź klucze silników usługi. Do konwersji wybierz `allowed` i
-   `available` równe `true`, a do skanów także `ocr: true`.
-3. `convert_start(path, engine="pymupdf4llm", format="md")` — **wysyła zawartość pliku**
-   do usługi, bez nazwy ani ścieżki. Akceptuje PDF, PNG, JPEG i TIFF po sygnaturze.
-   Dla Markdownu, EPUB i ZIP domyślnie proces MCP sam dobiera silnik jak w `inspect`:
-   bierze pod uwagę tylko lokalne silniki usługi (`pymupdf4llm`, `docling`, `mineru`).
-   Do usługi wysyła już konkretny klucz, żeby nie czekać na ponowną detekcję. Dla wyniku
-   `format="pdf"` podaj PDF, opcjonalnie język OCR (`lang`), bez wyboru silnika.
-   Silnik korzystający z zewnętrznego serwera modelu może przekazać mu treść dokumentu;
-   wybieraj go tylko za zgodą użytkownika. Zachowaj `id` — to potwierdzenie przyjęcia
-   zadania, nie wynik konwersji.
+   `mcp` używa pypdf. W tym drugim przypadku nawet sam numer strony albo stopka może
+   oznaczać stronę tekstową, więc skan wygląda jak PDF z tekstem. `recommended_engine`
+   jest wtedy tylko orientacyjny — `inspect` niczego nie wysyła i o niczym nie przesądza.
+2. `list_engines()` — sprawdź klucze silników usługi. Do konwersji nadają się te z `allowed`
+   i `available` równymi `true`, a do skanów także z `ocr: true`.
+3. `convert_start(path, format="md")` — **wysyła zawartość pliku** do usługi, bez nazwy
+   ani ścieżki. Akceptuje PDF, PNG, JPEG i TIFF po sygnaturze. Dla Markdownu, EPUB i ZIP
+   domyślne `engine="auto"` bierze pod uwagę tylko lokalne silniki usługi (`pymupdf4llm`,
+   `docling`, `mineru`), a dla skanów i obrazów tylko te z OCR:
+   - Dla obrazu i dla PDF rozpoznanego przez PyMuPDF proces MCP dobiera silnik sam
+     i wysyła konkretny klucz, żeby nie czekać na ponowną detekcję w usłudze.
+   - Dla PDF rozpoznanego przez pypdf wybór zostaje usłudze: proces wysyła `engine=auto`,
+     a usługa rozpoznaje typ własną detekcją, która bierze pod uwagę również powierzchnię
+     obrazów i położenie tekstu.
+   - Gdy dokument wymaga OCR, a usługa nie ma dozwolonego i dostępnego lokalnego silnika
+     z OCR, wywołanie kończy się błędem i zadanie nie powstaje. Sprawdź wtedy w `list_engines`,
+     czy silnik z OCR jest dozwolony i dostępny. Jawny wybór silnika omija automatyczny dobór:
+     silnik bez OCR może pominąć treść skanu.
+   - Detekcja w usłudze trwa do 20 sekund, więc przy dużym PDF wywołanie może przekroczyć
+     `mcp_timeout`. Zadanie mogło mimo to powstać — nie ponawiaj wysyłki w pętli.
+
+   Jawny klucz (np. `engine="marker"`) podaj tylko wtedy, gdy użytkownik chce konkretnego
+   silnika; spacje wokół klucza są pomijane. Dla wyniku `format="pdf"` podaj PDF,
+   opcjonalnie język OCR (`lang`), bez wyboru silnika. Silnik korzystający z zewnętrznego
+   serwera modelu może przekazać mu treść dokumentu; wybieraj go tylko za zgodą
+   użytkownika. Zachowaj `id` — to potwierdzenie przyjęcia zadania, nie wynik konwersji.
 4. `job_status(job_id)` — przekaż otrzymane `id`. Jeśli zadanie czeka lub trwa, sprawdź
    postęp później. `job_cancel(job_id)` prosi o anulowanie; sprawdź stan, bo silnik mógł
    już zakończyć pracę.

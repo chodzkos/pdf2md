@@ -116,7 +116,7 @@ _REDIRECT = (
 _BAD_RESPONSE = "Nieoczekiwana odpowiedź usługi pdf2md."
 _NO_ENGINE = (
     "Usługa nie ma dostępnego lokalnego silnika dla tego dokumentu (skan lub obraz wymaga "
-    "OCR). Wybierz silnik jawnie — listę podaje list_engines."
+    "OCR). Sprawdź dostępne silniki w list_engines."
 )
 _SAVE_FAILED = "Nie można zapisać wyniku. Sprawdź katalog mcp_output_dir i uprawnienia do zapisu."
 #: Rozszerzenie pliku roboczego: niedokończony wynik nie wygląda jak gotowy dokument.
@@ -689,7 +689,10 @@ class PdfApi:
             raise McpError(f"Nieznany format wyniku. Dozwolone: {', '.join(FORMATS)}.")
         if lang is not None and (len(lang) > 64 or not _LANG.fullmatch(lang)):
             raise McpError("Niepoprawny język OCR. Przykłady: pol, eng, pol+eng.")
-        automatic = not engine or engine.strip().lower() == AUTO
+        # Spacje wokół klucza nie mają znaczenia; same spacje to niepoprawny klucz, a nie auto.
+        key = engine.strip()
+        automatic = not engine or key.lower() == AUTO
+        engine = key
         if not automatic and not _ENGINE.fullmatch(engine):
             raise McpError("Niepoprawny klucz silnika. Klucze podaje list_engines.")
         params = {"format": fmt}
@@ -700,15 +703,21 @@ class PdfApi:
         try:
             if fmt != "pdf":
                 if automatic:
-                    # Dobór lokalny zamiast engine=auto w usłudze: odpowiedź na wysyłkę nie
-                    # czeka wtedy na detekcję po stronie usługi (jej limit to 20 s).
                     found, rows = await self._survey(handle, path, suffix == ".pdf")
                     if isinstance(rows, McpError):
                         raise rows
-                    chosen = select_auto_engine(rows, lambda: self._needs_ocr(found))
-                    if chosen is None:
-                        raise McpError(_NO_ENGINE)
-                    engine = chosen
+                    if found is not None and found["detector"] == "pypdf":
+                        # Reguła pypdf bierze skan ze stopką za tekst: silnik dobiera usługa
+                        # swoją detekcją (engine=auto), kosztem czekania na nią przy wysyłce.
+                        engine = AUTO
+                    else:
+                        # PyMuPDF, obraz albo typ nierozpoznany (traktowany jak wymagający OCR):
+                        # dobór lokalny, żeby odpowiedź na wysyłkę nie czekała na detekcję
+                        # w usłudze (limit 20 s).
+                        chosen = select_auto_engine(rows, lambda: self._needs_ocr(found))
+                        if chosen is None:
+                            raise McpError(_NO_ENGINE)
+                        engine = chosen
                 params["engine"] = engine
             if lang is not None:
                 params["lang"] = lang

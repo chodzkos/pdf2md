@@ -1,6 +1,8 @@
-"""E17: serwer MCP (`pdf2md mcp`) — cienki klient API z E15, testowany na atrapie API.
+"""E17: serwer MCP (`pdf2md mcp`) — cienki klient API z E15.
 
-Bez sieci, modeli i prawdziwej usługi: żądania HTTP przejmuje ``httpx.MockTransport``.
+Większość testów działa na atrapie API (``httpx.MockTransport``). Testy zgodności rozmawiają
+w procesie z prawdziwą aplikacją API (``httpx.ASGITransport``), a dwa z nich także z kolejką
+i prawdziwym silnikiem PyMuPDF4LLM. Bez sieci, OCR i modeli.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -117,6 +120,25 @@ def _api(
 
 def _run(coro: Any) -> Any:
     return asyncio.run(coro)
+
+
+def _detected(kind: str, detector: str) -> Callable[[str, float], Any]:
+    """Zamiennik ``_detect``: jednostronicowy PDF typu ``kind`` rozpoznany przez ``detector``."""
+
+    async def detect(path: str, limit: float) -> dict[str, Any]:
+        text = int(kind == "native")
+        counts = {"pages": 1, "text_pages": text, "scan_pages": 1 - text}
+        return {"type": kind, **counts, "detector": detector}
+
+    return detect
+
+
+def _tool(server: Any, name: str, **arguments: Any) -> dict[str, Any]:
+    """Wynik narzędzia FastMCP jako słownik (z bloku tekstowego JSON)."""
+    result = _run(server.call_tool(name, arguments))
+    blocks = result[0] if isinstance(result, tuple) else result
+    data: dict[str, Any] = json.loads(blocks[0].text)
+    return data
 
 
 # ── Rejestracja narzędzi ─────────────────────────────────────────────────────
@@ -516,13 +538,14 @@ def test_sciezka_sieciowa_windows_jest_odrzucana_bez_otwierania(
     assert fake.requests == []
 
 
-def test_convert_start_wysyla_same_bajty_bez_sciezki(tmp_path: Path) -> None:
+@pytest.mark.parametrize("engine", ["marker", "  marker  "])
+def test_convert_start_wysyla_same_bajty_bez_sciezki(tmp_path: Path, engine: str) -> None:
     source = tmp_path / "Dokument Testowy 2026.pdf"
     source.write_bytes(TEXT_PDF.read_bytes())
     fake = FakeApi()
     api, _ = _api(fake, tmp_path)
 
-    job = _run(api.convert_start(str(source), engine="marker", lang="pol+eng", allow_empty=True))
+    job = _run(api.convert_start(str(source), engine=engine, lang="pol+eng", allow_empty=True))
 
     request = fake.requests[-1]
     assert (request.method, request.url.path) == ("POST", "/api/jobs")
@@ -541,7 +564,10 @@ def test_convert_start_wysyla_same_bajty_bez_sciezki(tmp_path: Path) -> None:
     assert job["id"] == JOB_ID and job["state"] == "queued"
 
 
-def test_convert_start_dobiera_silnik_lokalnie_zamiast_auto(tmp_path: Path) -> None:
+def test_convert_start_dobiera_silnik_lokalnie_zamiast_auto(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_client, "_detect", _detected("scanned", "pymupdf"))
     fake = FakeApi()
     api, _ = _api(fake, tmp_path)
 
@@ -593,7 +619,10 @@ def test_podmiana_pliku_podczas_detekcji_przerywa_wywolanie(
         assert source.read_bytes() == TEXT_PDF.read_bytes()
 
 
-def test_convert_start_bez_pasujacego_silnika_nie_wysyla_pliku(tmp_path: Path) -> None:
+def test_convert_start_bez_pasujacego_silnika_nie_wysyla_pliku(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_client, "_detect", _detected("scanned", "pymupdf"))
     only_text = [ENGINES[0]]
     fake = FakeApi(lambda request: httpx.Response(200, json=only_text))
     api, _ = _api(fake, tmp_path)
@@ -602,6 +631,23 @@ def test_convert_start_bez_pasujacego_silnika_nie_wysyla_pliku(tmp_path: Path) -
         _run(api.convert_start(str(SCAN_PDF)))
 
     assert [r.method for r in fake.requests] == ["GET"]
+
+
+@pytest.mark.parametrize("kind", ["native", "scanned"])
+def test_convert_start_z_detekcja_pypdf_zleca_dobor_usludze(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Reguła pypdf bierze skan ze stopką za tekst, więc o silniku decyduje usługa."""
+    monkeypatch.setattr(mcp_client, "_detect", _detected(kind, "pypdf"))
+    fake = FakeApi()
+    api, _ = _api(fake, tmp_path)
+
+    _run(api.convert_start(str(TEXT_PDF)))
+
+    request = fake.requests[-1]
+    assert (request.method, request.url.path) == ("POST", "/api/jobs")
+    assert request.url.params["engine"] == "auto"
+    assert fake.bodies[-1] == TEXT_PDF.read_bytes()
 
 
 def test_convert_start_pdf_przyjmuje_tylko_pdf_i_nie_wysyla_silnika(tmp_path: Path) -> None:
@@ -619,7 +665,13 @@ def test_convert_start_pdf_przyjmuje_tylko_pdf_i_nie_wysyla_silnika(tmp_path: Pa
 
 @pytest.mark.parametrize(
     "options",
-    [{"format": "docx"}, {"lang": "pol eng"}, {"engine": "x" * 65}, {"engine": "a&b=c"}],
+    [
+        {"format": "docx"},
+        {"lang": "pol eng"},
+        {"engine": "x" * 65},
+        {"engine": "a&b=c"},
+        {"engine": " "},
+    ],
 )
 def test_convert_start_odrzuca_zle_opcje_przed_wyslaniem(
     tmp_path: Path, options: dict[str, Any]
@@ -1007,6 +1059,92 @@ def test_klient_mcp_rozmawia_z_prawdziwym_api(tmp_path: Path) -> None:
         _run(good.job_status("f" * 32))
     with pytest.raises(McpError, match="token"):
         _run(api(secrets.token_urlsafe()).list_engines())
+
+
+@pytest.fixture
+def real_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Serwer MCP nad prawdziwym API, kolejką i silnikiem PyMuPDF4LLM bez OCR.
+
+    Tylko klient MCP rozpoznaje typ PDF regułą pypdf (jak instalacja z samym dodatkiem
+    ``mcp``); usługa używa swojej detekcji. Bez sieci, OCR i modeli.
+    """
+    pymupdf = pytest.importorskip("pymupdf")
+    pytest.importorskip("fastapi")
+    from pdf2md.engines.pymupdf4llm_engine import PyMuPDF4LLMEngine
+    from pdf2md.server.app import create_app
+    from pdf2md.server.results import ResultRunner
+    from pdf2md.service import ConversionRunner, JobStore
+
+    engine = PyMuPDF4LLMEngine()
+    if not engine.is_available():
+        pytest.skip("PyMuPDF >= 2.2 nie jest zainstalowany")
+    monkeypatch.setattr(PyMuPDF4LLMEngine, "supports_ocr", property(lambda self: False))
+
+    async def detect(path: str, limit: float) -> dict[str, Any]:
+        return pypdf_type(path) | {"detector": "pypdf"}
+
+    monkeypatch.setattr(mcp_client, "_detect", detect)
+    root = tmp_path / "dane"
+    store = JobStore(root / "jobs.sqlite3")
+    runner = ResultRunner(
+        ConversionRunner(
+            root / "results",
+            engines=lambda: [engine],
+            default_engine="pymupdf4llm",
+            default_lang="pol+eng",
+        ),
+        root / "uploads",
+    )
+    app = create_app(store, runner, allowed_hosts=["127.0.0.1:8642"])
+    # Najdłuższy dozwolony limit: usługa rozpoznaje typ PDF w osobnym procesie.
+    cfg = ClientConfig("http://127.0.0.1:8642", timeout=8.0, output_dir=tmp_path / "wyniki")
+    server = build_server(cfg, transport=httpx.ASGITransport(app=app))
+    return SimpleNamespace(server=server, store=store, runner=runner, pymupdf=pymupdf)
+
+
+def test_mcp_nie_wysyla_skanu_ze_stopka_do_silnika_bez_ocr(
+    real_service: SimpleNamespace, tmp_path: Path
+) -> None:
+    """Regresja: pypdf widzi w skanie z numerem strony tekst, a jedyny silnik nie ma OCR."""
+    from tests.unit.test_server_pwa import _scan_with_footer
+
+    scan = tmp_path / "skan.pdf"
+    scan.write_bytes(_scan_with_footer(real_service.pymupdf))
+    assert pypdf_type(str(scan))["type"] == "native"
+
+    with pytest.raises(ToolError, match="nie ma dostępnego lokalnego silnika"):
+        _tool(real_service.server, "convert_start", path=str(scan))
+
+    assert real_service.store.list() == []
+
+
+def test_mcp_konwertuje_prosty_pdf_rozpoznany_przez_pypdf(
+    real_service: SimpleNamespace, tmp_path: Path
+) -> None:
+    from pdf2md.service import JobState, Worker
+
+    lines = ["Pierwszy wiersz prostego dokumentu.", "Drugi wiersz konczy ten sam akapit."]
+    source = tmp_path / "tekst.pdf"
+    with real_service.pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((72, 100), "\n".join(lines), fontsize=11)
+        expected = page.get_text().split()
+        source.write_bytes(doc.tobytes())
+    assert expected == " ".join(lines).split()
+    assert pypdf_type(str(source))["type"] == "native"
+    server, store, runner = real_service.server, real_service.store, real_service.runner
+
+    job = _tool(server, "convert_start", path=str(source))
+    assert job["state"] == "queued" and job["engine"] == "pymupdf4llm"
+    with Worker(store, runner, engine_of=runner.engine_key) as worker:
+        finished = worker.run_once()
+    assert finished is not None and finished.state is JobState.DONE, finished
+
+    assert _tool(server, "job_status", job_id=job["id"])["state"] == "done"
+    result = _tool(server, "job_result", job_id=job["id"])
+    assert result["format"] == "md"
+    # Cały pobrany Markdown to tekst strony (po normalizacji białych znaków).
+    assert Path(result["path"]).read_text(encoding="utf-8").split() == expected
 
 
 # ── Wspólne mechanizmy z E15/E16 ─────────────────────────────────────────────

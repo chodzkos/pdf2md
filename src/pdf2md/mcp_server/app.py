@@ -57,7 +57,9 @@ def build_server(
             "scanned — same skany, mixed — jedno i drugie, unknown — nie udało się ustalić), "
             "czy wymaga OCR (needs_ocr) i który silnik konwersji usługa może dla niego "
             "wybrać (recommended_engine; null, gdy żaden nie pasuje albo usługa nie "
-            "odpowiada — wyjaśnienie w polu note). Przyjmuje tylko pliki PDF, PNG, JPEG i TIFF."
+            "odpowiada — wyjaśnienie w polu note). Rozpoznanie jest lokalne, a rekomendacja "
+            "orientacyjna: o silniku dla engine=auto rozstrzyga convert_start. Przyjmuje "
+            "tylko pliki PDF, PNG, JPEG i TIFF."
         ),
     )
     async def inspect(path: Annotated[str, Field(description=_PATH)]) -> dict[str, Any]:
@@ -104,9 +106,13 @@ def build_server(
             str,
             Field(
                 description=(
-                    "Klucz silnika z list_engines albo auto (domyślnie): wtedy silnik jest "
-                    "dobierany jak w inspect — wyłącznie spośród lokalnych, dla skanów "
-                    "i obrazów tylko z OCR."
+                    "auto (domyślnie, zalecane) dobiera lokalny silnik według typu dokumentu, "
+                    "dla skanów i obrazów tylko z OCR; gdy typ PDF rozpoznaje uproszczona "
+                    "reguła pypdf, silnik dobiera usługa. Gdy auto trafia na dokument wymagający "
+                    "OCR (skan, obraz), a silnika z OCR brak, to błąd i zadanie nie powstaje; "
+                    "dokumentów tekstowych to nie dotyczy. Jawny klucz z list_engines omija tę "
+                    "detekcję — silnik bez OCR może pominąć treść skanu, więc podawaj go tylko "
+                    "na życzenie użytkownika."
                 )
             ),
         ] = "auto",

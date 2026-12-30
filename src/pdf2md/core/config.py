@@ -160,7 +160,8 @@ pdf2md_api_token = ""
 mcp_timeout = 5.0
 # Najwięcej znaków podglądu w job_result (0 = bez podglądu, najwyżej 20000).
 mcp_preview_chars = 2000
-# Katalog (ścieżka bezwzględna) na pobrane wyniki; pusty = prywatny katalog tymczasowy.
+# Katalog (ścieżka bezwzględna) na pobrane wyniki; pusty = systemowy katalog tymczasowy.
+# Każde pobranie dostaje w nim własny prywatny podkatalog.
 mcp_output_dir = ""
 
 [api_keys]
@@ -471,7 +472,8 @@ class Settings(BaseSettings):
     mcp_token_override: str | None = Field(default=None, exclude=True, repr=False)
     mcp_timeout: float = 5.0  # limit całego wywołania narzędzia, w sekundach (1-8)
     mcp_preview_chars: int = 2000  # najwięcej znaków podglądu w job_result
-    mcp_output_dir: str = ""  # "" = prywatny katalog tymczasowy
+    #: "" = systemowy katalog tymczasowy; każde pobranie dostaje własny prywatny podkatalog.
+    mcp_output_dir: str = ""
 
     @property
     def effective_api_url(self) -> str:

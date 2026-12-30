@@ -6,6 +6,7 @@ Bez sieci, modeli i prawdziwej usługi: żądania HTTP przejmuje ``httpx.MockTra
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import os
 import secrets
@@ -724,20 +725,35 @@ def test_job_result_zapisuje_calosc_i_zwraca_ograniczony_podglad(tmp_path: Path)
     assert result["truncated"] is True and result["format"] == "md"
     saved = Path(result["path"])
     assert saved.read_bytes() == content and result["size_bytes"] == len(content)
-    assert saved.parent == cfg.output_dir and saved.suffix == ".md"
+    # Wynik leży w prywatnym podkatalogu tego pobrania, bezpośrednio w katalogu wyników.
+    assert saved.parent.parent == cfg.output_dir and saved.suffix == ".md"
+    assert saved.parent.name.startswith("pdf2md-mcp-")
+    assert [path.name for path in saved.parent.iterdir()] == [saved.name]
     assert len(json.dumps(result, ensure_ascii=False)) < 600  # treść nie jest kopiowana
     if os.name == "posix":
         assert saved.stat().st_mode & 0o777 == 0o600
+        assert saved.parent.stat().st_mode & 0o777 == 0o700
         assert cfg.output_dir.stat().st_mode & 0o777 == 0o700
 
 
 def test_job_result_za_kazdym_razem_tworzy_nowy_plik(tmp_path: Path) -> None:
-    api, _, _ = _result_api(tmp_path, b"# A\n")
+    api, cfg, _ = _result_api(tmp_path, b"# A\n")
 
     first, second = _run(api.job_result(JOB_ID)), _run(api.job_result(JOB_ID))
 
     assert first["path"] != second["path"]
     assert first["preview"] == "# A\n" and first["truncated"] is False
+    # Każde pobranie ma własny podkatalog; pierwszy wynik zostaje nietknięty.
+    folders = [Path(result["path"]).parent for result in (first, second)]
+    assert folders[0] != folders[1]
+    assert sorted(path.name for path in cfg.output_dir.iterdir()) == sorted(
+        folder.name for folder in folders
+    )
+    for result, folder in zip((first, second), folders, strict=True):
+        assert [path.name for path in folder.iterdir()] == [Path(result["path"]).name]
+        assert Path(result["path"]).read_bytes() == b"# A\n"
+        if os.name == "posix":
+            assert folder.stat().st_mode & 0o777 == 0o700
 
 
 @pytest.mark.parametrize(
@@ -869,12 +885,15 @@ def test_job_result_w_trakcie_zapisu_nie_wystawia_pliku_z_koncowym_rozszerzeniem
 ) -> None:
     """Niedokończony wynik nie może wyglądać jak gotowy PDF: nazwa końcowa dopiero po zapisie."""
     first, second = b"%PDF-1.7\n".ljust(65536, b"a"), b"b" * 1024 + b"%%EOF\n"
-    during: list[list[str]] = []
+    folders_during: list[list[str]] = []
+    files_during: list[list[str]] = []
 
     async def two_chunks() -> AsyncIterator[bytes]:
         yield first
         # Klient prosi o drugą porcję dopiero, gdy wątek zapisu potwierdził pierwszą.
-        during.append(sorted(path.name for path in cfg.output_dir.iterdir()))
+        folders = sorted(cfg.output_dir.iterdir())
+        folders_during.append([folder.name for folder in folders])
+        files_during.append(sorted(path.name for folder in folders for path in folder.iterdir()))
         yield second
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -887,12 +906,51 @@ def test_job_result_w_trakcie_zapisu_nie_wystawia_pliku_z_koncowym_rozszerzeniem
     result = _run(api.job_result(JOB_ID, format="pdf"))
 
     saved = Path(result["path"])
-    assert len(during) == 1 and len(during[0]) == 1  # w trakcie: sam plik roboczy
-    assert not during[0][0].lower().endswith(".pdf") and during[0][0] != saved.name
-    assert [path.name for path in cfg.output_dir.iterdir()] == [saved.name]  # po sukcesie
-    assert saved.parent == cfg.output_dir and saved.suffix == ".pdf"
+    assert saved.parent.parent == cfg.output_dir and saved.suffix == ".pdf"
+    # W trakcie: jeden podkatalog pobrania, a w nim sam plik roboczy .part.
+    assert folders_during == [[saved.parent.name]]
+    assert files_during == [[saved.with_suffix(".part").name]]
+    assert not files_during[0][0].lower().endswith(".pdf")
+    # Po sukcesie: ten sam podkatalog, a w nim tylko gotowy plik z pełnymi danymi.
+    assert [path.name for path in cfg.output_dir.iterdir()] == [saved.parent.name]
+    assert [path.name for path in saved.parent.iterdir()] == [saved.name]
     assert saved.read_bytes() == first + second
     assert result["size_bytes"] == len(first) + len(second) and result["format"] == "pdf"
+
+
+def test_job_result_bez_twardych_dowiazan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """System plików bez twardych dowiązań (np. exFAT): wynik i tak musi zostać opublikowany."""
+
+    def no_hard_links(*args: Any, **kwargs: Any) -> None:
+        raise OSError(errno.EOPNOTSUPP, os.strerror(errno.EOPNOTSUPP))
+
+    monkeypatch.setattr(os, "link", no_hard_links)
+    content = b"%PDF-1.7\n\x00\xff\xfe\x80 dane binarne\n%%EOF\n"
+    api, _, _ = _result_api(tmp_path, content, media="application/pdf")
+
+    result = _run(api.job_result(JOB_ID, format="pdf"))
+
+    saved = Path(result["path"])
+    assert saved.read_bytes() == content
+    assert saved.suffix == ".pdf"
+    assert result["size_bytes"] == len(content)
+
+
+def test_job_result_po_bledzie_tworzenia_pliku_usuwa_wlasny_podkatalog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_file(*args: Any, **kwargs: Any) -> None:
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(mcp_client.tempfile, "mkstemp", no_file)
+    api, cfg, _ = _result_api(tmp_path, b"# A\n")
+    assert cfg.output_dir is not None
+
+    with pytest.raises(McpError, match="mcp_output_dir") as caught:
+        _run(api.job_result(JOB_ID))
+
+    assert str(tmp_path) not in str(caught.value)
+    assert cfg.output_dir.is_dir() and not list(cfg.output_dir.iterdir())
 
 
 def test_job_result_zwykly_plik_zamiast_katalogu_wynikow_daje_opis_bez_sciezki(

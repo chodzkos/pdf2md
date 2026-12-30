@@ -46,8 +46,9 @@ mcp_output_dir = ""
   listę zadań w aplikacji przeglądarkowej, żeby nie uruchomić konwersji dwa razy. Wyniki
   większe niż 2 GiB lub zbyt duże do pobrania w tym czasie pobierz bezpośrednio przez API.
 - `mcp_output_dir` to bezwzględna ścieżka do prywatnego katalogu wyników. Pusta wartość
-  oznacza nowy katalog tymczasowy. Każde pobranie tworzy osobny plik. Przenieś potrzebne
-  wyniki w trwałe miejsce i usuń zbędne kopie samodzielnie.
+  oznacza systemowy katalog tymczasowy. Każde pobranie tworzy tam nowy prywatny podkatalog
+  `pdf2md-mcp-…` z jednym plikiem wyniku; działa to także na dyskach bez twardych dowiązań
+  (np. exFAT). Przenieś potrzebne wyniki w trwałe miejsce i usuń zbędne kopie samodzielnie.
 
 ## Przykład pracy z dokumentem
 

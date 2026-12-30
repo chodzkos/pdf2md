@@ -16,12 +16,14 @@ Zasady:
   jest sprawdzany przed zbudowaniem adresu.
 - **Błędy:** klient MCP dostaje stałe opisy. Treść odpowiedzi usługi, tekst wyjątków,
   adresy i token nie trafiają do komunikatów.
-- **Wynik:** zapisywany strumieniowo do nowego pliku roboczego ``.part`` (``mkstemp``: prawa
-  0600), a nazwę z rozszerzeniem formatu dostaje dopiero po zapisaniu całości i zamknięciu —
-  bez zastępowania istniejącego pliku. Do odpowiedzi trafia najwyżej ustawiona liczba znaków
-  podglądu. Plik tworzy, zapisuje, zamyka, publikuje i — po błędzie albo limicie czasu —
-  usuwa jeden wątek; wywołanie nie czeka na zawieszony dysk. Błąd zapisu lokalnego to stały
-  opis bez ścieżki.
+- **Wynik:** każde pobranie dostaje nowy prywatny podkatalog (``mkdtemp``: prawa 0700)
+  w katalogu wyników albo w systemowym katalogu tymczasowym. Wynik jest w nim zapisywany
+  strumieniowo do pliku roboczego ``.part`` (``mkstemp``: prawa 0600), a nazwę z rozszerzeniem
+  formatu dostaje dopiero po zapisaniu całości i zamknięciu (``os.rename``; w świeżym
+  podkatalogu nie ma czego zastąpić, twarde dowiązania nie są potrzebne). Do odpowiedzi trafia
+  najwyżej ustawiona liczba znaków podglądu. Podkatalog i plik tworzy, zapisuje, zamyka,
+  publikuje i — po błędzie albo limicie czasu — usuwa jeden wątek; wywołanie nie czeka na
+  zawieszony dysk. Błąd zapisu lokalnego to stały opis bez ścieżki.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ import stat
 import sys
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -119,6 +121,8 @@ _NO_ENGINE = (
 _SAVE_FAILED = "Nie można zapisać wyniku. Sprawdź katalog mcp_output_dir i uprawnienia do zapisu."
 #: Rozszerzenie pliku roboczego: niedokończony wynik nie wygląda jak gotowy dokument.
 _PART = ".part"
+#: Początek nazwy prywatnego podkatalogu jednego pobrania.
+_FOLDER_PREFIX = "pdf2md-mcp-"
 
 _WINDOWS = os.name == "nt"
 
@@ -141,7 +145,7 @@ class ClientConfig:
     token: str | None = field(default=None, repr=False)  # sekret: nigdy w repr() ani logach
     timeout: float = 5.0
     preview_chars: int = 2000
-    output_dir: Path | None = None  # None = prywatny katalog tymczasowy
+    output_dir: Path | None = None  # None = systemowy katalog tymczasowy
 
     @classmethod
     def from_settings(cls, settings: Settings) -> ClientConfig:
@@ -303,19 +307,22 @@ class _Preview:
 
 
 class _ResultWriter:
-    """Zapis wyniku w jednym wątku roboczym — jedynym właścicielu pliku.
+    """Zapis wyniku w jednym wątku roboczym — jedynym właścicielu podkatalogu i pliku.
 
-    Wątek tworzy plik roboczy ``.part`` (``mkstemp``), zapisuje porcje z kolejki, zamyka go,
-    nadaje mu nazwę z rozszerzeniem formatu (bez zastępowania istniejącego pliku) i czeka na
-    decyzję ``settle``: plik zostaje albo wątek go usuwa. Usuwa wyłącznie nazwy, które sam
-    utworzył. Pętla zdarzeń podaje po jednej porcji i czeka na jej potwierdzenie, więc
-    pobieranie nie wyprzedza dysku, a anulowanie (limit czasu) nie czeka na dysk:
-    ``settle(keep=False)`` wraca od razu, a wątek sprząta, gdy skończy bieżącą operację.
-    Błąd dysku (``OSError``, także przy tworzeniu katalogu) wraca jako ``McpError`` ze stałym
-    opisem.
+    Wątek tworzy nowy prywatny podkatalog pobrania (``mkdtemp``, prawa 0700) w ``directory``
+    (tworzonym w razie potrzeby) albo — gdy ``directory`` to ``None`` — w systemowym katalogu
+    tymczasowym. W nim tworzy plik roboczy ``.part`` (``mkstemp``), zapisuje porcje z kolejki,
+    zamyka go, nadaje mu nazwę z rozszerzeniem formatu (``os.rename``; podkatalog jest świeży,
+    więc niczego nie zastępuje) i czeka na decyzję ``settle``: wynik zostaje albo wątek go
+    usuwa. Usuwa wyłącznie własny plik i własny pusty podkatalog (``rmdir``), także gdy nie
+    udało się utworzyć pliku. Pętla zdarzeń podaje po jednej porcji i czeka na jej
+    potwierdzenie, więc pobieranie nie wyprzedza dysku, a anulowanie (limit czasu) nie czeka
+    na dysk: ``settle(keep=False)`` wraca od razu, a wątek sprząta, gdy skończy bieżącą
+    operację. Błąd dysku (``OSError``, także przy tworzeniu katalogu) wraca jako ``McpError``
+    ze stałym opisem.
     """
 
-    def __init__(self, directory: Callable[[], Path], prefix: str) -> None:
+    def __init__(self, directory: Path | None, prefix: str) -> None:
         self._directory, self._prefix = directory, prefix
         self._loop = asyncio.get_running_loop()
         self._chunks: queue.SimpleQueue[bytes | None] = queue.SimpleQueue()
@@ -362,13 +369,16 @@ class _ResultWriter:
         ``suffix`` to rozszerzenie nazwy docelowej (``.md``, ``.pdf``…); do końca zapisu plik
         ma rozszerzenie ``.part``.
         """
-        owned: list[str] = []  # nazwy utworzone przez ten wątek; tylko je wolno mu usunąć
+        # Podkatalog i plik (roboczy albo gotowy) utworzone przez ten wątek; tylko je wolno
+        # mu usunąć.
+        folder = owned = ""
         try:
+            if self._directory is not None:
+                self._directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # mkdtemp: nowy podkatalog o losowej nazwie, prawa 0700 — osobny dla każdego pobrania.
+            folder = tempfile.mkdtemp(prefix=_FOLDER_PREFIX, dir=self._directory)
             # mkstemp: nowy plik o losowej nazwie, prawa 0600, nigdy nie nadpisuje istniejącego.
-            descriptor, work = tempfile.mkstemp(
-                prefix=self._prefix, suffix=_PART, dir=self._directory()
-            )
-            owned.append(work)
+            descriptor, owned = tempfile.mkstemp(prefix=self._prefix, suffix=_PART, dir=folder)
             try:
                 handle = os.fdopen(descriptor, "wb")
             except BaseException:
@@ -380,16 +390,11 @@ class _ResultWriter:
                     self._notify()
             if not self._settled.is_set():
                 # Całość zapisana i zamknięta: nazwa docelowa pojawia się jednym krokiem.
-                # Zajęta nazwa to błąd (FileExistsError) — cudzy plik zostaje nietknięty.
-                final = work.removesuffix(_PART) + suffix
-                if _WINDOWS:
-                    os.rename(work, final)  # Windows: rename nie zastępuje istniejącego pliku
-                    owned[:] = [final]
-                else:
-                    os.link(work, final)  # POSIX: rename by zastąpił; link odmawia
-                    owned.append(final)
-                    os.unlink(work)
-                    owned.remove(work)
+                # Podkatalog jest świeży i prywatny, więc rename niczego nie zastępuje
+                # i działa także tam, gdzie nie ma twardych dowiązań.
+                final = owned.removesuffix(_PART) + suffix
+                os.rename(owned, final)
+                owned = final
                 self._path = str(Path(final).resolve())
                 self._notify()
                 self._settled.wait()  # decyzja pętli: wynik oddany albo wywołanie przerwane
@@ -402,9 +407,13 @@ class _ResultWriter:
             self._error = exc
             self._notify()
         if not (self._keep and self._error is None):
-            for name in owned:  # także anulowanie i limit czasu, również w trakcie publikacji
+            # Także anulowanie i limit czasu, również w trakcie publikacji i po błędzie mkstemp.
+            if owned:
                 with suppress(OSError):
-                    os.unlink(name)
+                    os.unlink(owned)
+            if folder:
+                with suppress(OSError):
+                    os.rmdir(folder)  # tylko pusty: cudzych plików wątek nie usuwa
 
 
 def _clip(value: object) -> str | None:
@@ -469,7 +478,6 @@ class PdfApi:
     ) -> None:
         self.config = config
         self._transport = transport  # atrapa usługi w testach
-        self._temp_dir: Path | None = None
 
     # ── Narzędzia ────────────────────────────────────────────────────────────
 
@@ -727,15 +735,6 @@ class PdfApi:
                 handle.close()
         return _job_view(data)
 
-    def _result_dir(self) -> Path:
-        """Katalog na wyniki: z konfiguracji albo prywatny tymczasowy (0700) tego procesu."""
-        if self.config.output_dir is not None:
-            self.config.output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            return self.config.output_dir
-        if self._temp_dir is None or not self._temp_dir.is_dir():
-            self._temp_dir = Path(tempfile.mkdtemp(prefix="pdf2md-mcp-"))
-        return self._temp_dir
-
     async def _job_result(
         self, job_id: str, fmt: str | None, max_chars: int | None
     ) -> dict[str, Any]:
@@ -747,8 +746,8 @@ class PdfApi:
             limit = min(max(max_chars, 0), limit)
         params = {"format": fmt} if fmt else None
         url = f"/api/jobs/{job_id}/result"
-        # Katalog, plik, zapis i sprzątanie należą do wątku ``writer``; tu tylko strumień HTTP.
-        writer = _ResultWriter(self._result_dir, f"pdf2md-{job_id}-")
+        # Podkatalog, plik, zapis i sprzątanie należą do wątku ``writer``; tu tylko strumień HTTP.
+        writer = _ResultWriter(self.config.output_dir, f"pdf2md-{job_id}-")
         preview, size = _Preview(limit), 0
         try:
             async with (

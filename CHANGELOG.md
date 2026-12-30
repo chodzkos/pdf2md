@@ -117,6 +117,7 @@
 - **CLI: `pdf2md convert` (#147).** Istniejący plik ma pierwszeństwo przed wzorcem, także gdy nawiasy są w nazwie katalogu. Gdy pliku nie ma albo pod tą nazwą istnieje katalog, program nadal rozwija wzorzec.
   Jeśli odmowa dostępu, błąd dysku lub pętla dowiązań uniemożliwia sprawdzenie `archiwum[1]/raport.pdf`, polecenie zwraca `io_error` (kod 1) zamiast konwertować `archiwum1/raport.pdf`. Tak samo kończy się próba konwersji zerwanego dowiązania `r[1].pdf` obok `r1.pdf`.
   Gdy system odmawia odczytu listy plików w `z`, polecenie `pdf2md convert a.pdf 'z/*.pdf'` zwraca `io_error` przed konwersją `a.pdf`, nawet jeśli pliki w `z` można otwierać po nazwie (np. przy uprawnieniach `0111` na POSIX). Jeśli katalog jest dostępny, ale nic nie pasuje do wzorca, program nadal konwertuje `a.pdf`.
+  Jeśli znaleziony podkatalog zniknie lub jego ścieżka okaże się za długa, `convert` zwraca `io_error` zamiast konwertować niepełną listę. Przy wyszukiwaniu katalogów program pomija zapętlone dowiązania, a w Windows także złącza bez celu lub z odmową dostępu (np. `Documents\My Music`).
   W Windows reguła dotyczy również `pdf2md -- convert`. Program rozwija wzorce tylko dla plików wejściowych, nie dla wartości opcji takich jak `-o` i `--output-dir`. Wywołanie `cli.main` respektuje `windows_expand_args=False` zarówno po nazwie, jak i pozycyjnie.
 
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).

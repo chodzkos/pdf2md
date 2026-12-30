@@ -258,13 +258,39 @@ def _is_literal_file(pattern: str) -> bool:
         return False
 
 
-def _scan_matches(directory: str, name: str, *, dirs_only: bool) -> Iterator[str]:
+def _inaccessible_junction(path: str, exc: OSError) -> bool:
+    # Windows blokuje listowanie złączy zgodności, np. Documents\My Music.
+    if not _WINDOWS or not isinstance(exc, (PermissionError, FileNotFoundError)):
+        return False
+    mount_point: int | None = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    if mount_point is None:
+        return False
+    try:
+        tag: int | None = getattr(os.lstat(path), "st_reparse_tag", None)
+    except OSError:
+        return False  # Nie potwierdziliśmy złącza — zgłoś pierwotny błąd.
+    return tag == mount_point
+
+
+def _scan_matches(
+    directory: str, name: str, *, dirs_only: bool, matched_parent: bool
+) -> Iterator[str]:
     # glob.glob() pomija błędy scandir(), przez co niepełna lista wygląda jak sukces.
     recursive = _WINDOWS and name == "**"
     pending = [directory]
     while pending:
         current = pending.pop()
-        with os.scandir(current or os.curdir) as entries:
+        try:
+            scan = os.scandir(current or os.curdir)
+        except OSError as exc:
+            # Brak katalogu startowego to brak dopasowań. Podkatalog już znaleźliśmy.
+            if not matched_parent and current == directory:
+                if _no_match(exc):
+                    continue
+            elif _inaccessible_junction(current, exc):
+                continue
+            raise
+        with scan as entries:
             if recursive and (current or dirs_only):
                 yield current  # ** pasuje również do zera poziomów katalogów.
             for entry in entries:
@@ -273,33 +299,41 @@ def _scan_matches(directory: str, name: str, *, dirs_only: bool) -> Iterator[str
                 if not fnmatch.fnmatch(entry.name, name):
                     continue
                 path = os.path.join(current, entry.name)
-                if recursive and entry.is_dir():
+                try:
+                    is_dir = (recursive or dirs_only) and entry.is_dir()
+                except OSError as exc:
+                    if exc.errno == errno.ELOOP or _inaccessible_junction(path, exc):
+                        continue
+                    raise
+                if recursive and is_dir:
                     pending.append(path)
-                elif not dirs_only or entry.is_dir():
+                elif not dirs_only or is_dir:
                     yield path
 
 
 def _glob_matches(pattern: str, *, dirs_only: bool = False) -> Iterator[str]:
     parent, name = os.path.split(pattern)
-    if parent != pattern and glob.has_magic(parent):
-        directories = _glob_matches(parent, dirs_only=True)
-    else:
-        directories = iter([parent])
+    expand_parent = parent != pattern and glob.has_magic(parent)
+    directories = _glob_matches(parent, dirs_only=True) if expand_parent else iter([parent])
 
     for directory in directories:
+        if glob.has_magic(name):
+            yield from _scan_matches(
+                directory, name, dirs_only=dirs_only, matched_parent=expand_parent
+            )
+            continue
+
+        # Znana nazwa po wzorcu katalogu nie wymaga prawa do listowania.
+        path = os.path.join(directory, name)
+        require_dir = dirs_only or not name
         try:
-            if glob.has_magic(name):
-                yield from _scan_matches(directory, name, dirs_only=dirs_only)
-            else:
-                # Znana nazwa po wzorcu katalogu nie wymaga prawa do listowania.
-                path = os.path.join(directory, name)
-                require_dir = dirs_only or not name
-                info = os.stat(path, follow_symlinks=require_dir)
-                if not require_dir or stat.S_ISDIR(info.st_mode):
-                    yield path
+            info = os.stat(path, follow_symlinks=require_dir)
         except OSError as exc:
-            if not _no_match(exc):
-                raise
+            if _no_match(exc):
+                continue
+            raise
+        if not require_dir or stat.S_ISDIR(info.st_mode):
+            yield path
 
 
 def _expand_pattern(pattern: str) -> list[str]:
@@ -307,14 +341,14 @@ def _expand_pattern(pattern: str) -> list[str]:
         if not glob.has_magic(pattern) or _is_literal_file(pattern):
             return [pattern]
         return sorted(_glob_matches(pattern))
-    except PermissionError as exc:
-        detail = f" ({exc.filename})" if exc.filename and exc.filename != pattern else ""
-        raise CliError(
-            f"Brak dostępu do ścieżki wejściowej: {pattern}{detail}", "io_error"
-        ) from exc
     except OSError as exc:
+        detail = f" ({exc.filename})" if exc.filename and exc.filename != pattern else ""
+        if isinstance(exc, PermissionError):
+            raise CliError(
+                f"Brak dostępu do ścieżki wejściowej: {pattern}{detail}", "io_error"
+            ) from exc
         raise CliError(
-            f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})",
+            f"Nie można sprawdzić ścieżki wejściowej: {pattern}{detail} ({exc.strerror or exc})",
             "io_error",
         ) from exc
 

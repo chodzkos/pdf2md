@@ -165,7 +165,9 @@ Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_er
 podaje zamiennik), `invalid_profile`, `unknown_llm`, `password_required`,
 `ocr_required`, `empty_corpus`, `engine_unavailable`, `llm_unavailable`, `missing_dependency`,
 `io_error` (w `convert` błąd odczytu przy sprawdzaniu argumentu ze znakami wzorca,
-zerwane dowiązanie pod tą nazwą lub błąd odczytu katalogu podczas rozwijania wzorca),
+zerwane dowiązanie pod tą nazwą lub błąd odczytu katalogu podczas rozwijania wzorca;
+przy wyszukiwaniu katalogów program pomija zapętlone dowiązania, a w Windows także
+złącza bez celu lub z odmową dostępu),
 `conversion_failed`, `internal_error`, `interrupted`.
 
 `compare` kończy się kodem `1`, gdy co najmniej jeden uruchomiony silnik zakończył się błędem

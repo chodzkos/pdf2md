@@ -46,8 +46,38 @@ function inline(doc, parent, text) {
   return parent;
 }
 
+// Komórki wiersza tabeli, w jednym przejściu po znakach. Kreska po nieparzystej liczbie
+// backslashy („\|”) jest treścią komórki i znika tylko ten jeden backslash; po parzystej
+// („\\|”) dzieli wiersz. Pozostałe backslashe zostają bez zmian. Kreska w domkniętym kodzie
+// `…` (jak w INLINE: niepustym) nie dzieli wiersza; niedomknięty backtick to zwykły znak.
+// Zewnętrzne kreski są opcjonalne.
 function cells(line) {
-  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+  const text = line.trim();
+  const out = [];
+  let cell = "";
+  let codeEnd = -1; // pozycja backticka zamykającego bieżący kod
+  for (let i = text.startsWith("|") ? 1 : 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === "\\") {
+      let end = i + 1; // koniec ciągu backslashy
+      while (text[end] === "\\") end += 1;
+      const escaped = text[end] === "|" && (end - i) % 2 === 1;
+      cell += escaped ? `${text.slice(i, end - 1)}|` : text.slice(i, end);
+      i = escaped ? end : end - 1;
+    } else if (char === "|" && i > codeEnd) {
+      out.push(cell.trim());
+      cell = "";
+    } else {
+      if (char === "`" && i > codeEnd) {
+        // -1: dalej nie ma backticka, więc ta gałąź już się nie powtórzy
+        const end = text.indexOf("`", i + 1);
+        if (end > i + 1) codeEnd = end;
+      }
+      cell += char;
+    }
+  }
+  if (cell || !out.length) out.push(cell.trim()); // po ostatniej kresce nie ma pustej komórki
+  return out;
 }
 
 function isTableRule(line) {

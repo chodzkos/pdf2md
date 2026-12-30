@@ -53,7 +53,10 @@ systemu. Nie ma kroku budowania ani zależności: to kilka plików statycznych z
   nie może uruchomić skryptu. Podgląd pokazuje najwyżej 300 000 znaków: aplikacja czyta
   odpowiedź porcjami i po przekroczeniu limitu przerywa pobieranie, więc długi dokument nie
   jest ściągany w całości. Zamknięcie podglądu albo otwarcie kolejnego przerywa pobieranie
-  w toku. Całość jest w pobranym pliku.
+  w toku. Całość jest w pobranym pliku. W tabeli kreska po backslashu (`\|`) i kreska
+  w kodzie `` `a|b` `` należą do komórki.
+- **„Pobierz”**, inaczej niż podgląd, wczytuje cały wynik do pamięci przeglądarki (Blob)
+  i dopiero wtedy zapisuje plik. Duży wynik, np. ZIP z obrazami, może obciążyć pamięć telefonu.
 - **Token:** gdy usługa go wymaga, aplikacja pyta o niego i trzyma wyłącznie w pamięci karty.
   Nie zapisuje go w przeglądarce — po odświeżeniu strony podaje się go ponownie.
 - **Instalacja na ekranie głównym i praca bez sieci:** manifest i service worker. Service
@@ -88,7 +91,11 @@ Opcje w adresie żądania:
   widać w polu `engine` zadania. Kandydaci to wyłącznie lokalne `pymupdf4llm`, `docling`
   i `mineru` (w tej kolejności), o ile są dozwolone i dostępne. PDF z tekstem na każdej
   stronie dostaje pierwszy z nich; skan, PDF mieszany i obraz — pierwszy z OCR (`pymupdf4llm`
-  tylko z dodatkiem `ocr-lite`). Docling skonfigurowany z `docling_pipeline = vlm` nie używa
+  tylko z dodatkiem `ocr-lite`). Strona, na której jeden obraz zajmuje co najmniej połowę
+  powierzchni, a tekst ma najwyżej 100 znaków (bez białych znaków), liczy się jak skan —
+  także gdy ten tekst to np. krótki podpis, bo jego położenie nie jest sprawdzane. Krótki
+  tekst bez dużego obrazu wystarcza do konwersji bez OCR.
+  Docling skonfigurowany z `docling_pipeline = vlm` nie używa
   OCR, więc dla skanów i obrazów jest pomijany (w `/api/engines` ma wtedy `ocr: false`);
   jawne `engine=docling` działa bez zmian. Silniki łączące się z serwerem modelu (`vlm-endpoint`,
   `paddleocr-vl`), `liteparse` i `marker` nie są dobierane automatycznie — można je wskazać

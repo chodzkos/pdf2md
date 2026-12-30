@@ -23,6 +23,7 @@ import pytest
 pytest.importorskip("fastapi")
 
 from pdf2md.core.engine_catalog import ENGINE_CATALOG
+from pdf2md.detection.pdf_type import detect_pdf_type
 from pdf2md.engines import docling_engine
 from pdf2md.engines.base import ConversionEngine
 from pdf2md.engines.docling_engine import DoclingEngine
@@ -463,6 +464,22 @@ def test_naglowek_zachowuje_krzyzyk_w_tytule_i_wytrzymuje_dlugie_odstepy() -> No
     assert _tags(tree).count("table") == 1  # sama linia odstępów nie jest linią tabeli
 
 
+def test_tabela_nie_dzieli_komorki_na_kresce_po_backslashu_ani_w_kodzie() -> None:
+    tree = _render(
+        "| x | y |\n|---|---|\n| a\\|b | `c|d` |\n| e | f\\|\n| C:\\tmp\\a | g\\\\| h\\\\\\|i |\n"
+    )
+    nodes = list(_walk(tree))
+    assert [node["tag"] for node in nodes].count("table") == 1
+    rows = [node for node in nodes if node["tag"] == "tr"]
+    cells = [[_text(cell) for cell in row["children"]] for row in rows]
+    # Końcowe „\|” to treść ostatniej komórki, nie zewnętrzna kreska wiersza.
+    assert cells[:3] == [["x", "y"], ["a|b", "c|d"], ["e", "f|"]]
+    # Para backslashy nie ucieka kreski („g\\|” kończy komórkę), trzy — tak; ścieżka bez zmian.
+    assert cells[3:] == [["C:\\tmp\\a", "g\\\\", "h\\\\|i"]]
+    assert [_text(node) for node in nodes if node["tag"] == "code"] == ["c|d"]
+    assert "`" not in _text(tree)
+
+
 def test_podglad_wytrzymuje_dlugie_i_niedomkniete_wejscie() -> None:
     tree = _render("**a " * 60_000 + "\n\n```\nniedomknięty <script>" + "\n" + "> " * 5_000 + "x")
     assert all(node["tag"] in ALLOWED_TAGS and not node["attrs"] for node in _walk(tree))
@@ -632,6 +649,75 @@ def test_auto_dla_pdf_mieszanego_wybiera_ocr(tmp_path: Path) -> None:
     mixed.new_page()  # strona bez tekstu
     client, _, _ = _app(tmp_path, *_engines())
     assert _auto(client, mixed.tobytes()).json()["engine"] == "docling"
+
+
+def _scan_with_footer(pymupdf: Any) -> bytes:
+    """Skan, którego jedynym tekstem jest numer strony dopisany na dole."""
+    with pymupdf.open(stream=SCAN_PDF, filetype="pdf") as scan:
+        for number, page in enumerate(scan, start=1):
+            page.insert_text((page.rect.width / 2, page.rect.height - 20), str(number), fontsize=9)
+        content: bytes = scan.tobytes()
+    with pymupdf.open(stream=content, filetype="pdf") as pages:
+        texts = [page.get_text().strip() for page in pages]
+    assert texts and texts == [str(number) for number in range(1, len(texts) + 1)]
+    return content
+
+
+def _detected(tmp_path: Path, content: bytes) -> dict[str, Any]:
+    """Wynik detektora wprost, bez usługi: ``unknown`` też dałby w ``auto`` wybór OCR."""
+    path = tmp_path / "wprost.pdf"
+    path.write_bytes(content)
+    return detect_pdf_type(str(path))
+
+
+def test_detektor_uznaje_skan_z_sama_stopka_za_skan_a_nie_za_blad(tmp_path: Path) -> None:
+    content = _scan_with_footer(pytest.importorskip("pymupdf"))
+    result = _detected(tmp_path, content)
+    assert result["reason"] == "" and result["pages"] > 0
+    assert (result["type"], result["text_pages"]) == ("scanned", 0)
+    assert result["scan_pages"] == result["pages"]
+
+
+def test_auto_dla_skanu_z_sama_stopka_wybiera_ocr(tmp_path: Path) -> None:
+    content = _scan_with_footer(pytest.importorskip("pymupdf"))
+    client, store, _ = _app(tmp_path, *_engines())
+    response = _auto(client, content)
+    assert response.status_code == 201, response.text
+    assert response.json()["engine"] == "docling"
+    assert [job.options["engine"] for job in store.list()] == ["docling"]
+
+
+def test_auto_dla_skanu_z_sama_stopka_bez_ocr_odmawia(tmp_path: Path) -> None:
+    content = _scan_with_footer(pytest.importorskip("pymupdf"))
+    client, store, root = _app(tmp_path, *_engines(docling=False))
+    response = _auto(client, content)
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"]["code"] == "auto_unavailable"
+    assert store.list() == []
+    assert [path for path in (root / "uploads").rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize("logo", [False, True], ids=["sam-tekst", "male-logo"])
+def test_auto_dla_krotkiego_pdf_tekstowego_bez_ocr_wybiera_lekki_silnik(
+    tmp_path: Path, logo: bool
+) -> None:
+    pymupdf = pytest.importorskip("pymupdf")
+    with pymupdf.open() as short:
+        page = short.new_page()
+        page.insert_text((72, 72), "Ala")  # kilka znaków
+        if logo:  # mały obrazek nie robi ze strony skanu
+            pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 16, 16))
+            pixmap.clear_with(128)
+            page.insert_image(pymupdf.Rect(72, 100, 120, 148), pixmap=pixmap)
+        assert page.get_text().strip() == "Ala" and bool(page.get_images()) is logo
+        content: bytes = short.tobytes()
+    detected = _detected(tmp_path, content)
+    assert (detected["type"], detected["reason"]) == ("native", "")
+    client, store, _ = _app(tmp_path, *_engines(docling=False))
+    response = _auto(client, content)
+    assert response.status_code == 201, response.text
+    assert response.json()["engine"] == "pymupdf4llm"
+    assert [job.options["engine"] for job in store.list()] == ["pymupdf4llm"]
 
 
 def test_auto_wykrywa_typ_w_osobnym_procesie_z_limitem_czasu(

@@ -7,7 +7,10 @@ Zasady:
   ``paddleocr-vl``), ``scan-pipeline`` oraz silniki „tylko na jawny wybór” (``liteparse``,
   ``marker``) nigdy nie są wybierane automatycznie; ich dostępność nie jest nawet sprawdzana.
 - **Skan, PDF mieszany i obraz wymagają silnika z OCR.** PDF z tekstem na każdej stronie
-  dostaje pierwszy dostępny silnik z listy.
+  dostaje pierwszy dostępny silnik z listy. Strona, na której jeden obraz zajmuje co najmniej
+  połowę powierzchni, a tekst ma najwyżej 100 znaków (bez białych znaków), liczy się jak
+  skan — także gdy ten tekst to np. krótki podpis, bo jego położenie nie jest sprawdzane.
+  Krótki tekst bez dużego obrazu wystarcza do konwersji bez OCR.
 - **Typ PDF rozpoznaje osobny, krótki proces** (``pdf2md.detection.pdf_type``): PyMuPDF nie
   jest bezpieczny dla wątków, a uszkodzony plik nie może zawiesić ani wywrócić serwera.
   Proces rusza bez powłoki, z limitem czasu i bez zmiennych ``PDF2MD_SERVE_*`` (token).
@@ -44,7 +47,7 @@ _CHILD = (
 
 
 def needs_ocr(path: Path) -> bool:
-    """Czy plik wymaga OCR: obraz, skan, PDF mieszany albo PDF, którego nie udało się zbadać."""
+    """Czy plik wymaga OCR: obraz, skan (także z samą stopką), PDF mieszany albo niezbadany."""
     if path.suffix != ".pdf":
         return True
     # -P: katalog roboczy serwera nie trafia na ścieżkę importów procesu potomnego.

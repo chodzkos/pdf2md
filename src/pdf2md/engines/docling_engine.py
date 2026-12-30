@@ -380,6 +380,16 @@ class DoclingEngine(ConversionEngine):
         "images_scale",
     }
 
+    @property
+    def ocr_enabled(self) -> bool:
+        """Czy konwersja w bieżącej konfiguracji używa OCR.
+
+        ``supports_ocr`` to ogólna zdolność silnika; tu liczy się ``docling_pipeline`` —
+        ten sam wybór co w ``_build_converter``. Pipeline ``vlm`` czyta strony modelem,
+        bez OCR. Niczego nie importuje ani nie sonduje.
+        """
+        return self._choice({}, "docling_pipeline", DOCLING_PIPELINES) != "vlm"
+
     def is_available(self) -> bool:
         """Sprawdza obecność pakietu bez importowania Docling."""
         try:

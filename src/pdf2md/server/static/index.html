@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f5f2ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#15171c" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="Konwersja PDF i zdjęć stron do Markdown, EPUB i PDF z warstwą tekstu.">
+  <title>pdf2md</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.mjs"></script>
+</head>
+<body>
+  <header class="top">
+    <h1>pdf2md</h1>
+    <p id="service" class="status" role="status">Łączenie z usługą…</p>
+  </header>
+
+  <main>
+    <section class="card" aria-labelledby="new-title">
+      <h2 id="new-title">Nowa konwersja</h2>
+      <form id="upload" novalidate>
+        <div class="pick">
+          <input id="file" class="sr-only" type="file"
+                 accept="application/pdf,image/jpeg,image/png,image/tiff,.pdf,.jpg,.jpeg,.png,.tif,.tiff">
+          <label class="button" for="file">Wybierz plik</label>
+          <input id="camera" class="sr-only" type="file" accept="image/jpeg,image/png" capture="environment">
+          <label class="button" for="camera">Zrób zdjęcie</label>
+        </div>
+        <p id="chosen" class="hint" aria-live="polite">Nie wybrano pliku. Przyjmowane: PDF, JPEG, PNG, TIFF.</p>
+
+        <div class="fields">
+          <div class="field">
+            <label for="format">Wynik</label>
+            <select id="format">
+              <option value="md">Markdown</option>
+              <option value="zip">ZIP: Markdown z obrazami</option>
+              <option value="epub">EPUB</option>
+              <option value="pdf">PDF z warstwą tekstu</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="engine">Silnik</label>
+            <select id="engine" aria-describedby="engine-hint">
+              <option value="auto">Automatycznie</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="lang">Język OCR <span class="optional">(opcjonalnie)</span></label>
+            <input id="lang" type="text" autocomplete="off" autocapitalize="none"
+                   spellcheck="false" maxlength="64" placeholder="pol+eng" aria-describedby="lang-hint">
+          </div>
+        </div>
+        <p id="engine-hint" class="hint">Automatycznie: usługa sprawdza dokument i dobiera lokalny silnik — dla skanów i zdjęć z OCR.</p>
+        <p id="lang-hint" class="hint">Kody języków połączone plusem. Puste pole oznacza ustawienie usługi.</p>
+
+        <button id="send" class="button primary" type="submit">Wyślij do konwersji</button>
+        <progress id="sending" max="1" value="0" aria-label="Postęp wysyłania" hidden></progress>
+        <p id="form-message" class="message" role="alert"></p>
+      </form>
+    </section>
+
+    <section aria-labelledby="jobs-title">
+      <h2 id="jobs-title">Zadania</h2>
+      <p id="jobs-empty" class="hint">Brak zadań. Wyślij pierwszy dokument.</p>
+      <ul id="jobs" class="jobs"></ul>
+    </section>
+  </main>
+
+  <dialog id="preview" aria-labelledby="preview-title">
+    <header class="dialog-top">
+      <h2 id="preview-title">Podgląd Markdown</h2>
+      <button id="preview-close" class="button" type="button">Zamknij</button>
+    </header>
+    <p id="preview-note" class="hint"></p>
+    <article id="preview-body" class="markdown" tabindex="0" aria-label="Treść dokumentu"></article>
+  </dialog>
+
+  <dialog id="token-dialog" aria-labelledby="token-title">
+    <form id="token-form" method="dialog">
+      <h2 id="token-title">Token dostępu</h2>
+      <p class="hint">Usługa wymaga tokenu. Pozostaje tylko w pamięci tej karty — po jej zamknięciu lub odświeżeniu trzeba go podać ponownie.</p>
+      <label for="token">Token</label>
+      <input id="token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+      <p id="token-message" class="message" role="alert"></p>
+      <button class="button primary" type="submit">Użyj tokenu</button>
+    </form>
+  </dialog>
+
+  <a id="download" hidden></a>
+  <noscript><p class="card">Aplikacja wymaga włączonej obsługi JavaScript.</p></noscript>
+</body>
+</html>

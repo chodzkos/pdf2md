@@ -41,8 +41,32 @@ def _installed(monkeypatch: pytest.MonkeyPatch, versions: dict[str, str]) -> Non
 KEEP_OLD = "OCRMode.SELECT_KEEP_OLD"
 
 
-def _rapidocr_exec_ocr(*_args: object, **_kwargs: object) -> None:
-    """Atrapa ``pymupdf4llm.ocr.rapidocr_api.exec_ocr``."""
+def _rapidocr_exec_ocr(page: object = None, **kwargs: object) -> None:
+    """Atrapa ``pymupdf4llm.ocr.rapidocr_api.exec_ocr``; strona-atrapa zapisuje wywołanie."""
+    if isinstance(page, _FakePage):
+        page.events.append(("ocr", kwargs))
+
+
+class _FakePage:
+    """Strona-atrapa: ``scan`` to wynik reguły skanu ze stopką, ``hidden`` — widoczność tekstu
+    (``None`` = strona bez tekstu)."""
+
+    def __init__(self, number: int, *, scan: bool, hidden: bool | None) -> None:
+        self.number = number
+        self.scan = scan
+        self.hidden = hidden
+        self.events: list[tuple[str, object]] = []
+
+    def get_text(self, kind: str, *, flags: int) -> dict[str, object]:
+        # flags=0 (bez TEXT_PRESERVE_IMAGES): PyMuPDF nie oddaje bloków obrazów ani ich bajtów.
+        assert (kind, flags) == ("dict", 0)
+        if self.hidden is None:
+            return {"blocks": []}
+        spans = [{"text": "1", "hidden": self.hidden}, {"text": "  ", "hidden": False}]
+        return {"blocks": [{"type": 0, "lines": [{"spans": spans}]}]}
+
+    def remove_rotation(self) -> None:
+        self.events.append(("remove_rotation", None))
 
 
 class _FakeDoc:
@@ -64,13 +88,42 @@ class _BrokenDoc(_FakeDoc):
         raise ValueError("uszkodzony PDF")
 
 
+class _PagedDoc(_FakeDoc):
+    """PDF-atrapa ze stronami; ``to_markdown`` oddaje wykonawcy OCR każdą wybraną stronę."""
+
+    is_pdf = True
+
+    def __init__(self, captured: dict[str, object], pages: list[_FakePage]) -> None:
+        super().__init__(captured)
+        self.pages = pages
+        self.page_count = len(pages)
+
+    def load_page(self, number: int) -> _FakePage:
+        return self.pages[number]
+
+    def to_markdown(self, **kwargs: object) -> str:
+        ocr_function = kwargs.get("ocr_function")
+        selected = kwargs.get("pages")
+        for page in self.pages:
+            chosen = selected is None or selected in (page.number, [page.number])
+            if callable(ocr_function) and chosen:
+                ocr_function(page, dpi=150, language="eng", keep_ocr_text=False)
+        return super().to_markdown(**kwargs)
+
+
 def _fake_pymupdf(
-    monkeypatch: pytest.MonkeyPatch, captured: dict[str, object], *, fail: bool = False
+    monkeypatch: pytest.MonkeyPatch,
+    captured: dict[str, object],
+    *,
+    fail: bool = False,
+    pages: list[_FakePage] | None = None,
 ) -> None:
     class FakePymupdf:
         @staticmethod
         def open(path: str) -> _FakeDoc:
             captured["opened"] = path
+            if pages is not None:
+                return _PagedDoc(captured, pages)
             return _BrokenDoc(captured) if fail else _FakeDoc(captured)
 
     class FakeOcrPackage:
@@ -80,11 +133,24 @@ def _fake_pymupdf(
     class FakeRapidocrApi:
         exec_ocr = staticmethod(_rapidocr_exec_ocr)
 
+    class FakeAnalyzePage:
+        @staticmethod
+        def is_ocr_span(span: dict[str, object]) -> bool:
+            return bool(span["hidden"])
+
     modules = {
         "pymupdf": FakePymupdf,
         "pymupdf4llm.ocr": FakeOcrPackage,
         "pymupdf4llm.ocr.rapidocr_api": FakeRapidocrApi,
+        "pymupdf4llm.ocr.analyze_page": FakeAnalyzePage,
     }
+    # Reguła skanu z samą stopką (pdf_type) ma własne testy; tu odpowiada za nią atrapa strony.
+    monkeypatch.setattr(
+        pymupdf4llm_engine,
+        "is_scan_page_with_only_footer_or_page_number",
+        lambda page: page.scan,
+        raising=False,
+    )
 
     def fake_import_module(name: str) -> object:
         imported = captured.setdefault("imported", [])
@@ -311,6 +377,106 @@ def test_convert_ignores_caller_ocr_switches(
         else {"use_ocr": False}
     )
     assert captured["to_markdown"] == expected
+
+
+# ── skan z samą niewidoczną stopką: OCR obrazu mimo SELECT_KEEP_OLD ──────────────────────
+
+_PRE_OCR = ("ocr", {"dpi": 150, "language": "eng", "keep_ocr_text": False})
+
+
+def _scan_pages() -> list[_FakePage]:
+    return [
+        _FakePage(0, scan=True, hidden=True),  # skan z samą niewidoczną stopką
+        _FakePage(1, scan=False, hidden=True),  # pełna niewidoczna warstwa (po wcześniejszym OCR)
+        _FakePage(2, scan=True, hidden=False),  # skan z widoczną stopką — decyduje PyMuPDF
+        _FakePage(3, scan=False, hidden=None),  # skan bez tekstu — decyduje PyMuPDF
+    ]
+
+
+def test_convert_reocrs_only_scan_pages_with_hidden_marginal_text(
+    monkeypatch: pytest.MonkeyPatch, pdf: Path
+) -> None:
+    """PyMuPDF 2.2 w ``SELECT_KEEP_OLD`` bierze niewidoczną stopkę za gotowy OCR strony."""
+    _installed(monkeypatch, OCR_LITE_22)
+    captured: dict[str, object] = {}
+    pages = _scan_pages()
+    _fake_pymupdf(monkeypatch, captured, pages=pages)
+
+    PyMuPDF4LLMEngine().convert(str(pdf), lang="pol+eng")
+
+    options = captured["to_markdown"]
+    assert isinstance(options, dict)
+    assert options["use_ocr"] == KEEP_OLD and set(options) == {"use_ocr", "ocr_function"}
+    # Strona ze stopką: obrót zdjęty jak w bibliotece, jeden OCR — drugi (z to_markdown) pominięty.
+    assert pages[0].events == [("remove_rotation", None), _PRE_OCR]
+    # Pozostałe strony adapter zostawia PyMuPDF: bez zmian przed to_markdown, OCR z jego decyzji.
+    assert [page.events for page in pages[1:]] == [[_PRE_OCR]] * 3
+
+
+@pytest.mark.parametrize(
+    ("selected", "reocr"),
+    [
+        (0, True),
+        ([0], True),
+        (-4, True),
+        ([-4], True),
+        ([-8], True),
+        (1, False),
+        ([1], False),
+        (-1, False),
+    ],
+)
+def test_convert_reocr_respects_selected_pages(
+    monkeypatch: pytest.MonkeyPatch, pdf: Path, selected: object, reocr: bool
+) -> None:
+    _installed(monkeypatch, OCR_LITE_22)
+    captured: dict[str, object] = {}
+    pages = _scan_pages()
+    _fake_pymupdf(monkeypatch, captured, pages=pages)
+
+    PyMuPDF4LLMEngine().convert(str(pdf), pages=selected)
+
+    options = captured["to_markdown"]
+    assert isinstance(options, dict) and options["pages"] == selected
+    assert (("remove_rotation", None) in pages[0].events) is reocr
+    # Bez strony do ponownego OCR wykonawca trafia do PyMuPDF bez opakowania.
+    assert (options["ocr_function"] is _rapidocr_exec_ocr) is not reocr
+
+
+def test_convert_reocr_uses_caller_ocr_dpi_and_language(
+    monkeypatch: pytest.MonkeyPatch, pdf: Path
+) -> None:
+    _installed(monkeypatch, OCR_LITE_22)
+    captured: dict[str, object] = {}
+    pages = _scan_pages()
+    _fake_pymupdf(monkeypatch, captured, pages=pages)
+
+    PyMuPDF4LLMEngine().convert(str(pdf), ocr_dpi=300, ocr_language="pol", pages=[0])
+
+    expected = ("ocr", {"dpi": 300, "language": "pol", "keep_ocr_text": False})
+    assert pages[0].events == [("remove_rotation", None), expected]
+
+
+@pytest.mark.parametrize(
+    ("versions", "options"),
+    [(BASE_22, {}), (OCR_LITE_22, {"use_ocr": False})],
+)
+def test_convert_without_ocr_leaves_hidden_footer_pages_untouched(
+    monkeypatch: pytest.MonkeyPatch,
+    pdf: Path,
+    versions: dict[str, str],
+    options: dict[str, object],
+) -> None:
+    _installed(monkeypatch, versions)
+    captured: dict[str, object] = {}
+    pages = _scan_pages()
+    _fake_pymupdf(monkeypatch, captured, pages=pages)
+
+    PyMuPDF4LLMEngine().convert(str(pdf), **options)
+
+    assert captured["to_markdown"] == {"use_ocr": False}
+    assert captured["imported"] == ["pymupdf"]
+    assert [page.events for page in pages] == [[], [], [], []]
 
 
 def test_convert_does_not_swap_process_stdout(monkeypatch: pytest.MonkeyPatch, pdf: Path) -> None:

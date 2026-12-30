@@ -2,7 +2,7 @@
 
 Punkty końcowe (wszystkie pod ``/api``): ``POST /jobs`` (plik jako surowe ciało żądania),
 ``GET /jobs``, ``GET /jobs/{id}``, ``GET /jobs/{id}/result``, ``POST /jobs/{id}/cancel``,
-``GET /engines``, ``GET /health``.
+``GET /engines``, ``GET /health``. Pod ``/`` — statyczna aplikacja PWA (E16, zob. ``pwa.py``).
 
 Zasady bezpieczeństwa:
 
@@ -10,12 +10,14 @@ Zasady bezpieczeństwa:
   i dokładnie (bez wzorców) odpowiadać jednej z dozwolonych wartości. Żądanie z nagłówkiem
   ``Origin`` innym niż ``http(s)://<ten host>`` albo powtórzonym jest odrzucane; nagłówków
   CORS nie ma wcale. Gdy ustawiono token (zmienna ``PDF2MD_SERVE_TOKEN``), każde żądanie
-  wymaga dokładnie jednego ``Authorization: Bearer``.
+  wymaga dokładnie jednego ``Authorization: Bearer`` — poza ``GET`` plików aplikacji PWA
+  z dokładnej listy ``pwa.STATIC_FILES`` (nie zawierają danych; Host i Origin obowiązują).
 - **Plik:** limit rozmiaru pilnowany w trakcie odbierania strumienia, typ rozpoznawany po
   pierwszych 8 bajtach (PDF, PNG, JPEG, TIFF; krótszy plik jest odrzucany). Nazwa od klienta
   nie jest czytana — plik trafia do ``<uploads>/<losowy identyfikator>/document.<typ>``.
 - **Opcje zadania:** zamknięta lista ``format``, ``engine``, ``lang``, ``allow_empty``; każdy
-  inny parametr odrzuca żądanie. Bez hasła PDF, LLM i ``scan-pipeline``.
+  inny parametr odrzuca żądanie. Bez hasła PDF, LLM i ``scan-pipeline``. ``engine=auto``
+  dobiera lokalny silnik po odebraniu pliku (zob. ``auto.py``).
 - **Odpowiedzi** nie zawierają ścieżek serwera ani tekstu błędu silnika czy bramki — tylko
   stały opis; szczegóły zostają w bazie zadań. Wydawany jest wyłącznie główny wynik zadania
   (pierwsza zapisana ścieżka, z rozszerzeniem zamówionego formatu) oraz — dla ``epub``
@@ -53,8 +55,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pdf2md import __version__
 from pdf2md.core.engine_catalog import catalog_key
+from pdf2md.server.auto import AUTO, auto_engine
+from pdf2md.server.pwa import STATIC_FILES, add_static_routes
 from pdf2md.server.results import FORMATS, ResultRunner, available_formats, job_format
 from pdf2md.service import CommandGate, ConversionRunner, Job, JobState, JobStore, Worker
+from pdf2md.service.jobs import MAX_LIST_LIMIT
 
 __all__ = ["TOKEN_ENV", "create_app", "default_allowed_hosts", "openapi_schema", "serve"]
 
@@ -94,6 +99,10 @@ _SAFE_ERRORS = {
     JobState.INTERRUPTED: "Zadanie przerwane przez restart usługi. Wyślij plik ponownie.",
 }
 _SAFE_WAIT = "Zadanie czeka na zgodę bramki zasobów."
+_NO_AUTO = (
+    "Brak dostępnego lokalnego silnika dla tego dokumentu (skan lub zdjęcie wymaga OCR). "
+    "Wybierz silnik ręcznie."
+)
 _NO_WORKER = "Wykonawca kolejki nie działa albo usługa kończy pracę. Pliki nie są przyjmowane."
 
 Format = Literal["md", "epub", "pdf", "zip"]
@@ -163,16 +172,27 @@ def _error(status: int, code: str, message: str) -> HTTPException:
 class _Guard:
     """Sprawdza Host, pochodzenie i token, zanim żądanie (i jego ciało) trafi do aplikacji."""
 
-    def __init__(self, app: ASGIApp, *, hosts: frozenset[str], token: str | None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        hosts: frozenset[str],
+        token: str | None,
+        public: frozenset[str] = frozenset(),
+    ) -> None:
         self.app = app
         self.hosts = hosts
         self.token = token
+        self.public = public  # dokładne ścieżki, których GET nie wymaga tokenu
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        denied = self._deny(Headers(scope=scope)) if scope["type"] == "http" else None
+        denied = None
+        if scope["type"] == "http":
+            public = scope["method"] == "GET" and scope["path"] in self.public
+            denied = self._deny(Headers(scope=scope), public=public)
         await (denied or self.app)(scope, receive, send)
 
-    def _deny(self, headers: Headers) -> JSONResponse | None:
+    def _deny(self, headers: Headers, *, public: bool = False) -> JSONResponse | None:
         hosts = headers.getlist("host")
         if len(hosts) != 1 or hosts[0].lower() not in self.hosts:
             return self._response(400, "invalid_host", "Niedozwolony nagłówek Host.")
@@ -181,7 +201,7 @@ class _Guard:
             len(origins) != 1 or origins[0].lower() not in (f"http://{host}", f"https://{host}")
         ):
             return self._response(403, "foreign_origin", "Żądanie z obcego pochodzenia.")
-        if self.token is not None:
+        if self.token is not None and not public:
             credentials = headers.getlist("authorization")
             scheme, _, value = (credentials[0] if len(credentials) == 1 else "").partition(" ")
             if scheme.lower() != "bearer" or not hmac.compare_digest(
@@ -280,7 +300,8 @@ def create_app(
             e403="Żądanie z obcego pochodzenia (nagłówek Origin).",
         ),
     )
-    app.add_middleware(_Guard, hosts=hosts, token=token)
+    app.add_middleware(_Guard, hosts=hosts, token=token, public=frozenset(STATIC_FILES))
+    add_static_routes(app)
     base_openapi = app.openapi
 
     def openapi() -> dict[str, Any]:
@@ -378,7 +399,7 @@ def create_app(
             if engine is not None or allow_empty:
                 raise _error(400, "invalid_option", "Format pdf przyjmuje tylko opcję lang.")
         else:
-            if engine is not None:
+            if engine is not None and engine != AUTO:
                 allowed = runner.conversion.allowed_engines
                 options["engine"] = catalog_key(engine)
                 if options["engine"] not in allowed:
@@ -400,6 +421,11 @@ def create_app(
         try:
             suffix = await _receive(request, source, max_upload_bytes, pdf_only=format == "pdf")
             source = source.rename(upload_dir / f"document{suffix}")
+            if engine == AUTO:
+                # Detekcja typu PDF to osobny proces; czekanie w wątku nie blokuje pętli ASGI.
+                options["engine"] = await run_in_threadpool(auto_engine, runner.conversion, source)
+                if options["engine"] is None:
+                    raise _error(400, "auto_unavailable", _NO_AUTO)
             require_worker()  # odbiór mógł trwać długo; błąd niżej sprząta przesłany plik
             # I jeszcze raz pod blokadą zapisu: czekanie na SQLite też mogło potrwać.
             job = await run_in_threadpool(
@@ -411,8 +437,18 @@ def create_app(
         return view(job)
 
     @app.get("/api/jobs", response_model=list[JobView], summary="Lista zadań w kolejności dodania")
-    def list_jobs(state: JobState | None = None) -> list[JobView]:
-        return [view(job) for job in store.list(state)]
+    def list_jobs(
+        state: JobState | None = None,
+        limit: Annotated[
+            int | None,
+            Query(
+                ge=1,
+                le=MAX_LIST_LIMIT,
+                description="Tylko tyle najnowszych zadań (po filtrze stanu), w kolejności dodania.",
+            ),
+        ] = None,
+    ) -> list[JobView]:
+        return [view(job) for job in store.list(state, limit=limit)]
 
     not_found = _errors(e404="Nie ma takiego zadania.")
 

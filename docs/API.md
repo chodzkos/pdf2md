@@ -31,6 +31,48 @@ curl -fsS "$api/jobs/$id"
 curl -fsS "$api/jobs/$id/result" -o wynik.md
 ```
 
+## Aplikacja w przeglądarce (PWA)
+
+Ten sam serwer podaje pod `/` (ten sam adres i port co API) aplikację do obsługi kolejki,
+ułożoną pod telefon (od 360 px szerokości), z jasnym i ciemnym motywem według ustawień
+systemu. Nie ma kroku budowania ani zależności: to kilka plików statycznych z pakietu
+(`src/pdf2md/server/static/`).
+
+- **Wysłanie:** „Wybierz plik” (PDF, JPEG, PNG, TIFF) albo „Zrób zdjęcie” (aparat telefonu).
+  Do wyboru format wyniku, silnik i opcjonalnie język OCR. Nazwa pliku nie jest wysyłana.
+- **Silnik „Automatycznie”** to [`engine=auto`](#zlecenia-i-wyniki) — dobór po stronie usługi.
+  Lista zawiera poza tym silniki dozwolone w usłudze; niedostępne są wyszarzone.
+- **Zadania:** najwyżej 30 najnowszych (`GET /api/jobs?limit=30`), najnowsze na górze, ze
+  stanem i postępem. Lista odświeża się co 2 s, gdy `/api/health` zgłasza zadania w kolejce
+  lub w toku — także starsze, spoza listy — a inaczej co 15 s; w tle wcale.
+  Możesz anulować zadanie, wyświetlić podgląd Markdownu i pobrać wynik w każdym dostępnym formacie.
+  Kolejka jest wspólna — widać zadania wszystkich klientów.
+- **Podgląd Markdown** jest uproszczony i bezpieczny: nagłówki, akapity, listy, cytaty, kod,
+  tabele, pogrubienie i kursywa powstają jako elementy strony z samym tekstem. Nie ma
+  odnośników, obrazów ani HTML z dokumentu (znaczniki widać jako tekst), więc treść dokumentu
+  nie może uruchomić skryptu. Podgląd pokazuje najwyżej 300 000 znaków: aplikacja czyta
+  odpowiedź porcjami i po przekroczeniu limitu przerywa pobieranie, więc długi dokument nie
+  jest ściągany w całości. Zamknięcie podglądu albo otwarcie kolejnego przerywa pobieranie
+  w toku. Całość jest w pobranym pliku. W tabeli kreska po backslashu (`\|`) i kreska
+  w kodzie `` `a|b` `` należą do komórki.
+- **„Pobierz”**, inaczej niż podgląd, wczytuje cały wynik do pamięci przeglądarki (Blob)
+  i dopiero wtedy zapisuje plik. Duży wynik, np. ZIP z obrazami, może obciążyć pamięć telefonu.
+- **Token:** gdy usługa go wymaga, aplikacja pyta o niego i trzyma wyłącznie w pamięci karty.
+  Nie zapisuje go w przeglądarce — po odświeżeniu strony podaje się go ponownie.
+- **Instalacja na ekranie głównym i praca bez sieci:** manifest i service worker. Service
+  worker przechowuje tylko pliki aplikacji, we własnym cache (innych nie czyta i nie usuwa);
+  żądania `/api/` (zadania, wyniki) zawsze idą do sieci i nie są zapisywane, podobnie jak
+  odpowiedzi po przekierowaniu i na żądania z nagłówkiem `Authorization`. Bez połączenia
+  otworzy się sama aplikacja z informacją o braku usługi. Przeglądarki rejestrują service
+  worker tylko pod adresem pętli zwrotnej albo przez HTTPS.
+
+Pliki aplikacji to zamknięta lista adresów: `/`, `/app.css`, `/app.mjs`, `/markdown.mjs`,
+`/sw.js`, `/manifest.webmanifest`, `/icon.svg`, `/icon-192.png`, `/icon-512.png`. Tylko one,
+i tylko metodą `GET`, są dostępne bez tokenu (przeglądarka pobiera manifest i service worker bez nagłówka `Authorization`);
+nie zawierają żadnych danych. Kontrola `Host` i `Origin` obowiązuje je tak samo jak API.
+Odpowiedzi mają nagłówek `Content-Security-Policy`: skrypty i style wyłącznie z tego serwera,
+bez kodu w treści strony, bez obcych adresów i ramek. Schemat OpenAPI ich nie obejmuje.
+
 ## Zlecenia i wyniki
 
 `POST /api/jobs` przyjmuje jeden plik jako **surowe bajty**, nie formularz. Limit to domyślnie
@@ -45,6 +87,29 @@ Opcje w adresie żądania:
 - `engine` — klucz z `/api/engines`; bez niego obowiązuje domyślny silnik operatora.
   Wybierz silnik z `allowed` i `available` równymi `true`. Niedostępny silnik może dać
   `failed` dopiero w kolejce. Usługa nie wybiera zamiennika.
+- `engine=auto` — usługa dobiera silnik po odebraniu i rozpoznaniu pliku, a wybrany klucz
+  widać w polu `engine` zadania. Kandydaci to wyłącznie lokalne `pymupdf4llm`, `docling`
+  i `mineru` (w tej kolejności), o ile są dozwolone i dostępne. PDF z tekstem na każdej
+  stronie dostaje pierwszy z nich; skan, PDF mieszany i obraz — pierwszy z OCR (`pymupdf4llm`
+  tylko z dodatkiem `ocr-lite`). Strona, na której widoczne obrazy zakrywają łącznie co
+  najmniej połowę powierzchni (części wspólne liczą się raz), a tekst jest znikomy, liczy
+  się jak skan. Znikomy tekst to najwyżej 100 znaków (bez białych znaków) w dowolnym
+  miejscu strony albo dłuższy tekst w całości w stopce (dolne 10% strony). Dłuższy tekst
+  poza stopką zostaje tekstem, a krótki tekst bez takich obrazów wystarcza do konwersji
+  bez OCR. Gdy cały tekst takiej strony leży w stopce i jest niewidoczny, `pymupdf4llm`
+  z OCR i tak rozpoznaje jej obraz. Tak samo traktuje sam numer strony u góry — to
+  heurystyka: jedyny tekst strony leży w górnych 10% i jest krótkim numerem (`7`, `- 7 -`,
+  `7/120`, `Strona 7`). Inny niewidoczny tekst poza stopką — pełna warstwa albo krótki
+  tytuł, także u góry — zostaje bez zmian.
+  Docling skonfigurowany z `docling_pipeline = vlm` nie używa
+  OCR, więc dla skanów i obrazów jest pomijany (w `/api/engines` ma wtedy `ocr: false`);
+  jawne `engine=docling` działa bez zmian. Silniki łączące się z serwerem modelu (`vlm-endpoint`,
+  `paddleocr-vl`), `liteparse` i `marker` nie są dobierane automatycznie — można je wskazać
+  tylko jawnie. `scan-pipeline` jest w usłudze wyłączony: nie jest dobierany i nie da się go
+  wskazać. Typ PDF sprawdza osobny, krótki proces z limitem 20 s;
+  gdy się nie powiedzie, dokument jest traktowany jak skan. Brak pasującego silnika to
+  `400` (`auto_unavailable`), a przesłany plik jest usuwany. Odpowiedź na `POST` może przez
+  to przyjść kilka sekund po zakończeniu wysyłania.
 - `lang` — język OCR, np. `pol%2Beng` (plus w adresie zakoduj jako `%2B`).
 - `allow_empty=true` — zezwala na pusty Markdown. Inne opcje, w tym hasło do PDF, adres
   serwera modelu i post-processing LLM, nie są przyjmowane. `scan-pipeline` jest wyłączony.
@@ -59,13 +124,14 @@ Opcje w adresie żądania:
 | Żądanie | Wynik |
 |---|---|
 | `GET /api/health` | Stan wykonawcy (`worker_running`), wersja, liczba oczekujących i trwających zadań, limit i formaty. `formats` sprawdza dodatki Python, nie programy systemowe ani silniki. `503`, gdy wykonawca nie działa. |
-| `GET /api/engines` | Katalog z dostępnością, dopuszczeniem, obsługą OCR i oznaczeniem ciężkich silników |
-| `GET /api/jobs` | Lista w kolejności dodania; opcjonalny filtr `?state=queued` itp. |
+| `GET /api/engines` | Katalog z dostępnością, dopuszczeniem, obsługą OCR w bieżącej konfiguracji i oznaczeniem ciężkich silników |
+| `GET /api/jobs` | Lista w kolejności dodania; opcjonalny filtr `?state=queued` itp. Opcjonalne `?limit=N` (liczba całkowita od 1) zwraca tylko `N` najnowszych zadań — po filtrze stanu, nadal w kolejności dodania. Bez `limit` wraca pełna lista. |
 | `GET /api/jobs/{id}` | [Stan](SERVICE.md#stany-zadania), postęp od 0 do 1, ewentualny błąd lub oczekiwanie na zasoby i gotowe formaty `results` |
 | `POST /api/jobs/{id}/cancel` | Anulowanie w kolejce lub prośba o przerwanie trwającej pracy. Jeśli silnik zdąży skończyć, wynik pozostaje dostępny. |
 | `GET /api/jobs/{id}/result` | Załącznik w zamówionym formacie, zawsze pod nazwą `document.<format>`. `?format=md` wybiera Markdown z `results`, nie uruchamia nowej konwersji. Działa też dla zadań dodanych do tej samej kolejki poza API. |
 
-Błędy: `400` — niedozwolony Host, opcja, silnik lub niedostępny format; `401` — brak
+Błędy: `400` — niedozwolony Host, opcja, silnik, niedostępny format albo brak silnika dla
+`engine=auto`; `401` — brak
 poprawnego tokenu; `403` — obce pochodzenie; `404` — brak zadania lub formatu wyniku;
 `409` — zadanie nie ma jeszcze wyniku albo zakończyło się bez niego; `413` — przekroczony
 limit; `415` — nierozpoznana lub niedozwolona zawartość; `422` — nieprawidłowy parametr;
@@ -81,8 +147,9 @@ w bazie operatora, a klient widzi tylko ogólny opis.
   Zastępuje domyślną listę lokalną; podaj dokładną wartość nagłówka `Host`, z portem, jeśli
   klient go wysyła. Nie ma wzorców ani otwartego CORS. Przeglądarka powinna używać tego samego
   pochodzenia co API.
-- Aby wymagać tokenu dla wszystkich żądań, ustaw przed startem `PDF2MD_SERVE_TOKEN`
-  na losowy sekret. Klient podaje go w nagłówku `Authorization` ze schematem `Bearer`,
+- Aby wymagać tokenu dla wszystkich żądań API, ustaw przed startem `PDF2MD_SERVE_TOKEN`
+  na losowy sekret (bez tokenu dostępne są tylko
+  [pliki aplikacji](#aplikacja-w-przeglądarce-pwa)). Klient podaje go w nagłówku `Authorization` ze schematem `Bearer`,
   nigdy w adresie. Nasłuch poza pętlą zwrotną wymaga tokenu i jawnego `--allowed-host`.
   HTTP nie szyfruje danych. Nie wystawiaj serwera publicznie. Użytkownicy mają wspólną
   kolejkę i dostęp do wszystkich wyników. Bez tokenu dotyczy to też innych procesów lokalnych.

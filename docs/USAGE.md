@@ -6,6 +6,8 @@ Ten dokument opisuje codzienna prace z GUI i CLI pdf2md. Konfiguracja jest wspol
 
 Dodatek `server` pozwala zlecać konwersje przez HTTP bez uruchamiania GUI. Serwer domyślnie
 nasłuchuje tylko lokalnie. [Instalacja, przykłady żądań i zabezpieczenia](API.md).
+Pod adresem usługi działa też [aplikacja w przeglądarce](API.md#aplikacja-w-przeglądarce-pwa),
+przygotowana pod telefon.
 
 ## PDF z warstwą tekstu (CLI)
 

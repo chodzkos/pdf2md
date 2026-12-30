@@ -91,10 +91,12 @@ Opcje w adresie żądania:
   widać w polu `engine` zadania. Kandydaci to wyłącznie lokalne `pymupdf4llm`, `docling`
   i `mineru` (w tej kolejności), o ile są dozwolone i dostępne. PDF z tekstem na każdej
   stronie dostaje pierwszy z nich; skan, PDF mieszany i obraz — pierwszy z OCR (`pymupdf4llm`
-  tylko z dodatkiem `ocr-lite`). Strona, na której jeden obraz zajmuje co najmniej połowę
-  powierzchni, a tekst ma najwyżej 100 znaków (bez białych znaków), liczy się jak skan —
-  także gdy ten tekst to np. krótki podpis, bo jego położenie nie jest sprawdzane. Krótki
-  tekst bez dużego obrazu wystarcza do konwersji bez OCR.
+  tylko z dodatkiem `ocr-lite`). Strona, na której widoczne obrazy zakrywają łącznie co
+  najmniej połowę powierzchni (części wspólne liczą się raz), a tekst jest znikomy, liczy
+  się jak skan. Znikomy tekst to najwyżej 100 znaków (bez białych znaków) w dowolnym
+  miejscu strony albo dłuższy tekst w całości w stopce (dolne 10% strony). Dłuższy tekst
+  poza stopką zostaje tekstem, a krótki tekst bez takich obrazów wystarcza do konwersji
+  bez OCR.
   Docling skonfigurowany z `docling_pipeline = vlm` nie używa
   OCR, więc dla skanów i obrazów jest pomijany (w `/api/engines` ma wtedy `ocr: false`);
   jawne `engine=docling` działa bez zmian. Silniki łączące się z serwerem modelu (`vlm-endpoint`,

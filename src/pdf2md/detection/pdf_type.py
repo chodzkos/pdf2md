@@ -3,50 +3,86 @@
 from __future__ import annotations
 
 import importlib
+from collections.abc import Collection
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-#: Najwyżej tyle znaków (bez odstępów) to znikoma ilość tekstu (np. stopka albo numer strony).
+#: Najwyżej tyle znaków (bez odstępów) to znikoma ilość tekstu, gdziekolwiek leży na stronie.
 _MARGINAL_TEXT_CHARS = 100
-#: Od takiej części powierzchni strony widoczny obraz jest uznawany za skan strony.
+#: Dolna część strony uznawana za stopkę: tekst w całości w niej jest znikomy mimo długości.
+_FOOTER_SHARE = 0.1
+#: Od takiej części powierzchni strony widoczne obrazy są uznawane za skan strony.
 _SCAN_IMAGE_SHARE = 0.5
 
+_Rect = tuple[float, float, float, float]
 
-def _is_scan_with_marginal_text(page: Any, text: str) -> bool:
-    """Czy stronę zajmuje obraz skanu, a tekstu jest znikoma ilość (np. stopka albo numer strony).
 
-    Dłuższy tekst (także pełna warstwa tekstowa na tle skanu) kończy sprawdzenie bez
-    czytania obrazów. Liczy się widoczna część jednego obrazu: jego ramka przycięta do
-    strony, w nieobróconych współrzędnych — tak podaje je ``get_image_info()`` (bez
-    pikseli i skrótów). Małe logo niczego nie zmienia.
-    """
+def _is_marginal_text(blocks: list[Any], footer_top: float) -> bool:
+    """Czy niepuste bloki tekstu to najwyżej kilka słów albo sama stopka."""
+    if all(block[1] >= footer_top for block in blocks):
+        return True
     chars = 0
-    for char in text:  # bez kopii całej warstwy; koniec zaraz po przekroczeniu progu
-        if not char.isspace():
-            chars += 1
-            if chars > _MARGINAL_TEXT_CHARS:
-                return False
-    width, height = page.rect.width, page.rect.height
-    if page.rotation % 180:  # page.rect uwzględnia obrót, ramki obrazów — nie
-        width, height = height, width
-    threshold = _SCAN_IMAGE_SHARE * width * height
-    if threshold <= 0:
+    for block in blocks:  # koniec zaraz po przekroczeniu progu
+        chars += sum(not char.isspace() for char in block[4])
+        if chars > _MARGINAL_TEXT_CHARS:
+            return False
+    return True
+
+
+def _union_area_reaches(rects: Collection[_Rect], threshold: float) -> bool:
+    """Czy pole sumy prostokątów sięga progu; części wspólne liczą się raz, luki wcale."""
+    areas = [(x1 - x0) * (y1 - y0) for x0, y0, x1, y1 in rects]
+    if not areas or sum(areas) < threshold:  # suma pól ogranicza pole sumy z góry
         return False
-    for image in page.get_image_info():
-        x0, y0, x1, y1 = image["bbox"]
-        visible_width = max(0.0, min(x1, width) - max(x0, 0.0))
-        visible_height = max(0.0, min(y1, height) - max(y0, 0.0))
-        if visible_width * visible_height >= threshold:
+    if max(areas) >= threshold:  # typowy skan: jeden obraz na całą stronę
+        return True
+    # Zamiatanie po krawędziach pionowych: w każdym pasie scalane są przedziały na osi y.
+    area = 0.0
+    for left, right in pairwise(sorted({x for x0, _, x1, _ in rects for x in (x0, x1)})):
+        covered, reach = 0.0, float("-inf")
+        for y0, y1 in sorted((y0, y1) for x0, y0, x1, y1 in rects if x0 <= left and x1 >= right):
+            if y1 > reach:
+                covered += y1 - max(y0, reach)
+                reach = y1
+        area += (right - left) * covered
+        if area >= threshold:
             return True
     return False
+
+
+def _is_scan_page(page: Any) -> bool:
+    """Czy strona to skan: bez tekstu albo z obrazami na pół strony i znikomym tekstem.
+
+    Pełna warstwa tekstowa (także na tle skanu) kończy sprawdzenie bez czytania obrazów.
+    Bloki tekstu i ramki obrazów (``get_image_info()``, bez pikseli i skrótów) są w
+    nieobróconych współrzędnych treści. Liczy się pole sumy ramek przyciętych do strony.
+    """
+    blocks = [block for block in page.get_text("blocks") if block[6] == 0 and block[4].strip()]
+    if not blocks:
+        return True
+    width, height = page.rect.width, page.rect.height
+    if page.rotation % 180:  # page.rect uwzględnia obrót, współrzędne treści — nie
+        width, height = height, width
+    threshold = _SCAN_IMAGE_SHARE * width * height
+    if threshold <= 0 or not _is_marginal_text(blocks, (1 - _FOOTER_SHARE) * height):
+        return False
+    rects: set[_Rect] = set()  # ten sam obraz narysowany wielokrotnie liczy się raz
+    for image in page.get_image_info():
+        x0, y0, x1, y1 = image["bbox"]
+        x0, y0, x1, y1 = max(x0, 0.0), max(y0, 0.0), min(x1, width), min(y1, height)
+        if x0 < x1 and y0 < y1:
+            rects.add((x0, y0, x1, y1))
+    return _union_area_reaches(rects, threshold)
 
 
 def detect_pdf_type(pdf_path: str) -> dict[str, Any]:
     """Rozpoznaje, czy PDF ma warstwę tekstową, czy wygląda jak skan.
 
-    Strona z jakimkolwiek tekstem jest tekstowa, chyba że co najmniej połowę jej
-    powierzchni zajmuje obraz, a tekstu jest znikoma ilość (np. stopka albo numer
-    strony) — wtedy liczy się jak skan.
+    Strona z jakimkolwiek tekstem jest tekstowa, chyba że widoczne obrazy zakrywają
+    łącznie co najmniej połowę jej powierzchni, a tekst jest znikomy: najwyżej 100
+    znaków (bez białych znaków) albo w całości w stopce (dolne 10% strony) — wtedy
+    liczy się jak skan.
 
     Funkcja jest celowo defensywna: gdy PyMuPDF nie jest dostępny albo plik jest
     uszkodzony, zwraca typ ``unknown`` zamiast przerywać dry-run.
@@ -69,11 +105,7 @@ def detect_pdf_type(pdf_path: str) -> dict[str, Any]:
         try:
             result["pages"] = len(doc)
             for page in doc:
-                text = page.get_text("text").strip()
-                if text and not _is_scan_with_marginal_text(page, text):
-                    result["text_pages"] += 1
-                else:
-                    result["scan_pages"] += 1
+                result["scan_pages" if _is_scan_page(page) else "text_pages"] += 1
         finally:
             doc.close()
     except Exception as exc:

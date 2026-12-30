@@ -12,7 +12,7 @@ import secrets
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
@@ -670,16 +670,60 @@ def _detected(tmp_path: Path, content: bytes) -> dict[str, Any]:
     return detect_pdf_type(str(path))
 
 
-def test_detektor_uznaje_skan_z_sama_stopka_za_skan_a_nie_za_blad(tmp_path: Path) -> None:
-    content = _scan_with_footer(pytest.importorskip("pymupdf"))
+Box = tuple[int, int, int, int]
+PAGE_BOX: Box = (0, 0, 600, 800)
+PAGE_NUMBER = ((300, 780), "1")
+LONG_FOOTER = ((40, 780), "1234567890" * 12)  # 120 znaków bez spacji, w jednym wierszu
+
+
+def _page_pdf(pymupdf: Any, images: list[Box], texts: list[tuple[tuple[int, int], str]]) -> bytes:
+    """Prawdziwy PDF w pamięci: strona 600 x 800 z rozciągniętymi obrazami i podanym tekstem."""
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=PAGE_BOX[2], height=PAGE_BOX[3])
+        for shade, box in enumerate(images, start=1):  # różne obrazy, nie kopie jednego
+            pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8))
+            pixmap.clear_with(60 * shade)
+            page.insert_image(pymupdf.Rect(*box), pixmap=pixmap, keep_proportion=False)
+        for point, text in texts:
+            page.insert_text(point, text, fontsize=7)
+        content: bytes = doc.tobytes()
+    with pymupdf.open(stream=content, filetype="pdf") as doc:
+        (page,) = doc
+        assert (page.rect.width, page.rect.height, page.rotation) == (*PAGE_BOX[2:], 0)
+        assert page.get_text().split() == " ".join(text for _, text in texts).split()
+        boxes = [tuple(round(value) for value in info["bbox"]) for info in page.get_image_info()]
+        assert sorted(boxes) == sorted(images)
+    return content
+
+
+FOOTER_SCANS = [
+    pytest.param(_scan_with_footer, id="prawdziwy-skan"),
+    # Dwa rozłączne pasy po 40% strony; jedynym tekstem jest numer strony.
+    pytest.param(
+        lambda pymupdf: _page_pdf(pymupdf, [(0, 0, 600, 320), (0, 400, 600, 720)], [PAGE_NUMBER]),
+        id="dwa-pasy",
+    ),
+    # Obraz na całą stronę; jedynym tekstem jest długa stopka (ponad 100 znaków).
+    pytest.param(lambda pymupdf: _page_pdf(pymupdf, [PAGE_BOX], [LONG_FOOTER]), id="dluga-stopka"),
+]
+
+
+@pytest.mark.parametrize("make", FOOTER_SCANS)
+def test_detektor_uznaje_skan_z_sama_stopka_za_skan_a_nie_za_blad(
+    tmp_path: Path, make: Callable[[Any], bytes]
+) -> None:
+    content = make(pytest.importorskip("pymupdf"))
     result = _detected(tmp_path, content)
     assert result["reason"] == "" and result["pages"] > 0
     assert (result["type"], result["text_pages"]) == ("scanned", 0)
     assert result["scan_pages"] == result["pages"]
 
 
-def test_auto_dla_skanu_z_sama_stopka_wybiera_ocr(tmp_path: Path) -> None:
-    content = _scan_with_footer(pytest.importorskip("pymupdf"))
+@pytest.mark.parametrize("make", FOOTER_SCANS)
+def test_auto_dla_skanu_z_sama_stopka_wybiera_ocr(
+    tmp_path: Path, make: Callable[[Any], bytes]
+) -> None:
+    content = make(pytest.importorskip("pymupdf"))
     client, store, _ = _app(tmp_path, *_engines())
     response = _auto(client, content)
     assert response.status_code == 201, response.text
@@ -687,14 +731,36 @@ def test_auto_dla_skanu_z_sama_stopka_wybiera_ocr(tmp_path: Path) -> None:
     assert [job.options["engine"] for job in store.list()] == ["docling"]
 
 
-def test_auto_dla_skanu_z_sama_stopka_bez_ocr_odmawia(tmp_path: Path) -> None:
-    content = _scan_with_footer(pytest.importorskip("pymupdf"))
+@pytest.mark.parametrize("make", FOOTER_SCANS)
+def test_auto_dla_skanu_z_sama_stopka_bez_ocr_odmawia(
+    tmp_path: Path, make: Callable[[Any], bytes]
+) -> None:
+    content = make(pytest.importorskip("pymupdf"))
     client, store, root = _app(tmp_path, *_engines(docling=False))
     response = _auto(client, content)
     assert response.status_code == 400, response.text
     assert response.json()["detail"]["code"] == "auto_unavailable"
     assert store.list() == []
     assert [path for path in (root / "uploads").rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize(
+    ("images", "texts"),
+    [
+        # Suma pól 60% strony, ale obrazy się nakładają: razem zakrywają 35%.
+        ([(0, 0, 600, 240), (0, 40, 600, 280)], [PAGE_NUMBER]),
+        # Ta sama długa stopka na tle obrazu, lecz tekst jest też w środku strony.
+        ([PAGE_BOX], [((72, 400), "Tekst w srodku strony"), LONG_FOOTER]),
+    ],
+    ids=["nakladajace-sie-obrazy", "tekst-w-srodku"],
+)
+def test_detektor_nie_uznaje_za_skan_strony_z_malym_pokryciem_lub_tekstem_w_srodku(
+    tmp_path: Path, images: list[Box], texts: list[tuple[tuple[int, int], str]]
+) -> None:
+    content = _page_pdf(pytest.importorskip("pymupdf"), images, texts)
+    result = _detected(tmp_path, content)
+    assert (result["type"], result["reason"]) == ("native", "")
+    assert (result["pages"], result["text_pages"], result["scan_pages"]) == (1, 1, 0)
 
 
 @pytest.mark.parametrize("logo", [False, True], ids=["sam-tekst", "male-logo"])

@@ -7,10 +7,12 @@ Zasady:
   ``paddleocr-vl``), ``scan-pipeline`` oraz silniki „tylko na jawny wybór” (``liteparse``,
   ``marker``) nigdy nie są wybierane automatycznie; ich dostępność nie jest nawet sprawdzana.
 - **Skan, PDF mieszany i obraz wymagają silnika z OCR.** PDF z tekstem na każdej stronie
-  dostaje pierwszy dostępny silnik z listy. Strona, na której jeden obraz zajmuje co najmniej
-  połowę powierzchni, a tekst ma najwyżej 100 znaków (bez białych znaków), liczy się jak
-  skan — także gdy ten tekst to np. krótki podpis, bo jego położenie nie jest sprawdzane.
-  Krótki tekst bez dużego obrazu wystarcza do konwersji bez OCR.
+  dostaje pierwszy dostępny silnik z listy. Strona, na której widoczne obrazy zakrywają
+  łącznie co najmniej połowę powierzchni (części wspólne liczą się raz), a tekst jest
+  znikomy, liczy się jak skan. Znikomy tekst to najwyżej 100 znaków (bez białych znaków)
+  w dowolnym miejscu strony albo dłuższy tekst w całości w stopce (dolne 10% strony).
+  Dłuższy tekst poza stopką zostaje tekstem, a krótki tekst bez takich obrazów wystarcza
+  do konwersji bez OCR.
 - **Typ PDF rozpoznaje osobny, krótki proces** (``pdf2md.detection.pdf_type``): PyMuPDF nie
   jest bezpieczny dla wątków, a uszkodzony plik nie może zawiesić ani wywrócić serwera.
   Proces rusza bez powłoki, z limitem czasu i bez zmiennych ``PDF2MD_SERVE_*`` (token).

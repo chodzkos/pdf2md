@@ -24,8 +24,12 @@ class _FakePage:
         self.rect = SimpleNamespace(width=width, height=height)
         self.rotation = rotation
 
-    def get_text(self, _mode: str) -> str:
-        return self._text
+    def get_text(self, mode: str) -> list[tuple[Any, ...]]:
+        assert mode == "blocks"
+        # Tekst w górnej części strony (poza stopką); blok obrazu (type 1) nie jest tekstem.
+        blocks: list[tuple[Any, ...]] = [(72.0, 72.0, 523.0, 200.0, self._text, 0, 0)]
+        blocks += [(*bbox, "<image>", number, 1) for number, bbox in enumerate(self._images, 1)]
+        return blocks if self._text else blocks[1:]
 
     def get_image_info(self) -> list[dict[str, Any]]:
         return [{"bbox": bbox} for bbox in self._images]
@@ -115,8 +119,19 @@ LONG_TEXT = "Pełna warstwa tekstowa strony. " * 20
         (_FakePage("7", ((0.0, 0.0, 330.0, 842.0),), rotation=90), "scanned"),
         # Pełna warstwa tekstowa na tle skanu zostaje tekstem.
         (_FakePage(LONG_TEXT, (FULL_PAGE,)), "native"),
+        # Dwa pionowe pasy z luką (lewy z dwóch nakładających się obrazów): suma pól 64%
+        # i obwiednia 100% strony, ale pole sumy to 47%.
+        (
+            _FakePage(
+                "7",
+                ((0.0, 0.0, 140.0, 842.0), (0.0, 0.0, 140.0, 600.0), (455.0, 0.0, 595.0, 842.0)),
+            ),
+            "native",
+        ),
+        # Nakładające się obrazy, których suma zakrywa dokładnie połowę strony (595 x 421).
+        (_FakePage("7", ((0.0, 0.0, 595.0, 300.0), (0.0, 200.0, 595.0, 421.0))), "scanned"),
     ],
-    ids=["stopka", "kadrowanie", "obrot", "dlugi-tekst"],
+    ids=["stopka", "kadrowanie", "obrot", "dlugi-tekst", "pasy-z-luka", "unia-rowna-polowie"],
 )
 def test_detect_pdf_type_scan_with_marginal_text(
     monkeypatch: pytest.MonkeyPatch,

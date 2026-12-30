@@ -256,6 +256,10 @@ def _is_literal_file(pattern: str) -> bool:
     return False
 
 
+def _input_access_error(path: str | Path) -> CliError:
+    return CliError(f"Brak dostępu do ścieżki wejściowej: {path}", "io_error")
+
+
 def _expand_pattern(pattern: str, *, recursive: bool) -> list[str]:
     directory, basename = os.path.split(pattern)
     try:
@@ -283,7 +287,7 @@ def _expand_pattern(pattern: str, *, recursive: bool) -> list[str]:
         ):
             return []
         if isinstance(exc, PermissionError):
-            raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
+            raise _input_access_error(pattern) from exc
         message = f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})"
         raise CliError(message, "io_error") from exc
     return sorted(glob.glob(pattern, recursive=recursive))
@@ -299,6 +303,13 @@ def _expand_files(patterns: tuple[str, ...], *, recursive: bool = False) -> list
                 seen.add(path)
                 files.append(path)
     return files
+
+
+def _input_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except PermissionError as exc:
+        raise _input_access_error(path) from exc
 
 
 def _resolve_output_paths(
@@ -1218,7 +1229,7 @@ def convert(
     if not input_files:
         raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
 
-    missing = [str(path) for path in input_files if not path.exists()]
+    missing = [str(path) for path in input_files if not _input_exists(path)]
     if missing:
         raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
     _validate_input_formats(input_files)

@@ -372,6 +372,38 @@ def test_convert_denied_path_stops_before_conversion(env: Path, directory: str) 
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+@pytest.mark.parametrize("json_mode", [True, False], ids=["json", "text"])
+def test_convert_denied_plain_path_stops_before_conversion(
+    env: Path, monkeypatch: pytest.MonkeyPatch, json_mode: bool
+) -> None:
+    monkeypatch.chdir(env)
+    engine = FakeEngine("test")
+    _use_engines(monkeypatch, engine)
+    _copy(TEXT_PDF, env / "r.pdf")
+    blocked = env / "z"
+    blocked.mkdir()
+    _copy(TEXT_PDF, blocked / "q.pdf")
+
+    blocked.chmod(0)
+    try:
+        if os.access(blocked, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 000")
+        flags = ["--json"] if json_mode else []
+        result = _run("convert", "r.pdf", "z/q.pdf", "--engine", "test", *flags)
+    finally:
+        blocked.chmod(0o700)
+
+    assert result.exit_code == 1
+    message = "Brak dostępu do ścieżki wejściowej: z/q.pdf"
+    if json_mode:
+        assert _payload(result)["error"] == {"code": "io_error", "message": message}
+    assert message in result.stderr
+    assert "Traceback" not in result.output
+    assert engine.calls == []
+    assert not list(env.rglob("*.md"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
 def test_convert_denied_listing_stops_before_conversion(env: Path) -> None:
     first = _copy(TEXT_PDF, env / "r1.pdf")
     blocked = env / "z"

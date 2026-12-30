@@ -583,7 +583,7 @@ Kody w `error.code` na poziomie koperty:
 | `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`, `bench` — w `bench` pozostale silniki sa mierzone, a `data` jest wypelnione) albo brak dostepnych silnikow (`compare`). |
 | `llm_unavailable` | 1 | Wybrany dostawca LLM nie jest gotowy. |
 | `missing_dependency` | 1 | `bench`: brak dodatku `bench` (`rapidfuzz`); komunikat podaje polecenie instalacji. |
-| `io_error` | 1 | `convert`: blad przy sprawdzaniu doslownej sciezki ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa lub blad listowania katalogu podanego bez znakow wzorca. Program przerywa cale polecenie przed konwersja. Wyjatek: gdy czesc katalogowa zawiera `*` lub `?` i nie ma dopasowan, odmowa dostepu lub petla dowiazan nie przerywa polecenia. |
+| `io_error` | 1 | `convert`: brak dostepu przy sprawdzaniu zwyklej sciezki (np. `z/q.pdf`), blad przy sprawdzaniu doslownej sciezki ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa lub blad listowania katalogu podanego bez znakow wzorca. Program przerywa cale polecenie przed konwersja. Wyjatek: gdy czesc katalogowa zawiera `*` lub `?` i nie ma dopasowan, odmowa dostepu lub petla dowiazan nie przerywa polecenia. |
 | `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`), co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`) albo co najmniej jeden dokument korpusu nieudany (`bench`; ma pierwszenstwo przed `engine_unavailable`); szczegoly w `data`. |
 | `internal_error` | 1 | Nieoczekiwany wyjatek komendy (slad na stderr). |
 | `interrupted` | 1 | Przerwanie komendy (Ctrl+C); na stderr `Aborted!`. |

@@ -173,7 +173,8 @@ Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_er
 `unsupported_input`, `unknown_engine`, `retired_engine` (silnik usunięty z pdf2md — komunikat
 podaje zamiennik), `invalid_profile`, `unknown_llm`, `password_required`,
 `ocr_required`, `empty_corpus`, `engine_unavailable`, `llm_unavailable`, `missing_dependency`,
-`io_error` (w `convert` błąd przy sprawdzaniu dosłownej ścieżki ze znakami wzorca,
+`io_error` (w `convert` brak dostępu przy sprawdzaniu zwykłej ścieżki, np. `z/q.pdf`,
+błąd przy sprawdzaniu dosłownej ścieżki ze znakami wzorca,
 zerwane dowiązanie pod tą nazwą lub błąd listowania katalogu podanego bez znaków wzorca),
 `conversion_failed`, `internal_error`, `interrupted`.
 

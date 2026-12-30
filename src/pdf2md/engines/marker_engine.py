@@ -110,6 +110,7 @@ class MarkerEngine(ConversionEngine):
     """Adapter uniwersalnego konwertera Marker 2.x."""
 
     name = "Marker"
+    accepts_should_cancel = True
     description = (
         "Uniwersalny konwerter Marker 2.x: tryby no_ocr / fast (CPU, domyślny) / balanced."
     )

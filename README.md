@@ -10,6 +10,7 @@ pdf2md konwertuje pliki PDF do Markdown przez kilka wymiennych silnikow: szybkie
 
 - Konwersja pojedynczych PDF-ow i batchy do Markdown.
 - GUI w PySide6 (dodatek `gui`) oraz CLI oparte o Click — instalacja bazowa jest bez Qt (serwer/headless).
+- [API HTTP](docs/API.md) z kolejką zadań: `pdf2md serve` (dodatek `server`), domyślnie tylko lokalnie.
 - Silniki: PyMuPDF4LLM, Docling (rdzeniowe) oraz Marker 2.x (dodatek `marker`), MinerU, PaddleOCR-VL, `vlm-endpoint`, LiteParse (opcjonalne, w tym VLM-OCR dla skanów).
 - OCR dla skanow, dokumentow wielokolumnowych, tabel i materialow naukowych.
 - Opcjonalne LLM: Ollama, Anthropic Claude, OpenAI i Google Gemini.
@@ -215,7 +216,7 @@ Domyslny lokalny model Ollama to `qwen3:14b`.
 
 ## 🤝 Współtworzenie
 
-Etapy E00–E20 i ich stan opisuje [plan rozwoju v2](docs/ROADMAP_V2.md). Wcześniejszy plan jest w [docs/ROADMAP.md](docs/ROADMAP.md). Szczegóły użycia w [docs/USAGE.md](docs/USAGE.md), pełna dokumentacja konfiguracji w [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Etapy E00–E20 i ich stan opisuje [plan rozwoju v2](docs/ROADMAP_V2.md). Wcześniejszy plan jest w [docs/ROADMAP.md](docs/ROADMAP.md). Szczegóły użycia w [docs/USAGE.md](docs/USAGE.md), pełna dokumentacja konfiguracji w [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Kolejkę zadań do pracy jako usługa (biblioteka `pdf2md.service`) opisuje [docs/SERVICE.md](docs/SERVICE.md).
 
 Przed PR-em uruchom:
 

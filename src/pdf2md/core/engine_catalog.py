@@ -2,6 +2,10 @@
 
 Wydzielone z ``cli/main.py``, żeby GUI (np. ``widgets/engine_selector``) mogło czerpać metadane
 silników (opis, hint instalacyjny, próg VRAM, flagi wykonalności) bez importowania modułu CLI.
+
+Pole ``heavy`` (E14) jest wymagane w każdym wpisie: ``True`` oznacza silnik, przed którego
+startem warstwa usługowa pyta bramkę zasobów (``pdf2md.service.ResourceGate``) — lokalne duże
+modele albo serwer inferencji współdzielony z innymi usługami. ``False`` to lekkie silniki CPU.
 """
 
 from __future__ import annotations
@@ -9,6 +13,7 @@ from __future__ import annotations
 ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     {
         "key": "pymupdf4llm",
+        "heavy": False,  # CPU, bez dużych modeli
         "name": "PyMuPDF4LLM",
         "package": "pymupdf4llm",
         "scope": "Core",
@@ -26,6 +31,7 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "key": "marker",
+        "heavy": True,
         "name": "Marker",
         "package": "marker-pdf",
         # Dodatek `marker` (E12), poza engines-core. Dostępność: marker-pdf >= 2.2.
@@ -52,6 +58,7 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "key": "docling",
+        "heavy": True,
         "name": "Docling",
         "package": "docling",
         "scope": "Core",
@@ -66,6 +73,7 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "key": "mineru",
+        "heavy": True,
         "name": "MinerU",
         "package": "mineru",
         "scope": "Opc.",
@@ -85,6 +93,7 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "key": "vlm-endpoint",
+        "heavy": True,  # serwer inferencji bywa współdzielony (GPU)
         "name": "VLM Endpoint",
         "package": "",
         "scope": "Opc.",
@@ -107,6 +116,7 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "key": "paddleocr-vl",
+        "heavy": True,
         "name": "PaddleOCR-VL",
         "package": "paddleocr",
         "scope": "Opc.",
@@ -126,6 +136,7 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "key": "liteparse",
+        "heavy": False,  # mały model OCR na CPU
         "name": "LiteParse",
         # Bez pakietu Pythona: CLI `lit` z npm; dostępność zna tylko obiekt silnika.
         "package": "",
@@ -146,6 +157,7 @@ ENGINE_CATALOG: tuple[dict[str, object], ...] = (
     },
     {
         "key": "scan-pipeline",
+        "heavy": True,
         "name": "Scan Pipeline (premium)",
         # Silnik zapasowy pipeline'u: Marker (dodatek `marker`).
         "package": "marker-pdf",
@@ -176,6 +188,32 @@ def catalog_entry(engine_name: str) -> dict[str, object] | None:
         if _normalize(str(item["name"])) == wanted or str(item["key"]) == wanted:
             return item
     return None
+
+
+def catalog_key(engine_name: str) -> str | None:
+    """Kanoniczny klucz katalogu dla nazwy albo klucza silnika w dowolnym zapisie.
+
+    W odróżnieniu od :func:`catalog_entry` porównuje także znormalizowany klucz, więc
+    rozpoznaje ``scan-pipeline``, ``vlm_endpoint`` i ``VLM Endpoint``.
+    """
+    wanted = _normalize(engine_name)
+    for item in ENGINE_CATALOG:
+        if wanted in (_normalize(str(item["key"])), _normalize(str(item["name"]))):
+            return str(item["key"])
+    return None
+
+
+def is_heavy_engine(engine_name: str) -> bool:
+    """Czy silnik jest „ciężki” (pole ``heavy`` katalogu) — o takie pyta bramka zasobów (E14).
+
+    Ciężki = zajmuje zasób współdzielony z innymi usługami (GPU, duże modele w pamięci,
+    serwer inferencji). Silnik spoza katalogu jest traktowany jako ciężki: przy nieznanej
+    nazwie bezpieczniej zapytać bramkę, niż ją pominąć.
+    """
+    key = catalog_key(engine_name)
+    if key is None:
+        return True
+    return any(item["key"] == key and item["heavy"] is not False for item in ENGINE_CATALOG)
 
 
 def hint_for_engine(engine_name: str) -> str | None:

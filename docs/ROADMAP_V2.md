@@ -152,9 +152,9 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E10 | Silnik LiteParse (OCRia-nano) | E04 | zrobione (PR #134) |
 | E11 | Docling: język OCR i aktualizacja | E04 | zrobione (PR #135) |
 | E12 | Marker 2.x jako dodatek, usunięcie Surya 0.17 | E08 | zrobione (PR #136) |
-| E13 | Wynik „PDF z warstwą tekstu” (OCRmyPDF) | E02 | w toku |
-| E14 | Warstwa usługowa: kolejka zadań | E02 | do zrobienia |
-| E15 | API HTTP (`pdf2md serve`) | E14 | do zrobienia |
+| E13 | Wynik „PDF z warstwą tekstu” (OCRmyPDF) | E02 | zrobione (PR #139) |
+| E14 | Warstwa usługowa: kolejka zadań | E02 | zrobione (PR #140) |
+| E15 | API HTTP (`pdf2md serve`) | E14 | zrobione (PR #145) |
 | E16 | Aplikacja PWA | E15 | do zrobienia |
 | E17 | Serwer MCP (`pdf2md mcp`) | E15 | do zrobienia |
 | E18 | Pakiet wdrożeniowy i skill Hermesa | E16, E17 | do zrobienia |
@@ -354,6 +354,11 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
   z powodem widocznym w stanie).
 - **Definicja ukończenia:** testy z atrapą silnika: kolejność, anulowanie, restart, bramka odmawia →
   zadanie czeka i rusza po zgodzie.
+- **Stan:** zrobione (PR #140). Opis: [SERVICE.md](SERVICE.md). Ustalenia
+  ponad zakres: jeden wykonawca na bazę pilnowany blokadą pliku (znika ze śmiercią procesu); ciężkie
+  zadanie czekające na bramkę nie wstrzymuje lekkich; spóźnione anulowanie przegrywa z ukończeniem;
+  opcje zadania to zamknięta lista (`engine`, `lang`, `allow_empty`); `scan-pipeline` wyłączony do
+  decyzji operatora; bez hasła do PDF i bez post-processingu LLM (do rozstrzygnięcia w E15).
 
 #### E15 — API HTTP
 

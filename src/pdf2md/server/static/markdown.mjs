@@ -80,8 +80,15 @@ function cells(line) {
   return out;
 }
 
-function isTableRule(line) {
-  return cells(line).every((cell) => TABLE_RULE_CELL.test(cell));
+// Nagłówek tabeli i jej separator: obie linie mają kreskę „|”, separator składa się z samych
+// komórek z myślników i ma tyle komórek co nagłówek (liczonych przez cells, więc z ucieczkami).
+// Samo „---” pod linią „A | B” to linia pozioma, nie separator.
+function startsTable(header, rule) {
+  if (!header.includes("|") || !rule.includes("|")) return false;
+  const ruleCells = cells(rule);
+  return (
+    ruleCells.every((cell) => TABLE_RULE_CELL.test(cell)) && ruleCells.length === cells(header).length
+  );
 }
 
 // Tytuł bez zamykających znaków # — tylko gdy poprzedza je odstęp („C#” zostaje w całości).
@@ -133,7 +140,7 @@ function blocks(doc, parent, lines, depth) {
         else if (startsBlock(lines[i])) break;
         else list.appendChild(inline(doc, element(doc, "li"), lines[i].trim())); // ciąg dalszy
       }
-    } else if (line.includes("|") && i + 1 < lines.length && isTableRule(lines[i + 1])) {
+    } else if (i + 1 < lines.length && startsTable(line, lines[i + 1])) {
       const table = parent.appendChild(element(doc, "table"));
       table.appendChild(element(doc, "thead")).appendChild(row(doc, line, "th"));
       const body = table.appendChild(element(doc, "tbody"));

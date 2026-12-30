@@ -58,17 +58,19 @@ def _union_area_reaches(rects: Collection[_Rect], threshold: float) -> bool:
     return False
 
 
-def _is_scan_page(page: Any) -> bool:
-    """Czy strona to skan: bez tekstu albo z obrazami na pół strony i znikomym tekstem.
+def _text_blocks(page: Any) -> list[Any]:
+    """Niepuste bloki tekstu strony."""
+    return [block for block in page.get_text("blocks") if block[6] == 0 and block[4].strip()]
+
+
+def _is_scan_with_marginal_text(page: Any, blocks: list[Any]) -> bool:
+    """Czy niepuste bloki tekstu są znikome, a obrazy zakrywają co najmniej pół strony.
 
     Pełna warstwa tekstowa (także na tle skanu) kończy sprawdzenie bez czytania obrazów.
     Bloki tekstu i ramki obrazów (``get_image_info()``, bez pikseli i skrótów) są w
     nieobróconych współrzędnych treści. Liczy się pole sumy ramek przyciętych do strony.
     Stopka to dolne 10% strony wyświetlanej, czyli po obrocie.
     """
-    blocks = [block for block in page.get_text("blocks") if block[6] == 0 and block[4].strip()]
-    if not blocks:
-        return True
     width, height = page.rect.width, page.rect.height
     if page.rotation % 180:  # page.rect uwzględnia obrót, współrzędne treści — nie
         width, height = height, width
@@ -82,6 +84,22 @@ def _is_scan_page(page: Any) -> bool:
         if x0 < x1 and y0 < y1:
             rects.add((x0, y0, x1, y1))
     return _union_area_reaches(rects, threshold)
+
+
+def _is_scan_page(page: Any) -> bool:
+    """Czy strona to skan: bez tekstu albo z obrazami na pół strony i znikomym tekstem."""
+    blocks = _text_blocks(page)
+    return not blocks or _is_scan_with_marginal_text(page, blocks)
+
+
+def is_scan_page_with_marginal_text(page: Any) -> bool:
+    """Czy strona liczy się jak skan, choć ma tekst (np. samą stopkę albo numer strony).
+
+    Ta sama reguła i te same progi co w ``detect_pdf_type``; strona bez tekstu daje ``False``.
+    Sprawdzaj przed zdjęciem obrotu strony — stopka to dół strony wyświetlanej.
+    """
+    blocks = _text_blocks(page)
+    return bool(blocks) and _is_scan_with_marginal_text(page, blocks)
 
 
 def detect_pdf_type(pdf_path: str) -> dict[str, Any]:

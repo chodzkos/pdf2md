@@ -27,11 +27,12 @@ from pdf2md.detection.pdf_type import detect_pdf_type
 from pdf2md.engines import docling_engine
 from pdf2md.engines.base import ConversionEngine
 from pdf2md.engines.docling_engine import DoclingEngine
+from pdf2md.engines.pymupdf4llm_engine import PyMuPDF4LLMEngine
 from pdf2md.server import auto as auto_module
 from pdf2md.server.app import create_app, openapi_schema
 from pdf2md.server.pwa import STATIC_FILES
 from pdf2md.server.results import ResultRunner
-from pdf2md.service import ConversionRunner, JobStore
+from pdf2md.service import ConversionRunner, JobState, JobStore, Worker
 from tests.unit.test_server_api import HOST, JPG, PDF, PNG, Client
 from tests.unit.test_service_runner import FakeEngine
 
@@ -480,6 +481,50 @@ def test_tabela_nie_dzieli_komorki_na_kresce_po_backslashu_ani_w_kodzie() -> Non
     assert "`" not in _text(tree)
 
 
+def _rows(tree: dict[str, Any]) -> list[list[str]]:
+    return [
+        [_text(cell) for cell in node["children"]] for node in _walk(tree) if node["tag"] == "tr"
+    ]
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "A | B\n---\n\nreszta\n",  # linia pozioma po akapicie z kreską
+        "A | B\n- - -\n",
+        "a\\|b\n---\n",
+        "| a | b |\n|---|\n| 1 | 2 |\n",  # separator ma mniej komórek niż nagłówek
+        "a | b\n|---|---|---|\n1 | 2\n",  # …albo więcej
+        "| a | b |\n|---|x|\n",  # komórka separatora nie jest kreskami
+    ],
+    ids=["hr", "hr-ze-spacjami", "hr-po-ucieczce", "za-malo", "za-duzo", "nie-kreski"],
+)
+def test_linia_z_kreska_bez_pasujacego_separatora_nie_tworzy_tabeli(markdown: str) -> None:
+    tree = _render(markdown)
+    tags = _tags(tree)
+    assert not {"table", "thead", "tbody", "tr", "th", "td"} & set(tags), tags
+    first = markdown.splitlines()[0]
+    assert first.replace("\\|", "|") in _text(tree).replace("\\|", "|")  # treść nie ginie
+    if markdown.startswith(("A | B", "a\\|b")):
+        assert tags.count("hr") == 1 and tags.count("p") >= 1
+
+
+def test_tabela_wymaga_kreski_w_separatorze_i_zgodnej_liczby_komorek() -> None:
+    tree = _render(
+        "a | b\n--- | ---\n1 | 2\n\n"  # bez zewnętrznych kresek
+        "| x |\n|---|\n| 3 |\n\n"  # jedna kolumna
+        "| p\\|q | r |\n| :-- | --: |\n| `s|t` | u\\|\n\n"  # ucieczki liczą się jak w cells
+        "A | B\n---\n"
+    )
+    assert _tags(tree).count("table") == 3 and _tags(tree).count("hr") == 1
+    assert _rows(tree) == [
+        ["a", "b"], ["1", "2"],
+        ["x"], ["3"],
+        ["p|q", "r"], ["s|t", "u|"],
+    ]  # fmt: skip
+    assert [_text(node) for node in _walk(tree) if node["tag"] == "p"] == ["A | B"]
+
+
 def test_podglad_wytrzymuje_dlugie_i_niedomkniete_wejscie() -> None:
     tree = _render("**a " * 60_000 + "\n\n```\nniedomknięty <script>" + "\n" + "> " * 5_000 + "x")
     assert all(node["tag"] in ALLOWED_TAGS and not node["attrs"] for node in _walk(tree))
@@ -760,6 +805,100 @@ def test_auto_dla_skanu_z_sama_stopka_bez_ocr_odmawia(
     assert response.json()["detail"]["code"] == "auto_unavailable"
     assert store.list() == []
     assert [path for path in (root / "uploads").rglob("*") if path.is_file()] == []
+
+
+OCR_LINE = "Tresc skanu odczytana przez OCR"
+LAYER_LINES = [f"Pelna warstwa tekstowa drugiej strony, wiersz {n} bez zmian." for n in (1, 2, 3)]
+
+
+def _hidden_footer_scan(pymupdf: Any) -> bytes:
+    """Strona 1: skan z samą niewidoczną stopką; strona 2: skan z pełną niewidoczną warstwą."""
+    layer = [((72, 200 + 40 * row), line) for row, line in enumerate(LAYER_LINES)]
+    with pymupdf.open() as doc:
+        for texts in ([PAGE_NUMBER], layer):
+            page = doc.new_page(width=PAGE_BOX[2], height=PAGE_BOX[3])
+            pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8))
+            pixmap.clear_with(200)
+            page.insert_image(pymupdf.Rect(*PAGE_BOX), pixmap=pixmap, keep_proportion=False)
+            for point, text in texts:
+                page.insert_text(point, text, fontsize=7, render_mode=3)  # tekst niewidoczny
+        content: bytes = doc.tobytes()
+    return content
+
+
+def test_auto_dla_skanu_z_niewidoczna_stopka_oddaje_tresc_z_ocr_a_nie_sama_stopke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POST auto → wykonawca → GET result prawdziwym adapterem PyMuPDF4LLM, z atrapą OCR.
+
+    Obie strony mają początkowo tylko tekst niewidoczny, więc PyMuPDF 2.2 w ``SELECT_KEEP_OLD``
+    nie rozpoznałby żadnej: atrapa ``to_markdown`` oddaje sam tekst kolejnych stron. Brak
+    drugiego OCR tej samej strony sprawdza ``test_pymupdf4llm_engine``.
+    """
+    pymupdf = pytest.importorskip("pymupdf")
+    ocr_modes = pytest.importorskip("pymupdf4llm.ocr")
+    pytest.importorskip("pymupdf4llm.ocr.analyze_page")
+    engine = PyMuPDF4LLMEngine()
+    if not engine.is_available():
+        pytest.skip("PyMuPDF >= 2.2 nie jest zainstalowany")
+    content = _hidden_footer_scan(pymupdf)
+    detected = _detected(tmp_path, content)
+    assert (detected["type"], detected["scan_pages"], detected["text_pages"]) == ("mixed", 1, 1)
+
+    ocr_calls: list[tuple[int, int, object, object, object]] = []
+
+    def exec_ocr(page: Any, dpi: int = 0, language: object = None, **rest: object) -> None:
+        ocr_calls.append((page.number, page.rotation, dpi, language, rest.get("keep_ocr_text")))
+        page.add_redact_annot(page.rect)  # jak RapidOCR: stara warstwa znika, wchodzi nowa
+        page.apply_redactions(
+            images=pymupdf.PDF_REDACT_IMAGE_NONE,
+            graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+            text=pymupdf.PDF_REDACT_TEXT_REMOVE,
+        )
+        page.insert_text((72, 100), OCR_LINE, fontsize=11)
+
+    def to_markdown(doc: Any, **options: Any) -> str:
+        assert options["use_ocr"] is ocr_modes.OCRMode.SELECT_KEEP_OLD
+        return "\n\n".join(page.get_text().strip() for page in doc) + "\n"
+
+    monkeypatch.setattr(PyMuPDF4LLMEngine, "supports_ocr", property(lambda self: True))
+    monkeypatch.setitem(
+        sys.modules, "pymupdf4llm.ocr.rapidocr_api", SimpleNamespace(exec_ocr=exec_ocr)
+    )
+    monkeypatch.setattr(pymupdf.Document, "to_markdown", to_markdown, raising=False)
+
+    root = tmp_path / "dane"
+    store = JobStore(root / "jobs.sqlite3")
+    runner = ResultRunner(
+        ConversionRunner(
+            root / "results",
+            engines=lambda: [engine],
+            default_engine="pymupdf4llm",
+            default_lang="pol+eng",
+        ),
+        root / "uploads",
+    )
+    client = Client(create_app(store, runner, allowed_hosts=[HOST], max_upload_bytes=2**21))
+
+    response = _auto(client, content)
+    assert response.status_code == 201, response.text
+    job = response.json()
+    assert job["engine"] == "pymupdf4llm"
+    with Worker(store, runner, engine_of=runner.engine_key) as worker:
+        finished = worker.run_once()
+    assert finished is not None and finished.state is JobState.DONE, finished
+
+    result = client.get(f"/api/jobs/{job['id']}/result")
+    assert result.status_code == 200
+    text = " ".join(result.text.split())
+    assert OCR_LINE in text, text  # treść skanu, nie sama stopka
+    assert text.count(OCR_LINE) == 1
+    # Tylko strona ze stopką, raz, po zdjęciu obrotu, z ustawieniami biblioteki.
+    assert ocr_calls == [(0, 0, 150, "eng", False)]
+    # Pełna niewidoczna warstwa drugiej strony zostaje nietknięta i po treści pierwszej.
+    for line in LAYER_LINES:
+        assert text.count(line) == 1
+    assert text.index(OCR_LINE) < text.index(LAYER_LINES[0])
 
 
 @pytest.mark.parametrize(

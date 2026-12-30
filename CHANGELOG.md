@@ -128,7 +128,7 @@
   W Windows `convert` sortuje teraz dopasowania każdego wzorca według ścieżki.
 
 - **CLI: `pdf2md convert` wykrywa kolizje nazw wynikowych (#153).** Gdy dwa wejścia trafiłyby do jednego pliku (np. `x/r.pdf` i `y/r.pdf` przy `--output-dir out` lub `-o out`, albo `skan.pdf` i `skan.jpg` w tym samym katalogu), polecenie wymienia oba wejścia i wynik, po czym kończy się bez zapisu (`usage_error`, kod 2), także z `--dry-run`. W Windows porównanie ignoruje wielkość liter według reguł systemu (`ß` i `ss` to różne nazwy), w macOS także postać Unicode (NFC/NFD). Ponowna konwersja pojedynczego pliku nadal zastępuje jego poprzedni wynik.
-  `convert` sprawdza ścieżki przed wczytaniem konfiguracji i wyborem silnika, więc błędy ścieżek mają teraz pierwszeństwo — także przy błędnym configu — i nie zostawiają `logs/` ani domyślnego configu. Klucze API w ich komunikatach są nadal maskowane.
+  `convert` sprawdza ścieżki przed wczytaniem konfiguracji i wyborem silnika. Błędy ścieżek mają pierwszeństwo także wtedy, gdy konfiguracja jest niepoprawna. W takim przypadku program nie tworzy katalogu `logs/` ani domyślnego pliku konfiguracji. Klucze API są maskowane w komunikatach błędów ścieżek, a przy `--json` także w błędach opcji odrzuconych przez parser (np. niepoprawna wartość `--llm`) — na stderr i w dokumencie JSON.
 
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).
 

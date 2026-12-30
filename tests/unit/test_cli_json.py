@@ -1382,6 +1382,31 @@ def test_convert_missing_file_name_does_not_leak_api_key(
     assert not history.history_db_path().exists()
 
 
+def test_convert_invalid_llm_does_not_leak_api_key(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Klucz API podany jako niedozwolona wartość --llm nie trafia na stdout ani stderr."""
+    fake_key = "fake-key-153-test-xyz"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", fake_key)
+    # Prawdziwe logowanie: błąd użycia nie może zostawić logs/ ani domyślnego configu.
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", real_setup_logging)
+    monkeypatch.chdir(env)
+
+    result = _run("convert", "x.pdf", "--llm", fake_key, "--json")
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "usage_error"
+    assert "--llm" in payload["error"]["message"]
+    assert "***" in payload["error"]["message"]
+    assert fake_key not in result.stdout
+    assert fake_key not in result.stderr
+    assert list(env.iterdir()) == []
+    assert not history.history_db_path().exists()
+
+
 @pytest.mark.parametrize(
     "args",
     [

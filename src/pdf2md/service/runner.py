@@ -176,12 +176,19 @@ class ConversionRunner:
         """Klucze silników, których wolno użyć w tej usłudze."""
         return self._allowed
 
-    def describe_engines(self) -> list[dict[str, object]]:
-        """Silniki z katalogu ze stanem w tej usłudze (dla API): dozwolony, dostępny, ciężki."""
+    def describe_engines(self, only: Iterable[str] | None = None) -> list[dict[str, object]]:
+        """Silniki z katalogu ze stanem w tej usłudze (dla API): dozwolony, dostępny, ciężki.
+
+        ``only`` ogranicza wynik do podanych kluczy — dostępność pozostałych silników
+        (np. serwerowych) nie jest wtedy w ogóle sprawdzana.
+        """
         registered = {_normalize(engine.name): engine for engine in self._engines()}
+        wanted = None if only is None else frozenset(only)
         rows: list[dict[str, object]] = []
         for item in ENGINE_CATALOG:
             key, name = str(item["key"]), str(item["name"])
+            if wanted is not None and key not in wanted:
+                continue
             engine = registered.get(_normalize(key)) or registered.get(_normalize(name))
             try:
                 available = engine is not None and bool(engine.is_available())

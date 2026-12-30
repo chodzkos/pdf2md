@@ -25,6 +25,9 @@ Wyślij plik jako ciało `POST /api/jobs`, sprawdzaj `GET /api/jobs/{id}` i po p
 `done` pobierz `GET /api/jobs/{id}/result`. Format wybierz przy wysyłaniu: `?format=md`,
 `zip`, `epub` (dodatek `scan`) albo `pdf` (dodatek `ocr-pdf` i Tesseract).
 Wszyscy klienci mają dostęp do wszystkich wyników. Token ustawia się przez `PDF2MD_SERVE_TOKEN`.
+Pod adresem usługi (`/`) działa aplikacja w przeglądarce, także na telefonie:
+wysłanie pliku lub zdjęcia, lista zadań, podgląd Markdown i pobranie wyniku. `?engine=auto`
+(w aplikacji „Automatycznie”) dobiera lokalny silnik do dokumentu.
 Opcje: `pdf2md serve --help`. Szczegóły: `docs/API.md` w repozytorium.
 
 ## convert — konwersja

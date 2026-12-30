@@ -1,0 +1,19 @@
+{
+  "name": "pdf2md — konwersja dokumentów",
+  "short_name": "pdf2md",
+  "description": "Konwersja PDF i zdjęć stron do Markdown, EPUB i PDF z warstwą tekstu.",
+  "lang": "pl",
+  "dir": "ltr",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f5f2ec",
+  "theme_color": "#0b6e69",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" },
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

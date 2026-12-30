@@ -1,0 +1,602 @@
+"""E16: aplikacja PWA w `pdf2md serve` — pliki statyczne, podgląd Markdown, ``engine=auto``.
+
+Bez sieci i modeli. Podgląd jest sprawdzany przez prawdziwe wywołanie funkcji JS w Node
+(atrapa DOM w ``pwa_markdown_dom.mjs``, bez pakietów npm).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+from collections.abc import Iterator
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from pdf2md.core.engine_catalog import ENGINE_CATALOG
+from pdf2md.server import auto as auto_module
+from pdf2md.server.app import create_app, openapi_schema
+from pdf2md.server.pwa import STATIC_FILES
+from pdf2md.server.results import ResultRunner
+from pdf2md.service import ConversionRunner, JobStore
+from tests.unit.test_server_api import HOST, JPG, PDF, PNG, Client
+from tests.unit.test_service_runner import FakeEngine
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
+TEXT_PDF = (FIXTURES / "test_text_1page.pdf").read_bytes()
+SCAN_PDF = (FIXTURES / "test_scan.pdf").read_bytes()
+STATIC = resources.files("pdf2md.server") / "static"
+HARNESS = Path(__file__).with_name("pwa_markdown_dom.mjs")
+NODE = shutil.which("node")
+
+
+def _static(name: str) -> str:
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+# ── pliki statyczne ───────────────────────────────────────────────────────────────────────
+
+
+def _app(tmp_path: Path, *engines: FakeEngine, **kwargs: Any) -> tuple[Client, JobStore, Path]:
+    root = tmp_path / "dane"
+    store = JobStore(root / "jobs.sqlite3")
+    conversion = ConversionRunner(
+        root / "results",
+        engines=lambda: list(engines),
+        default_engine="pymupdf4llm",
+        default_lang="pol+eng",
+    )
+    runner = ResultRunner(conversion, root / "uploads")
+    kwargs.setdefault("max_upload_bytes", 2 * 1024 * 1024)
+    return Client(create_app(store, runner, allowed_hosts=[HOST], **kwargs)), store, root
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> Client:
+    return _app(tmp_path)[0]
+
+
+def test_lista_plikow_statycznych_jest_dokladna_i_zgodna_z_katalogiem() -> None:
+    assert set(STATIC_FILES) == {
+        "/",
+        "/app.css",
+        "/app.mjs",
+        "/markdown.mjs",
+        "/sw.js",
+        "/manifest.webmanifest",
+        "/icon.svg",
+        "/icon-192.png",
+        "/icon-512.png",
+    }
+    on_disk = {item.name for item in STATIC.iterdir() if item.is_file()}
+    assert on_disk == {name for name, _ in STATIC_FILES.values()}
+
+
+def test_strona_i_zasoby_sa_serwowane_z_csp(client: Client) -> None:
+    page = client.get("/")
+    assert page.status_code == 200
+    assert page.headers["content-type"].startswith("text/html")
+    assert '<html lang="pl">' in page.text
+    for url, (name, media_type) in STATIC_FILES.items():
+        response = client.get(url)
+        assert response.status_code == 200, url
+        assert response.content == (STATIC / name).read_bytes()
+        assert response.headers["content-type"].split(";")[0] == media_type
+        assert response.headers["x-content-type-options"] == "nosniff"
+        csp = response.headers["content-security-policy"]
+        assert "default-src 'none'" in csp and "script-src 'self'" in csp
+        assert "unsafe" not in csp and "*" not in csp and "data:" not in csp
+    assert client.get("/app.mjs").headers["content-type"].startswith("text/javascript")
+
+
+def test_statyki_sa_publiczne_ale_tylko_get_z_dokladnej_listy(tmp_path: Path) -> None:
+    token = secrets.token_urlsafe()
+    client, _, _ = _app(tmp_path, token=token)
+    for url in STATIC_FILES:
+        assert client.get(url).status_code == 200, url
+    # Wszystko poza listą nadal wymaga tokenu — także warianty zapisu ścieżek i inne metody.
+    for url in ("/api/health", "/api/jobs", "/app.mjs/", "//app.mjs", "/static/app.mjs", "/x"):
+        assert client.get(url).status_code == 401, url
+    assert client.get("/APP.MJS").status_code == 401
+    assert client.get("/%2e%2e/app.mjs").status_code == 401
+    for method in ("POST", "PUT", "DELETE", "HEAD", "OPTIONS"):
+        assert client.request(method, "/").status_code == 401, method
+    ok = {"authorization": f"Bearer {token}"}
+    assert client.get("/api/health", headers=ok).status_code == 200
+    assert client.get("/x", headers=ok).status_code == 404
+    assert client.get("/static/app.mjs", headers=ok).status_code == 404
+
+
+def test_statyki_nadal_sprawdzaja_host_i_origin(client: Client) -> None:
+    assert client.get("/", headers={"host": f"other.{HOST}"}).status_code == 400
+    assert client.get("/sw.js", headers={"origin": f"https://other.{HOST}"}).status_code == 403
+    assert client.get("/", headers={"origin": f"http://{HOST}"}).status_code == 200
+    assert not [name for name in client.get("/").headers if name.startswith("access-control-")]
+
+
+def test_statyki_nie_zmieniaja_schematu_openapi(client: Client) -> None:
+    assert client.get("/").status_code == 200  # ta sama aplikacja podaje stronę…
+    paths = client.app.openapi()["paths"]  # …a jej schemat zna tylko API
+    assert paths and all(path.startswith("/api/") for path in paths)
+    assert all(path.startswith("/api/") for path in openapi_schema()["paths"])
+
+
+def test_strona_nie_ma_kodu_w_html_ani_obcych_adresow() -> None:
+    html = _static("index.html")
+    assert not re.search(r"<script(?![^>]*\bsrc=)", html)  # żadnego skryptu w treści strony
+    assert not re.search(r"<style|\sstyle=|\son[a-z]+\s*=", html)
+    assert 'capture="environment"' in html  # zdjęcie z aparatu
+    for name in ("index.html", "app.css", "app.mjs", "markdown.mjs", "sw.js"):
+        assert not re.search(r"https?://|//[a-z]", _static(name).replace("// ", "")), name
+
+
+def test_skrypty_nie_wstawiaja_html_i_nie_zapisuja_tokenu() -> None:
+    forbidden = re.compile(
+        r"innerHTML|outerHTML|insertAdjacentHTML|document\.write|DOMParser|eval\(|Function\("
+        r"|localStorage|sessionStorage|indexedDB|document\.cookie|srcdoc"
+    )
+    for name in ("app.mjs", "markdown.mjs", "sw.js"):
+        assert not forbidden.search(_static(name)), name
+    # Podgląd nie tworzy odnośników, obrazów ani ramek — także poza modułem Markdown.
+    assert not re.search(r"""createElement\(\s*["'](a|img|iframe|script|object|embed)["']""",
+                         _static("app.mjs") + _static("markdown.mjs"))  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["app.mjs", "markdown.mjs", "sw.js"])
+def test_skrypty_maja_poprawna_skladnie(name: str) -> None:
+    if NODE is None:
+        pytest.skip("sprawdzenie składni wymaga programu node")
+    done = subprocess.run(  # stałe polecenie, bez powłoki
+        [NODE, "--check", str(STATIC / name)], capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_strona_ma_wszystkie_elementy_uzywane_przez_skrypt() -> None:
+    html, script = _static("index.html"), _static("app.mjs")
+    block = re.search(r"const ui = Object\.fromEntries\(\s*\[(.*?)\]\.map", script, re.S)
+    assert block is not None
+    ids = re.findall(r'"([a-z-]+)"', block.group(1))
+    assert len(ids) > 15
+    for element_id in ids:
+        assert html.count(f'id="{element_id}"') == 1, element_id
+
+
+def test_manifest_wskazuje_tylko_serwowane_zasoby() -> None:
+    manifest = json.loads(_static("manifest.webmanifest"))
+    assert manifest["start_url"] == "/" and manifest["scope"] == "/"
+    assert manifest["display"] == "standalone" and manifest["lang"] == "pl"
+    icons = {icon["src"]: (icon["sizes"], icon["type"]) for icon in manifest["icons"]}
+    assert set(icons) <= set(STATIC_FILES)
+    assert icons["/icon-192.png"] == ("192x192", "image/png")
+    assert icons["/icon-512.png"] == ("512x512", "image/png")
+    assert '<link rel="apple-touch-icon" href="/icon-192.png">' in _static("index.html")
+    assert "<script" not in _static("icon.svg") and "href" not in _static("icon.svg")
+
+
+# Uruchamia sw.js w Node z atrapami self, caches i fetch (bez pakietów npm).
+# Argumenty: ścieżka do sw.js, pochodzenie. Wypisuje JSON; ocenę robi test w Pythonie.
+SW_HARNESS = """
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+const [path, ORIGIN] = process.argv.slice(-2);
+const FOREIGN = "inna-aplikacja";
+const reply = (body, extra = {}) => ({
+  ok: true, redirected: false, body, clone() { return this; }, ...extra,
+});
+const pathOf = (request) => {
+  const url = new URL(typeof request === "string" ? request : request.url, ORIGIN);
+  return url.pathname + url.search;
+};
+
+function boot() {
+  const foreign = new Map([["/sw.js", reply("obca kopia")], ["/api/jobs", reply("obce dane")]]);
+  const stores = new Map([[FOREIGN, foreign]]);
+  const net = { offline: false, replies: new Map(), fetched: 0 };
+  const listeners = {};
+  const fetch = async (request) => {
+    net.fetched += 1;
+    if (net.offline) throw new TypeError("brak sieci");
+    return net.replies.get(pathOf(request)) ?? reply(`sieć ${pathOf(request)}`);
+  };
+  const open = async (name) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const store = stores.get(name);
+    return {
+      async addAll(requests) {
+        for (const request of requests) {
+          const response = await fetch(request);
+          const refused = response.redirected && request.redirect === "error";
+          if (!response.ok || refused) throw new TypeError("odrzucone");
+          store.set(pathOf(request), response);
+        }
+      },
+      put: async (key, response) => void store.set(pathOf(key), response),
+      match: async (key) => store.get(pathOf(key)),
+    };
+  };
+  const caches = {
+    open,
+    keys: async () => [...stores.keys()],
+    delete: async (name) => stores.delete(name),
+    // Jak w przeglądarce: szuka we wszystkich cache pochodzenia, w kolejności utworzenia.
+    match: async (key) =>
+      [...stores.values()].find((store) => store.has(pathOf(key)))?.get(pathOf(key)),
+  };
+  class Request {
+    constructor(url, init = {}) {
+      Object.assign(this, init, { url });
+    }
+  }
+  const self = {
+    addEventListener: (type, listener) => void (listeners[type] = listener),
+    skipWaiting: async () => {},
+    clients: { claim: async () => {} },
+    location: { origin: ORIGIN },
+  };
+  const Response = { error: () => reply(null, { ok: false }) };
+  const globals = { self, caches, fetch, URL, Request, Response };
+  vm.runInNewContext(fs.readFileSync(path, "utf8"), globals);
+
+  async function emit(type, request) {
+    const waits = [];
+    let answer;
+    const waitUntil = (work) => void waits.push(work);
+    listeners[type]({ request, waitUntil, respondWith: (work) => void (answer = work) });
+    const response = await answer;
+    await Promise.all(waits);
+    return answer === undefined ? "bez pośrednictwa" : response.body;
+  }
+  const get = (url, init = {}) => {
+    const request = { url: new URL(url, ORIGIN).href, method: "GET", headers: new Headers() };
+    return emit("fetch", { ...request, ...init });
+  };
+  const entries = (map, value) =>
+    Object.fromEntries([...map].map(([key, item]) => [key, value(item)]));
+  const dump = () => entries(stores, (store) => entries(store, (response) => response.body));
+  return { stores, net, emit, get, dump };
+}
+
+(async () => {
+  const out = {};
+  let sw = boot();
+  await sw.emit("install");
+  out.installed = sw.dump();
+  await sw.emit("activate");
+  out.activated = sw.dump();
+
+  sw.net.replies.set("/app.mjs", reply("nowa wersja"));
+  sw.net.replies.set("/", reply("po przekierowaniu", { redirected: true }));
+  sw.net.replies.set("/app.css", reply("błąd serwera", { ok: false }));
+  sw.net.replies.set("/markdown.mjs", reply("odpowiedź z tokenem"));
+  out.online = [await sw.get("/app.mjs"), await sw.get("/"), await sw.get("/app.css")];
+  await sw.get("/markdown.mjs", { headers: new Headers({ Authorization: "" }) });
+  const before = sw.net.fetched;
+  out.direct = [
+    await sw.get("/api/jobs"),
+    await sw.get("/api/jobs/0/result?format=md"),
+    await sw.get("/?x=1"),
+    await sw.get("/app.mjs", { method: "POST" }),
+    await sw.get(ORIGIN.replace("http:", "https:") + "/app.mjs"),
+  ];
+  out.direct_fetches = sw.net.fetched - before;
+  out.updated = sw.dump();
+
+  // Bez sieci; własnej kopii /sw.js brak, cudza istnieje.
+  for (const [name, store] of sw.stores) if (name !== FOREIGN) store.delete("/sw.js");
+  sw.net.offline = true;
+  out.offline = [await sw.get("/"), await sw.get("/app.mjs"), await sw.get("/sw.js")];
+
+  sw = boot(); // instalacja, w której jeden plik aplikacji przychodzi po przekierowaniu
+  sw.net.replies.set("/app.css", reply("po przekierowaniu", { redirected: true }));
+  await sw.emit("install").catch(() => {});
+  out.redirected_install = sw.dump();
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def test_service_worker_buforuje_tylko_statyki_we_wlasnym_cache() -> None:
+    if NODE is None:
+        pytest.skip("test service workera wymaga programu node")
+    done = subprocess.run(  # stałe polecenie, bez powłoki
+        [NODE, "-e", SW_HARNESS, str(STATIC / "sw.js"), f"http://{HOST}"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    out = json.loads(done.stdout)
+    foreign = {"/sw.js": "obca kopia", "/api/jobs": "obce dane"}
+    fresh = {url: f"sieć {url}" for url in STATIC_FILES}
+    # Instalacja zakłada jeden własny cache z dokładną listą statyków; cudzy zostaje nietknięty.
+    (own,) = set(out["installed"]) - {"inna-aplikacja"}
+    assert out["installed"] == {"inna-aplikacja": foreign, own: fresh}
+    assert out["activated"] == out["installed"]  # aktywacja nie usuwa cudzych cache
+    # Odpowiedź z sieci wraca zawsze, ale zapisywana jest tylko udana i bez przekierowania;
+    # żądanie z nagłówkiem Authorization niczego nie zapisuje.
+    assert out["online"] == ["nowa wersja", "po przekierowaniu", "błąd serwera"]
+    updated = fresh | {"/app.mjs": "nowa wersja"}
+    assert out["updated"] == {"inna-aplikacja": foreign, own: updated}
+    # API, adres z parametrami, inna metoda i obce pochodzenie: worker w ogóle nie pośredniczy.
+    assert out["direct"] == ["bez pośrednictwa"] * 5 and out["direct_fetches"] == 0
+    # Bez sieci: tylko własna kopia; cudzej kopii /sw.js worker nie szuka.
+    assert out["offline"] == ["sieć /", "nowa wersja", None]
+    stored = [body for store in out["redirected_install"].values() for body in store.values()]
+    assert "po przekierowaniu" not in stored
+
+
+# ── podgląd Markdown: prawdziwe wywołanie funkcji JS na atrapie DOM ───────────────────────
+
+ALLOWED_TAGS = {
+    "#fragment", "#text", "h1", "h2", "h3", "h4", "h5", "h6", "p", "ul", "ol", "li",
+    "blockquote", "pre", "code", "hr", "table", "thead", "tbody", "tr", "th", "td",
+    "strong", "em",
+}  # fmt: skip
+
+MALICIOUS = """# Tytuł <script>alert(1)</script>
+
+<script>alert(document.cookie)</script>
+
+<img src=x onerror="alert(2)"> i <svg onload=alert(3)> oraz <iframe src="javascript:alert(4)">
+
+[kliknij](javascript:alert(5)) ![obraz](x" onerror="alert(6)) <javascript:alert(7)>
+
+[a]: javascript:alert(8)
+
+- punkt <b onmouseover=alert(9)>x</b>
+- **gruby <script>alert(10)</script>** i *pochylony* oraz `kod <script>`
+
+> cytat <a href="javascript:alert(11)">odnośnik</a>
+
+| kolumna | <script>alert(12)</script> |
+|---|---|
+| [x](javascript:alert(13)) | <img onerror=alert(14) src=x> |
+
+```html
+<script>alert(15)</script>
+```
+
+<details open ontoggle=alert(16)>tekst</details>
+"""
+
+
+def _render(markdown: str) -> dict[str, Any]:
+    if NODE is None:
+        pytest.skip("test podglądu Markdown wymaga programu node")
+    done = subprocess.run(  # stałe polecenie, bez powłoki
+        [NODE, str(HARNESS), str(STATIC / "markdown.mjs")],
+        input=markdown,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    tree: dict[str, Any] = json.loads(done.stdout)
+    return tree
+
+
+def _walk(tree: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    yield tree
+    for child in tree["children"]:
+        yield from _walk(child)
+
+
+def _text(tree: dict[str, Any]) -> str:
+    return "".join(node["props"].get("textContent", "") for node in _walk(tree))
+
+
+def _tags(tree: dict[str, Any]) -> list[str]:
+    return [node["tag"] for node in _walk(tree)]
+
+
+def test_zlosliwy_markdown_nie_trafia_do_dom_w_postaci_wykonywalnej() -> None:
+    tree = _render(MALICIOUS)
+    nodes = list(_walk(tree))
+    assert len(nodes) > 20
+    for node in nodes:
+        assert node["tag"] in ALLOWED_TAGS, node
+        assert node["attrs"] == {}, node  # żadnych atrybutów: ani onerror, ani href, ani src
+        assert set(node["props"]) <= {"textContent"}, node  # nigdy innerHTML ani on*
+    # Treść nie ginie: znaczniki z dokumentu są widoczne jako zwykły tekst.
+    text = _text(tree)
+    assert "<script>alert(1)</script>" in text
+    assert '<img src=x onerror="alert(2)">' in text
+    assert "<script>alert(15)</script>" in text
+    assert "kliknij" in text
+    # Adres odnośnika i obrazu nie jest nigdzie używany — zostaje najwyżej jako tekst.
+    assert "javascript:alert(5)" not in text and "alert(13)" not in text
+
+
+def test_podstawowe_bloki_markdown_sa_elementami_dom() -> None:
+    tree = _render(
+        "# Tytuł\n\nPierwszy akapit\nw dwóch wierszach z **grubym**, *pochylonym* i `kodem`.\n\n"
+        "## Lista\n\n- raz\n- dwa\n\n1. jeden\n2. dwa\n\n> cytat\n\n---\n\n"
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\n```\nx = 1\n  y = 2\n```\n\nsnake_case_name i 2 * 3 * 4\n"
+    )
+    tags = _tags(tree)
+    for tag in ("h1", "h2", "p", "ul", "ol", "li", "blockquote", "hr", "table", "th", "td", "pre"):
+        assert tag in tags, tag
+    assert tags.count("li") == 4 and tags.count("strong") == 1 and tags.count("em") == 1
+    text = _text(tree)
+    assert "Pierwszy akapit w dwóch wierszach" in text
+    assert "x = 1\n  y = 2" in text  # blok kodu zachowuje wiersze i wcięcia
+    assert "snake_case_name i 2 * 3 * 4" in text
+    assert "**" not in text and "```" not in text
+
+
+def test_naglowek_zachowuje_krzyzyk_w_tytule_i_wytrzymuje_dlugie_odstepy() -> None:
+    gap = " " * 50_000  # dawne wyrażenie nagłówka miało tu koszt sześcienny
+    tree = _render(
+        "# C#\n\n## F# i C# ##\n\n### Tytuł   ###   \n\n#### #hasz # w środku\n\n"
+        f"# a{gap}b\n\n"
+        "| a | b |\n  | :--- | ---: |  \n| 1 | 2 |\n\n"
+        f"| x |\n{gap}y\n"
+    )
+    titles = [_text(node) for node in _walk(tree) if node["tag"] in ("h1", "h2", "h3", "h4")]
+    assert titles == ["C#", "F# i C#", "Tytuł", "#hasz # w środku", f"a{gap}b"]
+    assert _tags(tree).count("table") == 1  # sama linia odstępów nie jest linią tabeli
+
+
+def test_podglad_wytrzymuje_dlugie_i_niedomkniete_wejscie() -> None:
+    tree = _render("**a " * 60_000 + "\n\n```\nniedomknięty <script>" + "\n" + "> " * 5_000 + "x")
+    assert all(node["tag"] in ALLOWED_TAGS and not node["attrs"] for node in _walk(tree))
+    assert "niedomknięty <script>" in _text(tree)
+
+
+# ── engine=auto ───────────────────────────────────────────────────────────────────────────
+
+
+def _engines(**available: bool) -> list[FakeEngine]:
+    """Atrapy: lekki silnik bez OCR, Docling z OCR i silnik serwerowy (endpoint)."""
+    return [
+        FakeEngine("PyMuPDF4LLM", available=available.get("pymupdf", True)),
+        FakeEngine("Docling", supports_ocr=True, available=available.get("docling", True)),
+        FakeEngine("VLM Endpoint", supports_ocr=True),
+        FakeEngine("PaddleOCR-VL", supports_ocr=True),
+        FakeEngine("LiteParse", supports_ocr=True),
+        FakeEngine("Marker", supports_ocr=True),
+    ]
+
+
+def _auto(client: Client, content: bytes, query: str = "") -> Any:
+    return client.post(f"/api/jobs?engine=auto{query}", content=content)
+
+
+def test_auto_wybiera_lekki_silnik_dla_pdf_z_tekstem(tmp_path: Path) -> None:
+    pytest.importorskip("pymupdf")
+    client, store, _ = _app(tmp_path, *_engines())
+    response = _auto(client, TEXT_PDF)
+    assert response.status_code == 201, response.text
+    assert response.json()["engine"] == "pymupdf4llm"
+    assert store.list()[0].options == {"format": "md", "engine": "pymupdf4llm"}
+
+
+@pytest.mark.parametrize("content", [SCAN_PDF, PNG, JPG], ids=["skan", "png", "jpg"])
+def test_auto_wybiera_ocr_dla_skanow_i_zdjec(tmp_path: Path, content: bytes) -> None:
+    client, _, _ = _app(tmp_path, *_engines())
+    response = _auto(client, content, "&format=zip&lang=pol")
+    assert response.status_code == 201, response.text
+    assert response.json()["engine"] == "docling"
+
+
+def test_auto_dla_pdf_mieszanego_wybiera_ocr(tmp_path: Path) -> None:
+    pymupdf = pytest.importorskip("pymupdf")
+    mixed = pymupdf.open(stream=TEXT_PDF, filetype="pdf")
+    mixed.new_page()  # strona bez tekstu
+    client, _, _ = _app(tmp_path, *_engines())
+    assert _auto(client, mixed.tobytes()).json()["engine"] == "docling"
+
+
+def test_auto_wykrywa_typ_w_osobnym_procesie_z_limitem_czasu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("pymupdf")
+    calls: list[list[str]] = []
+    real_run = subprocess.run
+
+    def run(command: list[str], **kwargs: Any) -> Any:
+        calls.append(command)
+        assert kwargs.get("shell", False) is False and kwargs["timeout"] > 0
+        assert not [name for name in kwargs["env"] if name.startswith("PDF2MD_SERVE_")]
+        return real_run(command, **kwargs)
+
+    def in_process(path: str) -> dict[str, Any]:
+        raise AssertionError("PyMuPDF nie może być wołany w procesie serwera")
+
+    monkeypatch.setenv("PDF2MD_SERVE_TOKEN", secrets.token_urlsafe())
+    monkeypatch.setattr(auto_module.subprocess, "run", run)
+    monkeypatch.setattr("pdf2md.detection.pdf_type.detect_pdf_type", in_process)
+    client, _, root = _app(tmp_path, *_engines())
+    assert _auto(client, TEXT_PDF).json()["engine"] == "pymupdf4llm"
+    assert len(calls) == 1 and calls[0][0] == sys.executable
+    assert Path(calls[0][-1]).parent.parent == root / "uploads"
+    # Obraz nie wymaga detekcji — żadnego procesu.
+    assert _auto(client, PNG).status_code == 201 and len(calls) == 1
+
+
+def test_auto_po_przekroczeniu_limitu_czasu_detekcji_wybiera_ocr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(auto_module, "DETECT_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(auto_module, "_CHILD", "import time; time.sleep(60)")
+    client, _, _ = _app(tmp_path, *_engines())
+    assert _auto(client, TEXT_PDF).json()["engine"] == "docling"
+
+
+def test_auto_po_bledzie_detekcji_wybiera_ocr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(auto_module, "_CHILD", "print('\"native\"'); raise SystemExit(3)")
+    client, _, _ = _app(tmp_path, *_engines())
+    assert _auto(client, TEXT_PDF).json()["engine"] == "docling"
+    monkeypatch.setattr(auto_module, "_CHILD", "print('cokolwiek')")
+    assert _auto(client, TEXT_PDF).json()["engine"] == "docling"
+
+
+def test_auto_nigdy_nie_wybiera_endpointu_i_sprzata_plik(tmp_path: Path) -> None:
+    # Jedyne dostępne silniki z OCR to serwerowe, LiteParse i Marker — auto ich nie bierze.
+    client, store, root = _app(tmp_path, *_engines(docling=False))
+    response = _auto(client, SCAN_PDF)
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "auto_unavailable"
+    assert store.list() == []
+    assert [path for path in (root / "uploads").rglob("*") if path.is_file()] == []
+    # Jawny wybór działa jak w E15.
+    assert client.post("/api/jobs?engine=vlm-endpoint", content=SCAN_PDF).status_code == 201
+
+
+def test_auto_nie_sprawdza_dostepnosci_silnikow_spoza_swojej_listy(tmp_path: Path) -> None:
+    probes: list[str] = []
+
+    class Probed(FakeEngine):
+        def is_available(self) -> bool:
+            probes.append(self.name)  # wyjątek zostałby połknięty przy opisie silników
+            return True
+
+    engines = [*_engines()[:2], Probed("VLM Endpoint", supports_ocr=True)]
+    client, _, _ = _app(tmp_path, *engines)
+    assert _auto(client, PNG).json()["engine"] == "docling"
+    assert probes == []  # auto nie sonduje serwera modelu
+
+
+def test_auto_szanuje_liste_dozwolonych_silnikow(tmp_path: Path) -> None:
+    root = tmp_path / "dane"
+    conversion = ConversionRunner(
+        root / "results", engines=_engines, allowed_engines=["pymupdf4llm", "vlm-endpoint"]
+    )
+    app = create_app(
+        JobStore(root / "jobs.sqlite3"),
+        ResultRunner(conversion, root / "uploads"),
+        allowed_hosts=[HOST],
+    )
+    assert _auto(Client(app), PNG).json()["detail"]["code"] == "auto_unavailable"
+
+
+def test_auto_tylko_lokalne_silniki_z_katalogu() -> None:
+    catalog = {str(item["key"]): item for item in ENGINE_CATALOG}
+    assert auto_module.AUTO_ENGINES
+    for key in auto_module.AUTO_ENGINES:
+        assert not catalog[key].get("server_backed"), key
+        assert key not in ("scan-pipeline", "vlm-endpoint", "paddleocr-vl")
+
+
+def test_auto_jest_sprawdzane_przed_odbiorem_pliku(tmp_path: Path) -> None:
+    client, store, root = _app(tmp_path, *_engines())
+    assert _auto(client, PDF, "&format=pdf").status_code == 400  # pdf nie przyjmuje silnika
+    assert _auto(client, b"to nie jest plik PDF").status_code == 415
+    assert client.post("/api/jobs?engine=AUTO", content=PDF).status_code == 400
+    assert store.list() == [] and not list((root / "uploads").rglob("*.pdf"))

@@ -144,7 +144,7 @@ packages = ["src/pdf2md"]
 # Treść pomocy offline (Markdown) MUSI trafić do wheela — okno pomocy czyta te pliki
 # w runtime przez importlib.resources. Leżą w pakiecie, więc hatchling pakuje je domyślnie;
 # `artifacts` to jawny bezpiecznik, żeby nie wypadły nawet gdyby trafiły pod .gitignore.
-artifacts = ["src/pdf2md/help_docs/**/*.md"]
+artifacts = ["src/pdf2md/help_docs/**/*.md", "src/pdf2md/server/static/*"]
 
 # ── Ruff ────────────────────────────────────────────────────────────────────────
 [tool.ruff]

@@ -79,6 +79,16 @@ jobs:
           file: ./coverage.xml
           fail_ci_if_error: false
 
+      # Bez dodatku pymupdf testy MCP na prawdziwej usłudze są pomijane (importorskip).
+      # Osobny krok na końcu, żeby PyMuPDF nie zmieniał środowiska pozostałych testów;
+      # import na początku przerywa krok, gdyby zależności zabrakło i testy znów wypadły.
+      - name: Testy MCP z PyMuPDF (Ubuntu + Python 3.12)
+        if: runner.os == 'Linux' && matrix.python-version == '3.12'
+        run: |
+          uv sync --locked --extra server --extra mcp --extra pymupdf
+          uv run --no-sync python -c "import fastapi, httpx, mcp, pymupdf"
+          uv run --no-sync pytest -q -rs tests/unit/test_mcp_server.py
+
   bench:
     name: Bench — polski korpus (PyMuPDF4LLM, CPU)
     runs-on: ubuntu-latest

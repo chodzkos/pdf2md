@@ -349,15 +349,16 @@ def test_convert_skips_glob_too_long_to_stat(env: Path) -> None:
     assert pdf.with_suffix(".md").is_file()
 
 
+@pytest.mark.parametrize("command", [["convert"], ["--", "convert"]])
 def test_convert_windows_argv_preserves_brackets(
-    env: Path, monkeypatch: pytest.MonkeyPatch
+    env: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
 ) -> None:
     # CliRunner przekazuje gotową listę argumentów, więc omija rozwijanie sys.argv przez Click.
     pdf = _copy(TEXT_PDF, env / "r[1].pdf")
     _copy(TEXT_PDF, env / "r1.pdf")
     monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
     monkeypatch.setenv("PDF_DIR", str(env))
-    monkeypatch.setattr("sys.argv", ["pdf2md", "convert", "$PDF_DIR/r[1].pdf", "-e", "textlayer"])
+    monkeypatch.setattr("sys.argv", ["pdf2md", *command, "$PDF_DIR/r[1].pdf", "-e", "textlayer"])
 
     cli(standalone_mode=False)
 

@@ -1021,7 +1021,7 @@ class _CliGroup(JsonAwareGroup):
         if (
             args is None
             and _WINDOWS
-            and sys.argv[1:2] == ["convert"]
+            and (sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"])
             and kwargs.get("windows_expand_args", True)
         ):
             args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]

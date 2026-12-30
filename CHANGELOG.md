@@ -120,6 +120,13 @@
 
 ### Naprawione
 
+- **CLI: `pdf2md convert` (#147).** Istniejący plik `r[1].pdf` ma pierwszeństwo przed pasującym do wzorca `r1.pdf`, także w Windows. Dotyczy to również nawiasów w nazwie katalogu.
+  Jeśli błąd odczytu lub zerwane dowiązanie uniemożliwia sprawdzenie takiej ścieżki, polecenie zwraca `io_error` (kod 1) zamiast wybierać inny plik.
+  `pdf2md convert r1.pdf 'z/*.pdf'` odczytuje listę plików w `z` tylko raz, więc utrata prawa do listowania po odczycie nie powoduje pominięcia plików. Jeśli odczyt się nie powiedzie, polecenie zwraca `io_error` przed konwersją `r1.pdf`. Brak katalogu lub dopasowań nie przerywa konwersji pozostałych plików.
+  Wzorzec `z/*/x.pdf` bez dopasowań nie blokuje konwersji, nawet gdy `z` jest niedostępny. Zbyt długa nazwa katalogu we wzorcu również oznacza brak dopasowań.
+  W Windows `convert` rozwija wzorce tylko w ścieżkach wejściowych, nie w wartościach opcji takich jak `-o` i `--output-dir`. Rekursywne `**` działa jak dotąd tylko przy domyślnym rozwijaniu argumentów z `sys.argv`.
+  W Windows `convert` sortuje teraz dopasowania każdego wzorca według ścieżki. Jeśli kilka plików trafia pod tę samą nazwę w `--output-dir`, może to zmienić, który wynik zostanie nadpisany.
+
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).
 
 - **GUI: backend EPUB `native` tylko wtedy, gdy działa (#115).** Lista w „Edytuj profil” i eksport EPUB po konwersji oferowały `native` bezwarunkowo — także bez `ebooklib` (sam dodatek `gui` go nie instaluje), więc bez Pandoca eksport trafiał do niedziałającego backendu zamiast do Calibre. Oba miejsca biorą teraz dostępność i kolejność z jednego źródła (`pdf2md.exporters.available_epub_backends`). Jeśli import natywnego eksportera się nie powiedzie, GUI pomija `native` i zapisuje przyczynę w dzienniku. Przy eksporcie pierwszeństwo ma backend z profilu, a w razie jego braku pierwszy dostępny w kolejności Pandoc → Native → Calibre. Gdy nie ma żadnego backendu, GUI odmawia eksportu. Zmiana innych ustawień profilu nie zastępuje niedostępnego backendu. CLI bez zmian. Opis: pomoc „Profile skanowania” → „Wybór backendu w GUI”.

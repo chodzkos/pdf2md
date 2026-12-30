@@ -7,8 +7,11 @@ więc dla skanu `tests/fixtures/test_scan.pdf` uczciwie zwraca pusty Markdown.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pypdf
@@ -305,6 +308,330 @@ def test_convert_json_success_schema(env: Path) -> None:
     }
     assert isinstance(entry["duration_s"], float)
     assert "Gillan" in output.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("with_neighbor", [True, False])
+def test_convert_prefers_existing_bracketed_file(env: Path, with_neighbor: bool) -> None:
+    pdf = _copy(TEXT_PDF, env / "r[1].pdf")
+    if with_neighbor:
+        _copy(FIXTURES / "test_text_3pages.pdf", env / "r1.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+    assert entry["pages"] == 1
+    assert "Gillan" in (env / "r[1].md").read_text(encoding="utf-8")
+    assert not (env / "r1.md").exists()
+
+
+@pytest.mark.parametrize("is_directory", [False, True])
+def test_convert_expands_brackets_without_literal_file(env: Path, is_directory: bool) -> None:
+    pattern = env / "r[1].pdf"
+    if is_directory:
+        pattern.mkdir()
+    pdf = _copy(TEXT_PDF, env / "r1.pdf")
+
+    result = _run("convert", str(pattern), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Wymaga uprawnień katalogów POSIX")
+@pytest.mark.parametrize("directory", ["archiwum[1]", "archiwum*", "z"])
+def test_convert_denied_path_stops_before_conversion(env: Path, directory: str) -> None:
+    pdf = env / directory / "raport.pdf"
+    pdf.parent.mkdir()
+    _copy(TEXT_PDF, pdf)
+    if directory == "z":
+        first = _copy(TEXT_PDF, env / "a.pdf")
+        inputs = [str(first), str(pdf.parent / "*.pdf")]
+    else:
+        neighbor = env / "archiwum1" / "raport.pdf"
+        neighbor.parent.mkdir()
+        _copy(FIXTURES / "test_text_3pages.pdf", neighbor)
+        inputs = [str(pdf)]
+
+    pdf.parent.chmod(0)
+    try:
+        if os.access(pdf.parent, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 000")
+        result = _run("convert", *inputs, "--engine", "textlayer", "--json")
+    finally:
+        pdf.parent.chmod(0o700)
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert "Brak dostępu" in error["message"]
+    assert inputs[-1] in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+def test_convert_denied_listing_stops_before_conversion(env: Path) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    blocked = env / "z"
+    blocked.mkdir()
+    second = _copy(TEXT_PDF, blocked / "r2.pdf")
+    pattern = str(blocked / "*.pdf")
+
+    blocked.chmod(0o111)
+    try:
+        if os.access(blocked, os.R_OK):
+            pytest.skip("Proces może odczytać katalog mimo chmod 0111")
+        assert second.read_bytes() == first.read_bytes()
+        with pytest.raises(PermissionError):
+            os.listdir(blocked)
+        result = _run("convert", str(first), pattern, "--engine", "textlayer", "--json")
+    finally:
+        blocked.chmod(0o700)
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert pattern in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
+def test_convert_lists_glob_directory_once(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    directory = env / "z"
+    directory.mkdir()
+    second = _copy(TEXT_PDF, directory / "extra.pdf")
+    listings = 0
+
+    # glob używa scandir. Po pierwszym odczycie znika prawo do listowania, nie do plików.
+    def list_once(original: Any) -> Any:
+        def guarded(path: Any = ".") -> Any:
+            nonlocal listings
+            if str(path) == str(directory):
+                listings += 1
+                if listings > 1:
+                    raise PermissionError(errno.EACCES, "Permission denied", path)
+            return original(path)
+
+        return guarded
+
+    monkeypatch.setattr(os, "listdir", list_once(os.listdir))
+    monkeypatch.setattr(os, "scandir", list_once(os.scandir))
+    result = _run("convert", str(first), str(directory / "*.pdf"), "-e", "textlayer", "--json")
+
+    assert result.exit_code == 0, result.stdout
+    data = _payload(result)["data"]
+    assert data["summary"]["total"] == 2
+    assert [entry["input"] for entry in data["files"]] == [str(first), str(second)]
+    assert first.with_suffix(".md").is_file() and second.with_suffix(".md").is_file()
+    assert listings == 1
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_convert_ignores_unmatched_glob(env: Path, missing: bool) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    directory = env / "z"
+    if not missing:
+        directory.mkdir()
+        _copy(TEXT_PDF, directory / ".hidden.pdf")
+
+    result = _run("convert", str(first), str(directory / "*.pdf"), "-e", "textlayer", "--json")
+
+    assert result.exit_code == 0, result.stdout
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(first)
+    assert first.with_suffix(".md").is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+@pytest.mark.parametrize("loop", [False, True])
+def test_convert_skips_glob_below_inaccessible_directory(env: Path, loop: bool) -> None:
+    pdf = _copy(TEXT_PDF, env / "r1.pdf")
+    blocked = env / "z"
+    if loop:
+        blocked.symlink_to(blocked)
+    else:
+        blocked.mkdir(mode=0)
+    try:
+        if os.access(blocked, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 000")
+        result = _run("convert", str(pdf), str(blocked / "*/x.pdf"), "-e", "textlayer", "--json")
+    finally:
+        if not loop:
+            blocked.chmod(0o700)
+
+    assert result.exit_code == 0, result.stdout
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+    assert pdf.with_suffix(".md").is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+def test_convert_glob_skips_inaccessible_neighbor(env: Path) -> None:
+    (env / "a" / "dane").mkdir(parents=True)
+    pdf = _copy(TEXT_PDF, env / "a" / "dane" / "a.pdf")
+    blocked = env / "b"
+    blocked.mkdir()
+    blocked.chmod(0o600)
+    try:
+        if os.access(blocked, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 0600")
+        result = _run("convert", str(env / "*/dane/*.pdf"), "-e", "textlayer", "--json")
+    finally:
+        blocked.chmod(0o700)
+
+    assert result.exit_code == 0, result.stdout
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+    assert pdf.with_suffix(".md").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Tworzenie dowiązań w Windows wymaga uprawnień")
+@pytest.mark.parametrize(
+    "target",
+    ["r[1].pdf", "brak.pdf", "r1.pdf/dawny", "x" * 256],
+    ids=["loop", "broken", "file", "long"],
+)
+def test_convert_invalid_symlink_does_not_select_neighbor(env: Path, target: str) -> None:
+    pdf = env / "r[1].pdf"
+    pdf.symlink_to(target)
+    _copy(TEXT_PDF, env / "r1.pdf")
+
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert str(pdf) in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
+def test_convert_stat_error_does_not_select_neighbor(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "r[1].pdf")
+    _copy(FIXTURES / "test_text_3pages.pdf", env / "r1.pdf")
+    original_stat = os.stat
+
+    def failing_stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if str(path) == str(pdf):
+            raise OSError(errno.EIO, "Input/output error", path)
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", failing_stat)
+    result = _run("convert", str(pdf), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert str(pdf) in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
+@pytest.mark.parametrize("suffix", ["*.pdf", "dir/*.pdf"], ids=["file", "directory"])
+def test_convert_skips_glob_too_long_to_stat(env: Path, suffix: str) -> None:
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    pattern = env / ("x" * 256 + suffix)
+
+    result = _run("convert", str(pdf), str(pattern), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+    assert pdf.with_suffix(".md").is_file()
+
+
+@pytest.fixture()
+def windows_argv(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Włącz rozwijanie sys.argv także w Click, bez zmiany os.name dla pathlib i pytest.
+    monkeypatch.setattr("click.core.os", SimpleNamespace(name="nt", environ=os.environ))
+    monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+
+
+@pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize("command", [["convert"], ["--", "convert"]])
+def test_convert_windows_argv_preserves_brackets(
+    env: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    # CliRunner przekazuje gotową listę argumentów, więc omija rozwijanie sys.argv przez Click.
+    pdf = _copy(TEXT_PDF, env / "r[1].pdf")
+    _copy(TEXT_PDF, env / "r1.pdf")
+    monkeypatch.setenv("PDF_DIR", str(env))
+    monkeypatch.setattr("sys.argv", ["pdf2md", *command, "$PDF_DIR/r[1].pdf", "-e", "textlayer"])
+
+    cli(standalone_mode=False)
+
+    assert pdf.with_suffix(".md").is_file()
+    assert not (env / "r1.md").exists()
+
+
+@pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize("option", ["-o", "--output-dir"])
+def test_convert_windows_preserves_output_brackets(
+    env: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "r.pdf")
+    output = env / "out[1]"
+    (env / "out1").mkdir()
+    args = ["pdf2md", "convert", str(pdf), "-e", "textlayer", option, str(output)]
+    monkeypatch.setattr("sys.argv", args)
+
+    cli(standalone_mode=False)
+
+    assert (output / "r.md").is_file()
+    assert not (env / "out1" / "r.md").exists()
+
+
+@pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize("positional", [True, False])
+def test_convert_windows_expansion_disabled(
+    env: Path, monkeypatch: pytest.MonkeyPatch, positional: bool
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "$PDFCASE.pdf")
+    neighbor = _copy(FIXTURES / "test_text_3pages.pdf", env / "neighbour.pdf")
+    monkeypatch.setenv("PDFCASE", "neighbour")
+    monkeypatch.setattr("sys.argv", ["pdf2md", "convert", str(pdf), "-e", "textlayer"])
+
+    if positional:
+        cli.main(None, None, None, False, False)
+    else:
+        cli.main(standalone_mode=False, windows_expand_args=False)
+
+    assert pdf.with_suffix(".md").is_file()
+    assert not neighbor.with_suffix(".md").exists()
+
+
+@pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize("mode", ["default", "disabled", "explicit"])
+def test_convert_windows_recursive_glob(
+    env: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    (env / "a" / "b").mkdir(parents=True)
+    _copy(TEXT_PDF, env / "a" / "one.pdf")
+    _copy(TEXT_PDF, env / "a" / "b" / "two.pdf")
+    args = ["convert", str(env / "**" / "*.pdf"), "-e", "textlayer"]
+    monkeypatch.setattr("sys.argv", ["pdf2md", *args])
+
+    cli.main(
+        args=args if mode == "explicit" else None,
+        standalone_mode=False,
+        windows_expand_args=mode != "disabled",
+    )
+
+    assert (env / "a" / "one.md").is_file()
+    assert (env / "a" / "b" / "two.md").is_file() == (mode == "default")
+
+
+def test_convert_expands_pdf_glob(env: Path) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    second = _copy(TEXT_PDF, env / "r[1].pdf")
+
+    result = _run("convert", str(env / "*.pdf"), "--engine", "textlayer", "--json")
+
+    assert result.exit_code == 0
+    files = _payload(result)["data"]["files"]
+    assert [entry["input"] for entry in files] == [str(first), str(second)]
 
 
 def test_convert_scan_without_ocr_is_empty_output_exit_1(env: Path) -> None:
@@ -1425,6 +1752,7 @@ ENVELOPE_ERROR_CODES = {
     "ocr_required",
     "engine_unavailable",
     "llm_unavailable",
+    "io_error",
     "conversion_failed",
     "internal_error",
     "interrupted",

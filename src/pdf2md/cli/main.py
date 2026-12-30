@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import errno
+import fnmatch
 import glob
 import importlib
 import importlib.metadata
 import os
 import platform
 import shlex
+import stat
 import subprocess
 import sys
 import time
+from collections.abc import Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -231,12 +235,65 @@ def _engine_ocr(item: dict[str, object]) -> bool:
     return bool(engine.supports_ocr) if engine is not None else bool(item["ocr"])
 
 
-def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
+def _invalid_name(exc: OSError) -> bool:
+    # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
+    return exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) in (123, 206)
+
+
+def _is_literal_file(pattern: str) -> bool:
+    # isfile() ukrywa błędy odczytu. Rozwinięcie wzorca mogłoby wtedy wybrać inny plik.
+    try:
+        return stat.S_ISREG(os.stat(pattern).st_mode)
+    except ValueError:
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError as exc:
+        if not _invalid_name(exc):
+            raise
+    if os.path.islink(pattern):
+        raise CliError(f"Zerwane dowiązanie: {pattern}", "io_error")
+    return False
+
+
+def _expand_pattern(pattern: str, *, recursive: bool) -> list[str]:
+    directory, basename = os.path.split(pattern)
+    try:
+        if not glob.has_magic(pattern) or _is_literal_file(pattern):
+            return [pattern]
+        # glob ukrywa błędy listowania, więc dopasuj nazwy z tego samego odczytu.
+        if not glob.has_magic(directory):
+            names = os.listdir(directory or os.curdir)
+            if not (recursive and basename == "**"):
+                if not basename.startswith("."):
+                    names = [name for name in names if not name.startswith(".")]
+                matches = fnmatch.filter(names, basename)
+                return sorted(os.path.join(directory, name) for name in matches)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        if _invalid_name(exc):
+            return []
+        # Dla z/*/x.pdf niedostępne z oznacza brak dopasowań. Po błędzie stat
+        # nie wolno jednak wybrać innego pliku zamiast dosłownej ścieżki.
+        if (
+            ("*" in directory or "?" in directory)
+            and exc.errno in (errno.EACCES, errno.EPERM, errno.ELOOP)
+            and not any(glob.iglob(pattern, recursive=recursive))
+        ):
+            return []
+        if isinstance(exc, PermissionError):
+            raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
+        message = f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})"
+        raise CliError(message, "io_error") from exc
+    return sorted(glob.glob(pattern, recursive=recursive))
+
+
+def _expand_files(patterns: tuple[str, ...], *, recursive: bool = False) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        matches = sorted(glob.glob(pattern)) if glob.has_magic(pattern) else [pattern]
-        for match in matches:
+        for match in _expand_pattern(pattern, recursive=recursive):
             path = Path(match)
             if path not in seen:
                 seen.add(path)
@@ -1009,7 +1066,34 @@ def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[s
     return error_dict("conversion_failed", f"Nieudane: {failed} z {total} {unit}.")
 
 
-@click.group(cls=JsonAwareGroup)
+class _CliGroup(JsonAwareGroup):
+    def main(
+        self,
+        args: Sequence[str] | None = None,
+        prog_name: str | None = None,
+        complete_var: str | None = None,
+        standalone_mode: bool = True,
+        windows_expand_args: bool = True,
+        **extra: Any,
+    ) -> Any:
+        # W Windows zachowaj rozwijanie ~ i zmiennych, ale wzorce zostaw dla _expand_files.
+        is_convert = sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"]
+        if args is None and _WINDOWS and windows_expand_args and is_convert:
+            args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
+            # Tylko przy rozwijaniu sys.argv Click obsługiwał rekursywne **.
+            obj = extra.get("obj")
+            extra["obj"] = dict(obj if isinstance(obj, dict) else {}, recursive_glob=True)
+        return super().main(
+            args,
+            prog_name,
+            complete_var,
+            standalone_mode=standalone_mode,
+            windows_expand_args=windows_expand_args,
+            **extra,
+        )
+
+
+@click.group(cls=_CliGroup)
 @click.version_option(__version__, prog_name="pdf2md")
 @click.pass_context
 def cli(ctx: click.Context) -> None:
@@ -1130,7 +1214,7 @@ def convert(
     llm_model = llm_model or _profile_value(conversion_profile, "llm_model")
     llm_mode = llm_mode or _profile_value(conversion_profile, "llm_mode") or "none"
     selected_epub_backend = epub_backend or settings.epub_backend
-    input_files = _expand_files(files)
+    input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
     if not input_files:
         raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
 

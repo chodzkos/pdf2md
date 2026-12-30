@@ -157,6 +157,12 @@ Batch z jawnym katalogiem wynikowym:
 pdf2md convert "pdfy/*.pdf" --engine docling --output-dir ./markdown
 ```
 
+Jesli istnieje plik `r[1].pdf`, `pdf2md convert "r[1].pdf"` wybiera go zamiast `r1.pdf`.
+W poleceniu `pdf2md convert r1.pdf "z/*.pdf"` brak katalogu `z` lub dopasowan nie przeszkadza
+w konwersji `r1.pdf`. Jesli jednak nie mozna odczytac listy plikow w `z`, program zwraca
+`io_error` (kod 1) przed konwersja pierwszego pliku. Przy wzorcu `z/*/x.pdf` niedostepny
+katalog `z` oznacza brak dopasowan, bo czesc katalogowa wzorca zawiera `*`.
+
 Eksport EPUB:
 
 ```bash
@@ -577,6 +583,7 @@ Kody w `error.code` na poziomie koperty:
 | `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`, `bench` — w `bench` pozostale silniki sa mierzone, a `data` jest wypelnione) albo brak dostepnych silnikow (`compare`). |
 | `llm_unavailable` | 1 | Wybrany dostawca LLM nie jest gotowy. |
 | `missing_dependency` | 1 | `bench`: brak dodatku `bench` (`rapidfuzz`); komunikat podaje polecenie instalacji. |
+| `io_error` | 1 | `convert`: blad przy sprawdzaniu doslownej sciezki ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa lub blad listowania katalogu podanego bez znakow wzorca. Program przerywa cale polecenie przed konwersja. Wyjatek: gdy czesc katalogowa zawiera `*` lub `?` i nie ma dopasowan, odmowa dostepu lub petla dowiazan nie przerywa polecenia. |
 | `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`), co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`) albo co najmniej jeden dokument korpusu nieudany (`bench`; ma pierwszenstwo przed `engine_unavailable`); szczegoly w `data`. |
 | `internal_error` | 1 | Nieoczekiwany wyjatek komendy (slad na stderr). |
 | `interrupted` | 1 | Przerwanie komendy (Ctrl+C); na stderr `Aborted!`. |

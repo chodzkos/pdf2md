@@ -15,6 +15,7 @@ import sys
 from collections.abc import Iterator
 from importlib import resources
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,6 +23,9 @@ import pytest
 pytest.importorskip("fastapi")
 
 from pdf2md.core.engine_catalog import ENGINE_CATALOG
+from pdf2md.engines import docling_engine
+from pdf2md.engines.base import ConversionEngine
+from pdf2md.engines.docling_engine import DoclingEngine
 from pdf2md.server import auto as auto_module
 from pdf2md.server.app import create_app, openapi_schema
 from pdf2md.server.pwa import STATIC_FILES
@@ -35,6 +39,7 @@ TEXT_PDF = (FIXTURES / "test_text_1page.pdf").read_bytes()
 SCAN_PDF = (FIXTURES / "test_scan.pdf").read_bytes()
 STATIC = resources.files("pdf2md.server") / "static"
 HARNESS = Path(__file__).with_name("pwa_markdown_dom.mjs")
+APP_HARNESS = Path(__file__).with_name("pwa_app_dom.mjs")
 NODE = shutil.which("node")
 
 
@@ -45,7 +50,9 @@ def _static(name: str) -> str:
 # ── pliki statyczne ───────────────────────────────────────────────────────────────────────
 
 
-def _app(tmp_path: Path, *engines: FakeEngine, **kwargs: Any) -> tuple[Client, JobStore, Path]:
+def _app(
+    tmp_path: Path, *engines: ConversionEngine, **kwargs: Any
+) -> tuple[Client, JobStore, Path]:
     root = tmp_path / "dane"
     store = JobStore(root / "jobs.sqlite3")
     conversion = ConversionRunner(
@@ -457,6 +464,93 @@ def test_podglad_wytrzymuje_dlugie_i_niedomkniete_wejscie() -> None:
     assert "niedomknięty <script>" in _text(tree)
 
 
+# ── prawdziwy app.mjs w Node: podgląd strumieniowy i odświeżanie listy ────────────────────
+
+PREVIEW_LIMIT = 300_000
+FULL_NOTE = "Podgląd uproszczony: bez obrazów i odnośników."
+CUT_NOTE = "Pokazano początek dokumentu. Całość jest w pobranym pliku."
+LOADING_NOTE = "Wczytywanie…"
+
+
+def _app_run(scenario: str) -> dict[str, Any]:
+    """Uruchamia ``app.mjs`` na atrapie przeglądarki (``pwa_app_dom.mjs``) w jednym scenariuszu."""
+    if NODE is None:
+        pytest.skip("test aplikacji wymaga programu node")
+    done = subprocess.run(  # stałe polecenie, bez powłoki
+        [NODE, str(APP_HARNESS), str(STATIC / "app.mjs"), scenario],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    # Kod 13 to obietnica, która nigdy się nie rozstrzygnęła (obsługa kliknięcia zawisła).
+    assert done.returncode == 0, f"kod {done.returncode}: {done.stderr}"
+    out: dict[str, Any] = json.loads(done.stdout)
+    assert out.pop("rejections") == []  # żadnych nieobsłużonych błędów anulowania
+    return out
+
+
+def test_podglad_przerywa_odczyt_po_limicie_i_nie_pobiera_reszty() -> None:
+    out = _app_run("limits")["long"]  # 100 porcji po 10 000 znaków
+    # 30 porcji to dokładnie limit; 31. go przekracza i kończy odczyt (text() wziąłby 101).
+    assert out["pulled"] == 31 and out["cancelled"] is True
+    assert out["note"] == CUT_NOTE and out["length"] == PREVIEW_LIMIT
+
+
+def test_podglad_nie_skraca_dokumentu_dokladnie_na_granicy() -> None:
+    out = _app_run("limits")  # porcje po 7000 znaków: 43 porcje w obu przypadkach
+    exact, over = out["exact"], out["over"]
+    assert exact["note"] == FULL_NOTE and exact["length"] == PREVIEW_LIMIT
+    assert exact["pulled"] == 44 and exact["cancelled"] is False  # doczytany do końca
+    assert over["note"] == CUT_NOTE and over["length"] == PREVIEW_LIMIT
+    assert over["pulled"] == 43 and over["cancelled"] is True
+
+
+def test_podglad_sklada_znaki_utf8_podzielone_miedzy_porcje() -> None:
+    out = _app_run("utf8")
+    assert out["split"] == {"note": FULL_NOTE, "same": True}
+    huge = out["huge"]  # 4 MB w jednej porcji
+    assert huge["note"] == CUT_NOTE and huge["length"] == PREVIEW_LIMIT
+    assert huge["intact"] is True and huge["pulled"] == 1 and huge["cancelled"] is True
+    # Ogromna porcja nie jest dekodowana w całości: małe kawałki, tylko do limitu.
+    assert huge["decodeMax"] <= 256 * 1024 and huge["decodeTotal"] < 1_000_000
+
+
+@pytest.mark.parametrize("moment", ["reading", "waiting"])
+def test_zamkniecie_podgladu_przerywa_pobieranie_bez_zmian_widoku(moment: str) -> None:
+    out = _app_run("close")[moment]  # obsługa kliknięcia kończy się mimo milczenia serwera
+    assert out["before"]["note"] == LOADING_NOTE and out["before"]["open"] is True
+    assert out["aborted"] is True
+    after = out["after"]
+    assert after["open"] is False and after["text"] == "" and after["note"] == LOADING_NOTE
+    assert after["service"].startswith("Usługa działa")  # bez błędu anulowania
+
+
+def test_kolejny_podglad_przerywa_poprzedni_a_spoznione_close_nie_przerywa_nowego() -> None:
+    out = _app_run("next")
+    assert out["firstAborted"] is True and out["lateCloseAborted"] is False
+    assert out["text"] == "drugi dokument" and out["note"] == FULL_NOTE
+    assert out["open"] is True and out["service"].startswith("Usługa działa")
+
+
+def test_lista_pobiera_30_najnowszych_a_tempo_odswiezania_wynika_z_health() -> None:
+    out = _app_run("refresh")
+    # Aktywne zadania są poza pobraną trzydziestką — wie o nich tylko /api/health.
+    for entry in out["rounds"]:
+        assert entry["urls"][:2] == ["/api/jobs?limit=30", "/api/health"]
+    assert [entry["delay"] for entry in out["rounds"]] == [2000, 2000, 15000]
+    counters = ["w kolejce: 0 · w toku: 1", "w kolejce: 1 · w toku: 0", "w kolejce: 0 · w toku: 0"]
+    for entry, counter in zip(out["rounds"], counters, strict=True):
+        assert counter in entry["service"]
+    newest_first = [f"2026-01-01T00:00:{n}Z" for n in range(39, 9, -1)]
+    assert out["order"] == newest_first
+    # Pełna trzydziestka: informacja o obcięciu listy, ale bez zmyślonej liczby wszystkich zadań.
+    assert out["hint"]["hidden"] is False
+    assert re.findall(r"\d+", out["hint"]["text"]) == ["30"]
+    assert out["few"] == {"hidden": True, "cards": 2}
+
+
 # ── engine=auto ───────────────────────────────────────────────────────────────────────────
 
 
@@ -557,6 +651,96 @@ def test_auto_nigdy_nie_wybiera_endpointu_i_sprzata_plik(tmp_path: Path) -> None
     assert [path for path in (root / "uploads").rglob("*") if path.is_file()] == []
     # Jawny wybór działa jak w E15.
     assert client.post("/api/jobs?engine=vlm-endpoint", content=SCAN_PDF).status_code == 201
+
+
+def _docling(monkeypatch: pytest.MonkeyPatch, pipeline: str) -> DoclingEngine:
+    """Prawdziwy adapter Docling: „zainstalowany”, z podstawioną konfiguracją pipeline'u."""
+    settings = SimpleNamespace(docling_ocr_engine="auto", docling_pipeline=pipeline)
+    monkeypatch.setattr(docling_engine, "get_settings", lambda: settings)
+    monkeypatch.setattr(DoclingEngine, "is_available", lambda self: True)
+    return DoclingEngine()
+
+
+def _ocr_flags(client: Client) -> dict[str, bool]:
+    return {row["key"]: row["ocr"] for row in client.get("/api/engines").json()}
+
+
+@pytest.mark.parametrize("content", [SCAN_PDF, PNG], ids=["skan", "png"])
+def test_auto_wybiera_doclinga_ze_standardowym_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    docling = _docling(monkeypatch, "standard")
+    assert docling.supports_ocr is True and docling.ocr_enabled is True
+    mineru = FakeEngine("MinerU", supports_ocr=True)
+    client, _, _ = _app(tmp_path, FakeEngine("PyMuPDF4LLM"), docling, mineru)
+    assert _auto(client, content).json()["engine"] == "docling"
+    assert _ocr_flags(client)["docling"] is True
+
+
+@pytest.mark.parametrize("content", [SCAN_PDF, PNG], ids=["skan", "png"])
+def test_auto_pomija_doclinga_z_pipeline_vlm_dla_skanow_i_obrazow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: bytes
+) -> None:
+    docling = _docling(monkeypatch, "vlm")  # pipeline VLM nie używa OCR
+    assert docling.supports_ocr is True and docling.ocr_enabled is False
+    mineru = FakeEngine("MinerU", supports_ocr=True)
+    client, store, _ = _app(tmp_path, FakeEngine("PyMuPDF4LLM"), docling, mineru)
+    response = _auto(client, content)
+    assert response.status_code == 201, response.text
+    assert response.json()["engine"] == "mineru"  # kolejny silnik z OCR
+    flags = _ocr_flags(client)
+    assert flags["docling"] is False and flags["mineru"] is True
+    assert flags["pymupdf4llm"] is False
+    # Jawny wybór Doclinga działa jak dotąd.
+    explicit = client.post("/api/jobs?engine=docling", content=content)
+    assert explicit.status_code == 201 and explicit.json()["engine"] == "docling"
+    assert [job.options["engine"] for job in store.list()] == ["mineru", "docling"]
+
+
+def test_auto_bez_innego_ocr_niz_docling_vlm_odmawia(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engines = (
+        FakeEngine("PyMuPDF4LLM"),
+        _docling(monkeypatch, "vlm"),
+        FakeEngine("MinerU", supports_ocr=True, available=False),
+    )
+    client, store, root = _app(tmp_path, *engines)
+    response = _auto(client, SCAN_PDF)
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "auto_unavailable"
+    assert store.list() == []
+    assert [path for path in (root / "uploads").rglob("*") if path.is_file()] == []
+
+
+def test_blad_sondy_ocr_jednego_silnika_nie_psuje_doboru(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docling = _docling(monkeypatch, "zepsute")  # błąd konfiguracji: ocr_enabled zgłasza wyjątek
+    with pytest.raises(ValueError, match="docling_pipeline"):
+        _ = docling.ocr_enabled
+    light = FakeEngine("PyMuPDF4LLM")
+    light.ocr_enabled = True  # type: ignore[attr-defined]  # nie znosi supports_ocr = False
+    client, _, _ = _app(tmp_path, light, docling, FakeEngine("MinerU", supports_ocr=True))
+    response = _auto(client, PNG)
+    assert response.status_code == 201, response.text
+    assert response.json()["engine"] == "mineru"  # rezerwowy silnik z OCR
+    rows = {row["key"]: row for row in client.get("/api/engines").json()}
+    assert (rows["docling"]["available"], rows["docling"]["ocr"]) == (False, False)
+    assert (rows["mineru"]["available"], rows["mineru"]["ocr"]) == (True, True)
+    assert rows["pymupdf4llm"]["ocr"] is False
+
+
+def test_do_ocr_nie_jest_opcja_zadania(tmp_path: Path) -> None:
+    client, store, root = _app(tmp_path, *_engines())
+    # Opcje silnika (np. do_ocr Doclinga) nie przechodzą ani przez API, ani przez wykonanie.
+    response = client.post("/api/jobs?engine=docling&do_ocr=false", content=SCAN_PDF)
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "unknown_option"
+    assert store.list() == []
+    conversion = ConversionRunner(root / "results")
+    with pytest.raises(ValueError, match="do_ocr"):
+        conversion.validate_options({"engine": "docling", "do_ocr": False})
 
 
 def test_auto_nie_sprawdza_dostepnosci_silnikow_spoza_swojej_listy(tmp_path: Path) -> None:

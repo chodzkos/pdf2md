@@ -685,6 +685,41 @@ def test_stan_uslugi(service: Service, monkeypatch: pytest.MonkeyPatch) -> None:
     assert str(service.root) not in str(health)
 
 
+def test_lista_zadan_z_limitem_zwraca_najnowsze_a_liczniki_obejmuja_wszystkie(
+    service: Service,
+) -> None:
+    client = service.client(worker_running=lambda: True)
+    store = service.store
+    ids = [
+        store.enqueue(service.root / f"{n}.pdf", {"engine": "pymupdf4llm"}).id for n in range(35)
+    ]
+    assert store.claim(service.worker._lease, ids[0]) is not None  # najstarsze — w toku
+    for job_id in ids[1:4]:
+        store.cancel(job_id)
+
+    def listed(query: str = "") -> list[str]:
+        response = client.get(f"/api/jobs{query}")
+        assert response.status_code == 200, response.text
+        return [job["id"] for job in response.json()]
+
+    assert listed() == ids  # bez limitu jak dotąd: wszystko, w kolejności dodania
+    assert listed("?limit=30") == ids[5:]  # najnowsze, nadal od najstarszego z nich
+    assert listed("?limit=1") == ids[-1:]
+    assert listed("?limit=100") == ids
+    assert listed(f"?limit={2**63 - 1}") == ids
+    # Filtr stanu działa przed limitem.
+    assert listed("?state=running&limit=30") == ids[:1]
+    assert listed("?state=cancelled&limit=2") == ids[2:4]
+    assert listed("?state=queued&limit=30") == ids[5:]
+    assert listed("?state=queued") == ids[4:]
+    assert listed("?state=done&limit=30") == []
+    for bad in ("0", "-1", "abc", "1.5", "", str(2**63)):
+        assert client.get(f"/api/jobs?limit={bad}").status_code == 422, bad
+    # Zadanie w toku nie mieści się w trzydziestce — liczniki stanu usługi je obejmują.
+    health = client.get("/api/health").json()
+    assert (health["queued"], health["running"]) == (31, 1)
+
+
 def test_wynik_zadania_dodanego_poza_api_ma_nazwe_pliku_wejsciowego(
     service: Service, client: Client, tmp_path: Path
 ) -> None:

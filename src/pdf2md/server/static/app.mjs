@@ -1,7 +1,7 @@
 // Aplikacja pdf2md: wysyłanie plików, lista zadań, podgląd i pobieranie wyników.
 // Token (jeśli usługa go wymaga) żyje wyłącznie w zmiennej poniżej — nie jest nigdzie zapisywany.
 // Treść z serwera i z dokumentów trafia do strony tylko przez textContent.
-import { renderMarkdown } from "/markdown.mjs";
+import { renderMarkdown } from "./markdown.mjs";
 
 const STATES = {
   queued: "W kolejce",
@@ -16,6 +16,7 @@ const JOB_ID = /^[0-9a-f]{32}$/;
 const LANG = /^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*$/;
 const MAX_JOBS = 30;
 const PREVIEW_LIMIT = 300_000; // znaków; dłuższy dokument jest w podglądzie ucinany
+const DECODE_STEP = 64 * 1024; // bajtów dekodowanych naraz — duża porcja nie jest dekodowana w całości
 const OFFLINE = "Brak połączenia z usługą.";
 
 const $ = (id) => document.getElementById(id);
@@ -35,7 +36,7 @@ let chosen = null; // wybrany plik (File)
 let health = null;
 let timer = 0;
 let enginesLoad = null; // obietnica wczytania listy silników; null = spróbuj przy następnej okazji
-let previewed = 0; // numer otwarcia podglądu: spóźniona odpowiedź dla starszego jest pomijana
+let previewing = null; // AbortController wczytywanego podglądu
 const cards = new Map(); // id zadania → { key, node }
 
 function el(tag, props = {}, ...children) {
@@ -250,9 +251,10 @@ function renderJobs(jobs) {
     if (card.node !== expected) ui.jobs.insertBefore(card.node, expected);
     previous = card.node;
   }
-  ui["jobs-empty"].hidden = jobs.length > 0 && jobs.length <= MAX_JOBS;
+  // Usługa zwraca najwyżej MAX_JOBS zadań; ile jest wszystkich, aplikacja nie wie.
+  ui["jobs-empty"].hidden = jobs.length > 0 && jobs.length < MAX_JOBS;
   ui["jobs-empty"].textContent = jobs.length
-    ? `Pokazano ${MAX_JOBS} najnowszych z ${jobs.length} zadań.`
+    ? `Lista pokazuje najwyżej ${MAX_JOBS} najnowszych zadań.`
     : "Brak zadań. Wyślij pierwszy dokument.";
 }
 
@@ -272,10 +274,12 @@ async function refresh() {
   clearTimeout(timer);
   let active = false;
   try {
-    const jobs = await (await api("/jobs")).json();
+    const jobs = await (await api(`/jobs?limit=${MAX_JOBS}`)).json();
     renderJobs(jobs);
     active = jobs.some((job) => job.state === "queued" || job.state === "running");
-    showHealth(await (await api("/health")).json());
+    const info = await (await api("/health")).json();
+    showHealth(info);
+    active = info.queued > 0 || info.running > 0; // także zadania spoza pobranej listy
     // Lista silników jest dodatkiem („Automatycznie” działa bez niej): po nieudanej próbie
     // kolejna następuje, gdy usługa znów odpowiada.
     enginesLoad ??= loadEngines().catch(() => {
@@ -289,21 +293,48 @@ async function refresh() {
   if (!document.hidden) timer = setTimeout(refresh, active ? 2000 : 15000);
 }
 
+function stopPreview() {
+  previewing?.abort(); // przerywa żądanie i odczyt odpowiedzi
+  previewing = null;
+}
+
+// Czyta początek odpowiedzi: po przekroczeniu PREVIEW_LIMIT znaków reszta nie jest pobierana.
+// Dekoder strumieniowy składa znaki UTF-8 podzielone między porcje i kawałki.
+async function readPreview(response) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let text = "";
+  try {
+    while (text.length <= PREVIEW_LIMIT) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      for (let at = 0; at < value.length && text.length <= PREVIEW_LIMIT; at += DECODE_STEP) {
+        text += decoder.decode(value.subarray(at, at + DECODE_STEP), { stream: true });
+      }
+    }
+    return text;
+  } finally {
+    reader.cancel().catch(() => {}); // po końcu strumienia nic nie robi
+  }
+}
+
 async function preview(id) {
-  const mine = ++previewed;
+  stopPreview(); // poprzedni podgląd, jeśli jeszcze się wczytuje
+  previewing = new AbortController();
+  const signal = previewing.signal;
   ui["preview-body"].replaceChildren();
   ui["preview-note"].textContent = "Wczytywanie…";
-  ui.preview.showModal();
+  if (!ui.preview.open) ui.preview.showModal();
   try {
-    const text = await (await api(`/jobs/${id}/result?format=md`)).text();
-    if (mine !== previewed) return; // podgląd zamknięty albo otwarty dla innego zadania
+    const text = await readPreview(await api(`/jobs/${id}/result?format=md`, { signal }));
+    if (signal.aborted) return; // podgląd zamknięty albo otwarty dla innego zadania
     const cut = text.length > PREVIEW_LIMIT;
     ui["preview-body"].replaceChildren(renderMarkdown(cut ? text.slice(0, PREVIEW_LIMIT) : text));
     ui["preview-note"].textContent = cut
       ? "Pokazano początek dokumentu. Całość jest w pobranym pliku."
       : "Podgląd uproszczony: bez obrazów i odnośników.";
   } catch (error) {
-    if (mine === previewed) ui["preview-note"].textContent = error.message;
+    if (!signal.aborted) ui["preview-note"].textContent = error.message;
   }
 }
 
@@ -342,7 +373,8 @@ ui.upload.addEventListener("submit", submit);
 ui.jobs.addEventListener("click", onJobAction);
 ui["preview-close"].addEventListener("click", () => ui.preview.close());
 ui.preview.addEventListener("close", () => {
-  previewed += 1; // także po Esc: odpowiedź w drodze nie trafi do następnego podglądu
+  // Także po Esc. Zdarzenie przychodzi z opóźnieniem: okno otwarte ponownie ma już nowy podgląd.
+  if (!ui.preview.open) stopPreview();
 });
 ui["token-dialog"].addEventListener("cancel", (event) => event.preventDefault()); // bez tokenu nic nie zadziała
 ui["token-form"].addEventListener("submit", (event) => {

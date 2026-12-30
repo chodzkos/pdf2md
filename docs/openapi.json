@@ -445,6 +445,26 @@
               ],
               "title": "State"
             }
+          },
+          {
+            "description": "Tylko tyle najnowszych zadań (po filtrze stanu), w kolejności dodania.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9223372036854775807,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tylko tyle najnowszych zadań (po filtrze stanu), w kolejności dodania.",
+              "title": "Limit"
+            }
           }
         ],
         "responses": {

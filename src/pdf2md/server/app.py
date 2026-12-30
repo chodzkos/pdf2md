@@ -59,6 +59,7 @@ from pdf2md.server.auto import AUTO, auto_engine
 from pdf2md.server.pwa import STATIC_FILES, add_static_routes
 from pdf2md.server.results import FORMATS, ResultRunner, available_formats, job_format
 from pdf2md.service import CommandGate, ConversionRunner, Job, JobState, JobStore, Worker
+from pdf2md.service.jobs import MAX_LIST_LIMIT
 
 __all__ = ["TOKEN_ENV", "create_app", "default_allowed_hosts", "openapi_schema", "serve"]
 
@@ -436,8 +437,18 @@ def create_app(
         return view(job)
 
     @app.get("/api/jobs", response_model=list[JobView], summary="Lista zadań w kolejności dodania")
-    def list_jobs(state: JobState | None = None) -> list[JobView]:
-        return [view(job) for job in store.list(state)]
+    def list_jobs(
+        state: JobState | None = None,
+        limit: Annotated[
+            int | None,
+            Query(
+                ge=1,
+                le=MAX_LIST_LIMIT,
+                description="Tylko tyle najnowszych zadań (po filtrze stanu), w kolejności dodania.",
+            ),
+        ] = None,
+    ) -> list[JobView]:
+        return [view(job) for job in store.list(state, limit=limit)]
 
     not_found = _errors(e404="Nie ma takiego zadania.")
 

@@ -66,6 +66,16 @@ def _registered_engines() -> list[ConversionEngine]:
     return engine_registry.get_all()
 
 
+def _uses_ocr(engine: ConversionEngine) -> bool:
+    """Czy silnik w bieżącej konfiguracji używa OCR.
+
+    Wymaga ``supports_ocr``; adapter może to tylko zawęzić właściwością ``ocr_enabled``
+    (Docling z ``docling_pipeline = vlm`` nie używa OCR). Odczyt może zgłosić wyjątek,
+    np. przy błędnej konfiguracji.
+    """
+    return bool(engine.supports_ocr) and bool(getattr(engine, "ocr_enabled", True))
+
+
 class ConversionRunner:
     """Wykonuje zadanie kolejki jako konwersję do Markdown — opis w dokumentacji modułu.
 
@@ -180,7 +190,8 @@ class ConversionRunner:
         """Silniki z katalogu ze stanem w tej usłudze (dla API): dozwolony, dostępny, ciężki.
 
         ``only`` ogranicza wynik do podanych kluczy — dostępność pozostałych silników
-        (np. serwerowych) nie jest wtedy w ogóle sprawdzana.
+        (np. serwerowych) nie jest wtedy w ogóle sprawdzana. ``ocr`` mówi, czy silnik
+        w bieżącej konfiguracji używa OCR (zob. ``_uses_ocr``); wykonania zadań to nie zmienia.
         """
         registered = {_normalize(engine.name): engine for engine in self._engines()}
         wanted = None if only is None else frozenset(only)
@@ -192,8 +203,10 @@ class ConversionRunner:
             engine = registered.get(_normalize(key)) or registered.get(_normalize(name))
             try:
                 available = engine is not None and bool(engine.is_available())
+                ocr = _uses_ocr(engine) if engine is not None else bool(item["ocr"])
             except Exception:
-                available = False
+                # Błąd sondy jednego silnika (także odczytu OCR) nie psuje opisu pozostałych.
+                available, ocr = False, False
             rows.append(
                 {
                     "key": key,
@@ -201,7 +214,7 @@ class ConversionRunner:
                     "available": available,
                     "allowed": key in self._allowed,
                     "heavy": bool(item["heavy"]),
-                    "ocr": bool(engine.supports_ocr) if engine is not None else bool(item["ocr"]),
+                    "ocr": ocr,
                 }
             )
         return rows

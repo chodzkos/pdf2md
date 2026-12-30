@@ -20,8 +20,8 @@ Każde przejście to jedna transakcja ``BEGIN IMMEDIATE`` z warunkiem na stan wy
 wyścig (np. anulowanie kontra start albo ukończenie) ma zawsze jednego zwycięzcę. Operacje
 zmieniające stan zadania w imieniu wykonawcy wymagają trzymanej własności bazy
 (:class:`pdf2md.service.WorkerLease`); odczyt, dodawanie, anulowanie i czyszczenie — nie.
-Otwarcie ``JobStore`` niczego w zadaniach nie zmienia (poza dodaniem brakujących kolumn do
-bazy z wcześniejszej wersji).
+Otwarcie ``JobStore`` niczego w zadaniach nie zmienia (poza dodaniem brakujących kolumn
+i indeksu stanu do bazy z wcześniejszej wersji).
 
 Moduł korzysta wyłącznie z biblioteki standardowej; nie importuje Qt, Click ani silników.
 Sam import niczego nie tworzy na dysku — baza powstaje dopiero w ``JobStore(...)``.
@@ -44,7 +44,7 @@ from typing import Any
 
 from pdf2md.service.lease import LeaseRequiredError, WorkerLease
 
-__all__ = ["TERMINAL_STATES", "Job", "JobState", "JobStore"]
+__all__ = ["MAX_LIST_LIMIT", "TERMINAL_STATES", "Job", "JobState", "JobStore"]
 
 
 class JobState(StrEnum):
@@ -63,6 +63,9 @@ TERMINAL_STATES: frozenset[JobState] = frozenset(
     {JobState.DONE, JobState.FAILED, JobState.CANCELLED, JobState.INTERRUPTED}
 )
 _TERMINAL_SQL = ", ".join(f"'{state.value}'" for state in sorted(TERMINAL_STATES))
+
+#: Największy ``limit`` w :meth:`JobStore.list` — górna granica liczby całkowitej w SQLite.
+MAX_LIST_LIMIT = 2**63 - 1
 
 _MAX_TEXT_CHARS = 4000  # górna długość opisu błędu / powodu czekania w bazie
 
@@ -121,6 +124,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     is_upload        INTEGER NOT NULL DEFAULT 0
 )
 """
+#: Indeks stanu: liczenie i filtrowanie zadań w kolejce i w toku bez czytania całej historii.
+_STATE_INDEX = "CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state)"
 #: Kolumny dodane po pierwszym wycinku E14 — dokładane do istniejącej bazy przy otwarciu.
 _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("cancel_requested", "INTEGER NOT NULL DEFAULT 0"),
@@ -195,6 +200,7 @@ class JobStore:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with self._write() as conn:
             conn.execute(_SCHEMA)
+            conn.execute(_STATE_INDEX)
             existing = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
             for name, definition in _ADDED_COLUMNS:
                 if name not in existing:
@@ -306,12 +312,16 @@ class JobStore:
         return _job_from_row(row)
 
     def active_counts(self) -> tuple[int, int]:
-        """Zwraca liczby zadań ``(QUEUED, RUNNING)`` jednym zapytaniem, bez tworzenia obiektów Job."""
+        """Zwraca liczby zadań ``(QUEUED, RUNNING)`` jednym zapytaniem, bez tworzenia obiektów Job.
+
+        Zapytanie czyta tylko wpisy indeksu stanu dla tych dwóch stanów, nie całą historię.
+        """
+        active = (JobState.QUEUED.value, JobState.RUNNING.value)
         with self._read() as conn:
             queued, running = conn.execute(
                 "SELECT COUNT(CASE WHEN state = ? THEN 1 END), "
-                "COUNT(CASE WHEN state = ? THEN 1 END) FROM jobs",
-                (JobState.QUEUED.value, JobState.RUNNING.value),
+                "COUNT(CASE WHEN state = ? THEN 1 END) FROM jobs WHERE state IN (?, ?)",
+                (*active, *active),
             ).fetchone()
         return int(queued), int(running)
 
@@ -320,15 +330,33 @@ class JobStore:
         with self._read() as conn:
             return self._fetch(conn, job_id)
 
-    def list(self, state: JobState | None = None) -> builtins.list[Job]:
-        """Zwraca zadania w kolejności dodania (najstarsze pierwsze), opcjonalnie w jednym stanie."""
+    def list(
+        self, state: JobState | None = None, *, limit: int | None = None
+    ) -> builtins.list[Job]:
+        """Zwraca zadania w kolejności dodania (najstarsze pierwsze), opcjonalnie w jednym stanie.
+
+        ``limit`` (od 1 do ``MAX_LIST_LIMIT``) zostawia tylko tyle najnowszych zadań — po
+        filtrze stanu, nadal w kolejności dodania. Bez niego wracają wszystkie. Wartość
+        spoza zakresu albo niebędąca liczbą całkowitą zgłasza ``ValueError``.
+        """
         query = f"SELECT {_COLUMNS} FROM jobs"
-        params: tuple[str, ...] = ()
+        params: tuple[str | int, ...] = ()
         if state is not None:
             query += " WHERE state = ?"
             params = (JobState(state).value,)
+        if limit is None:
+            query += " ORDER BY seq"
+        else:
+            if type(limit) is not int or not 1 <= limit <= MAX_LIST_LIMIT:
+                raise ValueError(
+                    f"limit musi być liczbą całkowitą od 1 do {MAX_LIST_LIMIT} (jest {limit!r})."
+                )
+            query += " ORDER BY seq DESC LIMIT ?"
+            params = (*params, limit)
         with self._read() as conn:
-            rows = conn.execute(f"{query} ORDER BY seq", params).fetchall()
+            rows = conn.execute(query, params).fetchall()
+        if limit is not None:
+            rows.reverse()
         return [_job_from_row(row) for row in rows]
 
     def cancel(self, job_id: str) -> Job | None:

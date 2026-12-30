@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
@@ -45,6 +47,77 @@ def test_lista_w_kolejnosci_wstawiania_takze_przy_remisie_czasu(
 
     assert len({job.created_at for job in jobs}) == 1
     assert [job.id for job in store.list()] == [job.id for job in jobs]
+
+
+def test_lista_z_limitem_zwraca_najnowsze_w_kolejnosci_dodania(tmp_path: Path) -> None:
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    ids = [store.enqueue(f"{i}.pdf").id for i in range(12)]
+    for job_id in ids[:5]:
+        store.cancel(job_id)
+
+    def listed(state: JobState | None = None, **kwargs: int) -> list[str]:
+        return [job.id for job in store.list(state, **kwargs)]
+
+    assert listed() == ids and listed(limit=100) == ids  # bez limitu: pełna lista
+    assert listed(limit=3) == ids[-3:]
+    assert listed(limit=1) == ids[-1:]
+    # Limit działa po filtrze stanu: najnowsze z pasujących, nie pasujące z najnowszych.
+    assert listed(JobState.CANCELLED, limit=2) == ids[3:5]
+    assert listed(JobState.QUEUED, limit=4) == ids[-4:]
+    assert listed(JobState.DONE, limit=4) == []
+    assert listed(limit=2**63 - 1) == ids  # największa wartość, jaką przyjmuje SQLite
+
+
+@pytest.mark.parametrize("limit", [0, -1, 2**63, True, 1.5, "3"])
+def test_lista_odrzuca_limit_spoza_zakresu(tmp_path: Path, limit: object) -> None:
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    store.enqueue("a.pdf")
+    with pytest.raises(ValueError, match="limit"):
+        store.list(limit=limit)  # type: ignore[arg-type]
+
+
+def test_limit_i_liczniki_ograniczaja_wiersze_juz_w_bazie(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "jobs.sqlite3"
+    store = JobStore(db)
+    ids = [store.enqueue(f"{i}.pdf").id for i in range(40)]
+    for job_id in ids[:35]:
+        store.cancel(job_id)
+    fetched: list[object] = []  # każdy wiersz, który SQLite oddał Pythonowi
+
+    def counting(_cursor: sqlite3.Cursor, row: tuple[object, ...]) -> tuple[object, ...]:
+        fetched.append(row)
+        return row
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.row_factory = counting
+        monkeypatch.setattr(store, "_read", lambda: nullcontext(conn))
+        assert [job.id for job in store.list(limit=3)] == ids[-3:]
+        assert len(fetched) == 3
+        fetched.clear()
+        assert [job.id for job in store.list(JobState.CANCELLED, limit=2)] == ids[33:35]
+        assert len(fetched) == 2
+        fetched.clear()
+        assert store.active_counts() == (5, 0)
+        assert len(fetched) == 1
+
+
+def test_baza_sprzed_indeksu_stanu_dostaje_go_przy_otwarciu(tmp_path: Path) -> None:
+    db = tmp_path / "jobs.sqlite3"
+    ids = [JobStore(db).enqueue(f"{i}.pdf").id for i in range(3)]
+
+    def has_index() -> bool:
+        with closing(sqlite3.connect(db)) as conn:
+            names = conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+            return ("jobs_state",) in names.fetchall()
+
+    assert has_index()
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("DROP INDEX jobs_state")
+        conn.commit()
+    assert not has_index()
+    assert [job.id for job in JobStore(db).list()] == ids and has_index()
 
 
 def test_zadania_przetrwaja_ponowne_otwarcie_bazy(tmp_path: Path) -> None:

@@ -155,6 +155,11 @@ Batch z jawnym katalogiem wynikowym:
 pdf2md convert "pdfy/*.pdf" --engine docling --output-dir ./markdown
 ```
 
+Przy wzorcu `*/dane/*.pdf` program sprawdza `dane` w kazdym katalogu pasujacym do `*`.
+Jesli `b/dane` nie istnieje lub jest zapetlonym dowiazaniem, program je pomija.
+Jesli jednak brak uprawnien do przejscia przez `b` nie pozwala sprawdzic `b/dane`,
+`convert` zwraca `io_error` (kod 1) przed konwersja, nawet gdy znalazl juz `a/dane/a.pdf`.
+
 Eksport EPUB:
 
 ```bash

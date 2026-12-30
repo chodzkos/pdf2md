@@ -441,6 +441,47 @@ def test_convert_directory_glob_skips_invalid_symlink(
     assert pdf.with_suffix(".md").is_file()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Tworzenie dowiązań w Windows wymaga uprawnień")
+@pytest.mark.parametrize("pattern", ["*/dane/*.pdf", "*/dane/a.pdf", "**/dane/*.pdf"])
+def test_convert_skips_symlink_loop_in_named_directory_after_glob(
+    env: Path, monkeypatch: pytest.MonkeyPatch, pattern: str
+) -> None:
+    (env / "a" / "dane").mkdir(parents=True)
+    pdf = _copy(TEXT_PDF, env / "a" / "dane" / "a.pdf")
+    (env / "b").mkdir()
+    (env / "b" / "dane").symlink_to("dane")
+    if pattern.startswith("**"):
+        monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+
+    result = _run("convert", str(env / pattern), "-e", "textlayer", "--json")
+
+    assert result.exit_code == 0, result.stdout
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(pdf)
+    assert pdf.with_suffix(".md").is_file()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+def test_convert_reports_denied_lookup_in_matched_directory(env: Path) -> None:
+    (env / "a" / "dane").mkdir(parents=True)
+    pdf = _copy(TEXT_PDF, env / "a" / "dane" / "a.pdf")
+    blocked = env / "b"
+    blocked.mkdir()
+    blocked.chmod(0o600)
+    try:
+        if os.access(blocked, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 0600")
+        result = _run("convert", str(env / "*/dane/*.pdf"), "-e", "textlayer", "--json")
+    finally:
+        blocked.chmod(0o700)
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert str(blocked / "dane") in error["message"]
+    assert not pdf.with_suffix(".md").exists()
+
+
 @pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
 def test_convert_directory_glob_reports_denied_symlink_target(env: Path) -> None:
     blocked = env / "prywatne"

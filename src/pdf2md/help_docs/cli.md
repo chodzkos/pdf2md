@@ -36,6 +36,10 @@ pdf2md convert dokument.pdf --engine marker --llm ollama --llm-mode by_heading
 pdf2md convert dokument.pdf --dry-run        # plan bez konwersji
 ```
 
+Przy wzorcu `*/dane/*.pdf` program pomija brakujący katalog `b/dane` lub zapętlone
+dowiązanie o tej nazwie. Jeśli jednak nie ma prawa przejść przez `b`, by sprawdzić
+`b/dane`, zwraca `io_error` przed konwersją któregokolwiek pliku.
+
 Najważniejsze flagi:
 
 - `--engine` / `-e` — silnik (bez opcji: `conversion.default_engine`).

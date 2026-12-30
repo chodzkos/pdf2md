@@ -272,6 +272,11 @@ def _inaccessible_junction(path: str, exc: OSError) -> bool:
     return tag == mount_point
 
 
+def _is_symlink_loop(exc: OSError) -> bool:
+    # Windows: ERROR_CANT_RESOLVE_FILENAME.
+    return exc.errno == errno.ELOOP or getattr(exc, "winerror", None) == 1921
+
+
 def _scan_matches(
     directory: str, name: str, *, dirs_only: bool, matched_parent: bool
 ) -> Iterator[str]:
@@ -304,8 +309,7 @@ def _scan_matches(
                 except OSError as exc:
                     # Sprawdzamy kandydata, nie odczytujemy już znalezionego katalogu.
                     if (
-                        exc.errno == errno.ELOOP
-                        or getattr(exc, "winerror", None) == 1921  # ERROR_CANT_RESOLVE_FILENAME
+                        _is_symlink_loop(exc)
                         or (_no_match(exc) and entry.is_symlink())
                         or _inaccessible_junction(path, exc)
                     ):
@@ -335,7 +339,7 @@ def _glob_matches(pattern: str, *, dirs_only: bool = False) -> Iterator[str]:
         try:
             info = os.stat(path, follow_symlinks=require_dir)
         except OSError as exc:
-            if _no_match(exc):
+            if _no_match(exc) or (dirs_only and _is_symlink_loop(exc)):
                 continue
             raise
         if not require_dir or stat.S_ISDIR(info.st_mode):

@@ -1,7 +1,7 @@
 // Atrapa przeglądarki dla testów prawdziwego app.mjs (E16) — bez pakietów npm.
 // Użycie: node pwa_app_dom.mjs <ścieżka do app.mjs> <scenariusz>. Wypisuje JSON z tym, co
 // aplikacja zrobiła; ocenę robi test w Pythonie. Response, strumienie, AbortController
-// i TextDecoder są prawdziwe (z Node); atrapami są tylko DOM, zegar i fetch.
+// i TextDecoder są prawdziwe (z Node); atrapami są tylko DOM, zegar, fetch i XMLHttpRequest.
 import { pathToFileURL } from "node:url";
 
 const [appPath, scenario] = process.argv.slice(2);
@@ -46,10 +46,13 @@ class Node {
     this.append(...nodes);
   }
   addEventListener(type, listener) { this.listeners[type] = listener; }
-  showModal() { this.open = true; }
+  showModal() {
+    this.open = true;
+    this.shown = (this.shown ?? 0) + 1; // ile razy okno otwarto
+  }
   close() {
     this.open = false;
-    this.listeners.close(); // tu od razu; spóźnione zdarzenie wywołuje scenariusz „next”
+    this.listeners.close?.(); // tu od razu; spóźnione zdarzenie wywołuje scenariusz „next”
   }
 }
 
@@ -63,7 +66,14 @@ globalThis.document = {
   createDocumentFragment: () => new Node("#fragment"),
   addEventListener() {},
 };
-ui("format").options = [Object.assign(new Node("option"), { value: "md", textContent: "md" })];
+ui("format").options = ["md", "zip", "pdf"].map((value) =>
+  Object.assign(new Node("option"), { value, textContent: value }),
+);
+const ENGINE_HINT = "Podpowiedź silnika";
+Object.assign(ui("format"), { value: "md" });
+Object.assign(ui("engine"), { value: "auto" });
+Object.assign(ui("lang"), { value: "" });
+ui("engine-hint").textContent = ENGINE_HINT;
 globalThis.window = { addEventListener() {} };
 Object.defineProperty(globalThis, "navigator", { value: {}, configurable: true });
 
@@ -91,15 +101,41 @@ const job = (n) => (
   { id: jobId(n), state: "done", format: "md", created_at: `2026-01-01T00:00:${n}Z`, results: ["md"] }
 );
 const server = { jobs: [], health: { queued: 0, running: 0, formats: {} }, results: new Map() };
+Object.assign(server, { token: null, hold: false }); // wymagany token; wstrzymanie odpowiedzi XHR
+const authorized = (header) => !server.token || header === `Bearer ${server.token}`;
 const urls = [];
 const signals = []; // sygnały przerwania kolejnych żądań podglądu
-globalThis.fetch = async (url, { signal } = {}) => {
+globalThis.fetch = async (url, { signal, headers } = {}) => {
   urls.push(url);
+  if (!authorized(headers?.Authorization)) return new Response(null, { status: 401 });
   const [, , section, id] = new URL(url, "http://pdf2md.test").pathname.split("/");
   if (!server.results.has(id)) return new Response(JSON.stringify(server[section] ?? []));
   signals.push(signal);
   return server.results.get(id)(signal);
 };
+
+// Wysyłka pliku: żądanie jest zapisywane, a odpowiedź (201 albo 401 według tokenu serwera)
+// przychodzi od razu; przy `server.hold` dopiero wtedy, gdy scenariusz wywoła `reply`.
+const uploads = [];
+globalThis.XMLHttpRequest = class {
+  upload = {};
+  headers = {};
+  open(method, url) { Object.assign(this, { method, url }); }
+  setRequestHeader(name, value) { this.headers[name] = value; }
+  send(body) {
+    this.body = body;
+    uploads.push(this);
+    if (!server.hold) this.reply(authorized(this.headers.Authorization) ? 201 : 401);
+  }
+  reply(status) {
+    Object.assign(this, { status, response: status === 201 ? job(1) : { detail: {} } });
+    queueMicrotask(() => this.onload());
+  }
+};
+const sent = () =>
+  uploads.map(({ url, headers, body, status }) => (
+    { url, auth: headers.Authorization ?? null, file: body.name, status: status ?? null }
+  ));
 
 // Odpowiedź ze strumieniem czytanym na żądanie (bez bufora): `watch.pulled` liczy porcje,
 // o które klient poprosił, `cancelled` — anulowanie odczytu. Od porcji `hangAt` serwer
@@ -158,8 +194,85 @@ async function shown(n) {
   return { note, length: text.length, text };
 }
 
+// Wybór pliku i „Wyślij”. Na koniec obsługi nikt nie czeka (patrz scenariusz „token”).
+const send = (file, lang) => {
+  ui("lang").value = lang;
+  ui("file").listeners.change({ target: { files: [file] } });
+  void ui("upload").listeners.submit({ preventDefault() {} });
+};
+// Użytkownik wpisuje token w otwartym oknie; bez okna nie ma gdzie (zwraca false).
+const typeToken = (value) => {
+  if (!ui("token-dialog").open) return false;
+  ui("token").value = value;
+  ui("token-form").listeners.submit({ preventDefault() {} });
+  return true;
+};
+const tokenDialog = () => ({
+  open: ui("token-dialog").open,
+  prompts: ui("token-dialog").shown ?? 0,
+  message: ui("token-message").textContent,
+});
+// Zmiana formatu przez użytkownika i stan zależnych od niej pól formularza.
+const pick = (format) => {
+  ui("format").value = format;
+  ui("format").listeners.change({ target: ui("format") });
+};
+const formatView = () => ({
+  format: ui("format").value,
+  engineOff: Boolean(ui("engine").disabled),
+  hint: ui("engine-hint").textContent,
+});
+
 const LIMIT = 300_000;
 const scenarios = {
+  // Jedna wysyłka, trzy próby: 401 bez tokenu prosi o token; odpowiedź na próbę ze starym
+  // tokenem jest wstrzymana, a w tym czasie token usługi się zmienia — o nowy prosi 401
+  // odświeżenia. Spóźnione 401 wysyłki nie może już pytać: ma ją ponowić z nowym tokenem.
+  // Na obsługę „Wyślij” scenariusz nie czeka (przy regresji zawisa ona na oknie tokenu).
+  async token() {
+    await start(); // usługa jeszcze bez tokenu
+    server.token = "stary";
+    ui("engine").value = "docling";
+    send({ name: "skan.pdf", size: 2048 }, "pol+eng");
+    await settle();
+    out.first = tokenDialog();
+    server.hold = true;
+    out.typed = [typeToken("stary")];
+    await settle(); // druga próba czeka na odpowiedź
+    Object.assign(server, { token: "nowy", hold: false });
+    const refreshed = timers.at(-1).callback(); // odświeżenie dostaje 401 jako pierwsze
+    await settle();
+    out.second = tokenDialog();
+    out.typed.push(typeToken("nowy"));
+    await refreshed;
+    uploads[1].reply(401); // spóźniona odmowa dla starego tokenu
+    await settle();
+    Object.assign(out, { end: tokenDialog(), uploads: sent() });
+    out.form = ui("form-message").textContent;
+    out.sendOff = Boolean(ui("send").disabled);
+  },
+
+  // Format PDF wybrany, zanim /api/health zgłosi jego brak; dostępny wybór przeżywa odświeżenie.
+  async format() {
+    const refreshed = () => timers.at(-1).callback();
+    await start(); // health jeszcze bez informacji o formatach
+    pick("pdf");
+    out.before = formatView();
+    server.health.formats = { pdf: false };
+    await refreshed();
+    const pdf = ui("format").options[2];
+    out.after = formatView();
+    out.pdf = { disabled: pdf.disabled, text: pdf.textContent };
+    out.kept = [];
+    for (const [format, formats] of [["zip", { pdf: false }], ["pdf", {}]]) {
+      server.health.formats = formats;
+      await refreshed(); // dostępność znana przed wyborem
+      pick(format);
+      await refreshed();
+      out.kept.push(formatView());
+    }
+  },
+
   // Lista: 30 najnowszych z serwera, a tempo odświeżania według liczników /api/health.
   async refresh() {
     server.jobs = Array.from({ length: 30 }, (_, i) => job(i + 10)); // same zakończone

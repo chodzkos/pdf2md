@@ -147,10 +147,12 @@ async function submit(event) {
   ui.sending.value = 0;
   say("Wysyłanie…");
   try {
-    let xhr = await upload(file, query);
-    while (xhr.status === 401) {
-      await askToken(token !== null);
+    let xhr;
+    for (;;) {
+      const used = token; // jak w api(): o token pyta tylko próba wysłana z bieżącym
       xhr = await upload(file, query);
+      if (xhr.status !== 401) break;
+      if (used === token) await askToken(used !== null);
     }
     if (xhr.status !== 201) throw await errorOf(xhr.status, async () => xhr.response);
     chosen = null;
@@ -264,6 +266,10 @@ function showHealth(info) {
     if (option.disabled === off) continue;
     option.disabled = off;
     option.textContent = FORMAT_LABELS.get(option.value) + (off ? " — niedostępny" : "");
+  }
+  if (info.formats[ui.format.value] === false) {
+    ui.format.value = "md"; // Markdown usługa oferuje zawsze
+    syncFormat();
   }
   health = info;
   ui.service.textContent = `Usługa działa · w kolejce: ${info.queued} · w toku: ${info.running}`;

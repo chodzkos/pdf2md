@@ -181,10 +181,15 @@ def test_manifest_wskazuje_tylko_serwowane_zasoby() -> None:
     manifest = json.loads(_static("manifest.webmanifest"))
     assert manifest["start_url"] == "/" and manifest["scope"] == "/"
     assert manifest["display"] == "standalone" and manifest["lang"] == "pl"
-    icons = {icon["src"]: (icon["sizes"], icon["type"]) for icon in manifest["icons"]}
-    assert set(icons) <= set(STATIC_FILES)
-    assert icons["/icon-192.png"] == ("192x192", "image/png")
-    assert icons["/icon-512.png"] == ("512x512", "image/png")
+    icons = {
+        (icon["src"], icon["sizes"], icon["type"], icon["purpose"]) for icon in manifest["icons"]
+    }
+    assert {src for src, *_ in icons} <= set(STATIC_FILES)
+    # Jeden cel na wpis (łączone „any maskable” bywa źle przycinane): PNG obu rozmiarów dla obu.
+    assert {purpose for *_, purpose in icons} == {"any", "maskable"}
+    for size in (192, 512):
+        for purpose in ("any", "maskable"):
+            assert (f"/icon-{size}.png", f"{size}x{size}", "image/png", purpose) in icons
     assert '<link rel="apple-touch-icon" href="/icon-192.png">' in _static("index.html")
     assert "<script" not in _static("icon.svg") and "href" not in _static("icon.svg")
 
@@ -549,6 +554,40 @@ def test_lista_pobiera_30_najnowszych_a_tempo_odswiezania_wynika_z_health() -> N
     assert out["hint"]["hidden"] is False
     assert re.findall(r"\d+", out["hint"]["text"]) == ["30"]
     assert out["few"] == {"hidden": True, "cards": 2}
+
+
+def test_spoznione_401_wysylki_po_zmianie_tokenu_ponawia_ja_bez_ponownego_pytania() -> None:
+    out = _app_run("token")  # scenariusz nie czeka na obsługę wysyłki, więc nie zawisa
+    # 401 bez tokenu otwiera okno; o nowy token prosi potem odświeżenie, nie wysyłka.
+    assert out["first"] == {"open": True, "prompts": 1, "message": ""}
+    second = out["second"]
+    assert second["open"] is True and second["prompts"] == 2
+    assert second["message"].startswith("Token nie został przyjęty")
+    assert out["typed"] == [True, True]
+    # Spóźnione 401 dotyczy starego tokenu: bez trzeciego okna, od razu ponowienie z nowym
+    # nagłówkiem, tym samym plikiem i tymi samymi parametrami.
+    assert out["end"]["open"] is False and out["end"]["prompts"] == 2
+    url = "/api/jobs?format=md&engine=docling&lang=pol%2Beng"
+    attempts = [(None, 401), ("Bearer stary", 401), ("Bearer nowy", 201)]
+    assert out["uploads"] == [
+        {"url": url, "auth": auth, "file": "skan.pdf", "status": status}
+        for auth, status in attempts
+    ]
+    assert out["form"] == "Dodano do kolejki." and out["sendOff"] is False
+
+
+def test_format_pdf_wybrany_przed_health_wraca_do_md_gdy_usluga_go_nie_oferuje() -> None:
+    out = _app_run("format")
+    hint = "Podpowiedź silnika"
+    md = {"format": "md", "engineOff": False, "hint": hint}
+    before = out["before"]  # PDF wybrany, zanim health zgłosił jego brak
+    assert before["format"] == "pdf" and before["engineOff"] is True
+    assert "OCRmyPDF" in before["hint"]
+    assert out["pdf"] == {"disabled": True, "text": "pdf — niedostępny"}
+    # Niedostępny format nie zostaje wybrany: wraca Markdown, a z nim wybór silnika i podpowiedź.
+    assert out["after"] == md
+    # Dostępny wybór przeżywa odświeżenie — także PDF, gdy usługa znów go oferuje.
+    assert out["kept"] == [md | {"format": "zip"}, before]
 
 
 # ── engine=auto ───────────────────────────────────────────────────────────────────────────

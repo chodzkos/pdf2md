@@ -575,7 +575,7 @@ Kody w `error.code` na poziomie koperty:
 | `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`, `bench` — w `bench` pozostale silniki sa mierzone, a `data` jest wypelnione) albo brak dostepnych silnikow (`compare`). |
 | `llm_unavailable` | 1 | Wybrany dostawca LLM nie jest gotowy. |
 | `missing_dependency` | 1 | `bench`: brak dodatku `bench` (`rapidfuzz`); komunikat podaje polecenie instalacji. |
-| `io_error` | 1 | `convert`: blad odczytu (np. odmowa dostepu) przy sprawdzaniu, czy argument ze znakami wzorca (`[`, `*`, `?`) wskazuje istniejacy plik. Program przerywa cale polecenie przed konwersja. |
+| `io_error` | 1 | `convert`: blad odczytu przy sprawdzaniu argumentu ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa lub blad odczytu katalogu podczas rozwijania wzorca. Program przerywa cale polecenie przed konwersja. |
 | `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`), co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`) albo co najmniej jeden dokument korpusu nieudany (`bench`; ma pierwszenstwo przed `engine_unavailable`); szczegoly w `data`. |
 | `internal_error` | 1 | Nieoczekiwany wyjatek komendy (slad na stderr). |
 | `interrupted` | 1 | Przerwanie komendy (Ctrl+C); na stderr `Aborted!`. |

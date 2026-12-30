@@ -371,10 +371,56 @@ def test_convert_denied_path_stops_before_conversion(env: Path, directory: str) 
     assert not list(env.rglob("*.md"))
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+@pytest.mark.parametrize("directory", ["z", "z*", "**"])
+def test_convert_denied_listing_stops_before_conversion(
+    env: Path, monkeypatch: pytest.MonkeyPatch, directory: str
+) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    blocked = env / "z"
+    blocked.mkdir()
+    second = _copy(TEXT_PDF, blocked / "r2.pdf")
+    if directory == "**":
+        monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+    pattern = str(env / directory / "*.pdf")
+
+    blocked.chmod(0o111)
+    try:
+        if os.access(blocked, os.R_OK):
+            pytest.skip("Proces może odczytać katalog mimo chmod 0111")
+        assert second.read_bytes() == first.read_bytes()
+        with pytest.raises(PermissionError):
+            os.listdir(blocked)
+        result = _run("convert", str(first), pattern, "--engine", "textlayer", "--json")
+    finally:
+        blocked.chmod(0o700)
+
+    assert result.exit_code == 1, result.stdout
+    error = _payload(result)["error"]
+    assert error["code"] == "io_error"
+    assert pattern in error["message"]
+    assert not list(env.rglob("*.md"))
+
+
+def test_convert_ignores_unmatched_glob_in_readable_directory(env: Path) -> None:
+    first = _copy(TEXT_PDF, env / "r1.pdf")
+    directory = env / "z"
+    directory.mkdir()
+    _copy(TEXT_PDF, directory / ".hidden.pdf")
+
+    result = _run("convert", str(first), str(directory / "*.pdf"), "-e", "textlayer", "--json")
+
+    assert result.exit_code == 0, result.stdout
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["input"] == str(first)
+    assert first.with_suffix(".md").is_file()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Tworzenie dowiązań w Windows wymaga uprawnień")
-def test_convert_symlink_loop_does_not_select_neighbor(env: Path) -> None:
+@pytest.mark.parametrize("target", ["r[1].pdf", "brak.pdf"], ids=["loop", "broken"])
+def test_convert_invalid_symlink_does_not_select_neighbor(env: Path, target: str) -> None:
     pdf = env / "r[1].pdf"
-    pdf.symlink_to(pdf.name)
+    pdf.symlink_to(target)
     _copy(TEXT_PDF, env / "r1.pdf")
 
     result = _run("convert", str(pdf), "--engine", "textlayer", "--json")

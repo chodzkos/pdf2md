@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fnmatch
 import glob
 import importlib
 import importlib.metadata
@@ -13,7 +14,7 @@ import stat
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -234,18 +235,84 @@ def _engine_ocr(item: dict[str, object]) -> bool:
     return bool(engine.supports_ocr) if engine is not None else bool(item["ocr"])
 
 
+def _no_match(exc: OSError) -> bool:
+    # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
+    return (
+        isinstance(exc, (FileNotFoundError, NotADirectoryError))
+        or exc.errno == errno.ENAMETOOLONG
+        or getattr(exc, "winerror", None) in (123, 206)
+    )
+
+
 def _is_literal_file(pattern: str) -> bool:
     # isfile() ukrywa błędy odczytu. Rozwinięcie wzorca mogłoby wtedy wybrać inny plik.
     try:
         return stat.S_ISREG(os.stat(pattern).st_mode)
-    except PermissionError as exc:
-        raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
-    except (FileNotFoundError, NotADirectoryError, ValueError):
+    except ValueError:
         return False
     except OSError as exc:
-        # Windows: ERROR_INVALID_NAME (np. *.pdf) lub ERROR_FILENAME_EXCED_RANGE.
-        if exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) in (123, 206):
-            return False
+        if not _no_match(exc):
+            raise
+        if isinstance(exc, FileNotFoundError) and os.path.islink(pattern):
+            raise CliError(f"Zerwane dowiązanie: {pattern}", "io_error") from exc
+        return False
+
+
+def _scan_matches(directory: str, name: str, *, dirs_only: bool) -> Iterator[str]:
+    # glob.glob() pomija błędy scandir(), przez co niepełna lista wygląda jak sukces.
+    recursive = _WINDOWS and name == "**"
+    pending = [directory]
+    while pending:
+        current = pending.pop()
+        with os.scandir(current or os.curdir) as entries:
+            if recursive and (current or dirs_only):
+                yield current  # ** pasuje również do zera poziomów katalogów.
+            for entry in entries:
+                if entry.name.startswith(".") and not name.startswith("."):
+                    continue
+                if not fnmatch.fnmatch(entry.name, name):
+                    continue
+                path = os.path.join(current, entry.name)
+                if recursive and entry.is_dir():
+                    pending.append(path)
+                elif not dirs_only or entry.is_dir():
+                    yield path
+
+
+def _glob_matches(pattern: str, *, dirs_only: bool = False) -> Iterator[str]:
+    parent, name = os.path.split(pattern)
+    if parent != pattern and glob.has_magic(parent):
+        directories = _glob_matches(parent, dirs_only=True)
+    else:
+        directories = iter([parent])
+
+    for directory in directories:
+        try:
+            if glob.has_magic(name):
+                yield from _scan_matches(directory, name, dirs_only=dirs_only)
+            else:
+                # Znana nazwa po wzorcu katalogu nie wymaga prawa do listowania.
+                path = os.path.join(directory, name)
+                require_dir = dirs_only or not name
+                info = os.stat(path, follow_symlinks=require_dir)
+                if not require_dir or stat.S_ISDIR(info.st_mode):
+                    yield path
+        except OSError as exc:
+            if not _no_match(exc):
+                raise
+
+
+def _expand_pattern(pattern: str) -> list[str]:
+    try:
+        if not glob.has_magic(pattern) or _is_literal_file(pattern):
+            return [pattern]
+        return sorted(_glob_matches(pattern))
+    except PermissionError as exc:
+        detail = f" ({exc.filename})" if exc.filename and exc.filename != pattern else ""
+        raise CliError(
+            f"Brak dostępu do ścieżki wejściowej: {pattern}{detail}", "io_error"
+        ) from exc
+    except OSError as exc:
         raise CliError(
             f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})",
             "io_error",
@@ -256,11 +323,7 @@ def _expand_files(patterns: tuple[str, ...]) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for pattern in patterns:
-        if glob.has_magic(pattern) and not _is_literal_file(pattern):
-            matches = sorted(glob.glob(pattern, recursive=_WINDOWS))
-        else:
-            matches = [pattern]
-        for match in matches:
+        for match in _expand_pattern(pattern):
             path = Path(match)
             if path not in seen:
                 seen.add(path)

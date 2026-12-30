@@ -48,7 +48,7 @@ def _rapidocr_exec_ocr(page: object = None, **kwargs: object) -> None:
 
 
 class _FakePage:
-    """Strona-atrapa: ``scan`` to wynik wspólnej reguły detektora, ``hidden`` — widoczność tekstu
+    """Strona-atrapa: ``scan`` to wynik reguły skanu ze stopką, ``hidden`` — widoczność tekstu
     (``None`` = strona bez tekstu)."""
 
     def __init__(self, number: int, *, scan: bool, hidden: bool | None) -> None:
@@ -144,10 +144,10 @@ def _fake_pymupdf(
         "pymupdf4llm.ocr.rapidocr_api": FakeRapidocrApi,
         "pymupdf4llm.ocr.analyze_page": FakeAnalyzePage,
     }
-    # Wspólna reguła detektora (pdf_type) ma własne testy; tu odpowiada za nią atrapa strony.
+    # Reguła skanu z samą stopką (pdf_type) ma własne testy; tu odpowiada za nią atrapa strony.
     monkeypatch.setattr(
         pymupdf4llm_engine,
-        "is_scan_page_with_marginal_text",
+        "is_scan_page_with_only_footer_or_page_number",
         lambda page: page.scan,
         raising=False,
     )

@@ -809,25 +809,56 @@ def test_auto_dla_skanu_z_sama_stopka_bez_ocr_odmawia(
 
 OCR_LINE = "Tresc skanu odczytana przez OCR"
 LAYER_LINES = [f"Pelna warstwa tekstowa drugiej strony, wiersz {n} bez zmian." for n in (1, 2, 3)]
+SHORT_TITLE = "Zalacznik nr 2"  # kilkanaście znaków poza stopką: dla detektora nadal skan
 
 
-def _hidden_footer_scan(pymupdf: Any) -> bytes:
-    """Strona 1: skan z samą niewidoczną stopką; strona 2: skan z pełną niewidoczną warstwą."""
-    layer = [((72, 200 + 40 * row), line) for row, line in enumerate(LAYER_LINES)]
+def _raster(pymupdf: Any, texts: list[tuple[tuple[int, int], str]]) -> Any:
+    """Obraz strony z widocznymi wierszami: rasteryzacja PyMuPDF, bez modeli."""
+    with pymupdf.open() as drawn:
+        sheet = drawn.new_page(width=PAGE_BOX[2], height=PAGE_BOX[3])
+        for point, text in texts:
+            sheet.insert_text(point, text, fontsize=7)
+        pixmap = sheet.get_pixmap(colorspace=pymupdf.csGRAY)  # szary: mały plik
+    assert len(set(pixmap.samples)) > 1  # wiersze są na obrazie
+    return pixmap
+
+
+def _hidden_footer_scan(pymupdf: Any, lines: list[str]) -> bytes:
+    """Strona 1: skan z samą niewidoczną stopką; strona 2: skan z niewidocznymi wierszami.
+
+    Obraz każdej strony pokazuje jej treść: pierwszej ``OCR_LINE`` i numer, drugiej wiersze.
+    """
+    layer = [((72, 200 + 40 * row), line) for row, line in enumerate(lines)]
+    scans = [
+        ([((72, 100), OCR_LINE), PAGE_NUMBER], [PAGE_NUMBER]),
+        (layer, layer),
+    ]
     with pymupdf.open() as doc:
-        for texts in ([PAGE_NUMBER], layer):
+        for drawn, hidden in scans:
             page = doc.new_page(width=PAGE_BOX[2], height=PAGE_BOX[3])
-            pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 8, 8))
-            pixmap.clear_with(200)
-            page.insert_image(pymupdf.Rect(*PAGE_BOX), pixmap=pixmap, keep_proportion=False)
-            for point, text in texts:
+            page.insert_image(
+                pymupdf.Rect(*PAGE_BOX), pixmap=_raster(pymupdf, drawn), keep_proportion=False
+            )
+            for point, text in hidden:
                 page.insert_text(point, text, fontsize=7, render_mode=3)  # tekst niewidoczny
         content: bytes = doc.tobytes()
     return content
 
 
+@pytest.mark.parametrize(
+    ("lines", "detected_as"),
+    [
+        (LAYER_LINES, ("mixed", 1, 1)),
+        # Krótki poprawny tytuł poza stopką: strona liczy się jak skan, ale OCR jej nie dotyczy.
+        ([SHORT_TITLE], ("scanned", 2, 0)),
+    ],
+    ids=["pelna-warstwa", "krotki-tytul"],
+)
 def test_auto_dla_skanu_z_niewidoczna_stopka_oddaje_tresc_z_ocr_a_nie_sama_stopke(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lines: list[str],
+    detected_as: tuple[str, int, int],
 ) -> None:
     """POST auto → wykonawca → GET result prawdziwym adapterem PyMuPDF4LLM, z atrapą OCR.
 
@@ -841,9 +872,9 @@ def test_auto_dla_skanu_z_niewidoczna_stopka_oddaje_tresc_z_ocr_a_nie_sama_stopk
     engine = PyMuPDF4LLMEngine()
     if not engine.is_available():
         pytest.skip("PyMuPDF >= 2.2 nie jest zainstalowany")
-    content = _hidden_footer_scan(pymupdf)
+    content = _hidden_footer_scan(pymupdf, lines)
     detected = _detected(tmp_path, content)
-    assert (detected["type"], detected["scan_pages"], detected["text_pages"]) == ("mixed", 1, 1)
+    assert (detected["type"], detected["scan_pages"], detected["text_pages"]) == detected_as
 
     ocr_calls: list[tuple[int, int, object, object, object]] = []
 
@@ -895,10 +926,11 @@ def test_auto_dla_skanu_z_niewidoczna_stopka_oddaje_tresc_z_ocr_a_nie_sama_stopk
     assert text.count(OCR_LINE) == 1
     # Tylko strona ze stopką, raz, po zdjęciu obrotu, z ustawieniami biblioteki.
     assert ocr_calls == [(0, 0, 150, "eng", False)]
-    # Pełna niewidoczna warstwa drugiej strony zostaje nietknięta i po treści pierwszej.
-    for line in LAYER_LINES:
-        assert text.count(line) == 1
-    assert text.index(OCR_LINE) < text.index(LAYER_LINES[0])
+    # Niewidoczna warstwa drugiej strony — pełna albo sam krótki tytuł — zostaje nietknięta
+    # i po treści pierwszej.
+    for line in lines:
+        assert text.count(line) == 1, text
+    assert text.index(OCR_LINE) < text.index(lines[0])
 
 
 @pytest.mark.parametrize(

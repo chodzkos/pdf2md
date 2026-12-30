@@ -26,10 +26,12 @@ gdy przyszły jako zależności innego silnika (Docling wymaga ``rapidocr``, PyM
   (``make_ocr_decision`` zwraca ``False``, tak samo w ``SELECT_DROP_OLD``), a tryby ``FORCE_*``
   zniszczyłyby pełne warstwy innych stron. Dlatego przed ``to_markdown()`` adapter sam woła
   wykonawcę OCR — w pamięci, jak biblioteka (po ``remove_rotation()``, ``keep_ocr_text=False``)
-  — tylko na wybranych stronach, które wspólna reguła detektora
-  (``detection.pdf_type.is_scan_page_with_marginal_text``) uznaje za skan ze znikomym tekstem
-  i których cały tekst jest niewidoczny (``is_ocr_span`` biblioteki). Tych stron PyMuPDF nie
-  rozpoznaje drugi raz: dostaje wykonawcę, który je pomija.
+  — tylko na wybranych stronach-skanach, których cały tekst leży w stopce albo jest samym
+  numerem strony u góry (``detection.pdf_type.is_scan_page_with_only_footer_or_page_number``,
+  geometria wspólna z detektorem) i jest w całości niewidoczny (``is_ocr_span`` biblioteki).
+  Krótki niewidoczny tekst poza stopką, np. tytuł w środku strony, zostaje: próg 100 znaków
+  detektora wybiera silnik, a nie pozwala usuwać warstwy. PyMuPDF dostaje wykonawcę, który
+  pomija tylko strony rozpoznane już przez adapter; pozostałe rozpoznaje jak dotąd.
 - Wersje porównuje ``packaging.version.Version`` (PEP 440): wydanie próbne (``2.2rc1``) jest
   starsze od minimum, a brak pakietu albo nieczytelne metadane wyłączają silnik/OCR.
 
@@ -49,7 +51,7 @@ from typing import Any
 from loguru import logger
 from packaging.version import InvalidVersion, Version
 
-from pdf2md.detection.pdf_type import is_scan_page_with_marginal_text
+from pdf2md.detection.pdf_type import is_scan_page_with_only_footer_or_page_number
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 
 #: Najniższa wersja PyMuPDF z ``Document.to_markdown()`` i ścieżką OCR przez RapidOCR.
@@ -110,10 +112,12 @@ def _selected_pages(pages: Any, count: int) -> range | list[int]:
 def _reocr_hidden_marginal_scans(
     doc: Any, options: dict[str, object], exec_ocr: Callable[..., object]
 ) -> set[int]:
-    """Rozpoznaje obraz stron-skanów, których jedynym tekstem jest znikoma niewidoczna warstwa.
+    """Rozpoznaje obraz stron-skanów z samą niewidoczną stopką albo numerem strony u góry.
 
-    Zmienia tylko dokument w pamięci. Zwraca numery stron po OCR. Strony bez tekstu, z tekstem
-    widocznym albo z pełną warstwą zostają dla PyMuPDF bez zmian.
+    OCR zastępuje ukrytą warstwę, więc dotyczy tylko stron z całym tekstem w stopce albo
+    z samym numerem strony u góry. Zmienia tylko dokument w pamięci. Zwraca numery stron po
+    OCR. Strony bez tekstu, z tekstem widocznym, z pełną warstwą albo z krótkim tekstem poza
+    stopką (np. tytułem) zostają dla PyMuPDF bez zmian.
     """
     if not getattr(doc, "is_pdf", False):
         return set()
@@ -121,7 +125,7 @@ def _reocr_hidden_marginal_scans(
     done: set[int] = set()
     for number in _selected_pages(options.get("pages"), int(doc.page_count)):
         page = doc.load_page(number)
-        if not is_scan_page_with_marginal_text(page):  # przed zdjęciem obrotu
+        if not is_scan_page_with_only_footer_or_page_number(page):  # przed zdjęciem obrotu
             continue
         spans = [
             span
@@ -225,7 +229,8 @@ class PyMuPDF4LLMEngine(ConversionEngine):
                 done = _reocr_hidden_marginal_scans(doc, options, exec_ocr)
                 if done:
                     logger.info(
-                        f"PyMuPDF4LLM: OCR skanów z samą niewidoczną stopką, stron: {len(done)}"
+                        "PyMuPDF4LLM: OCR skanów z samą niewidoczną stopką albo numerem u góry, "
+                        f"stron: {len(done)}"
                     )
                     options["ocr_function"] = _skipping_pages(exec_ocr, done)
             markdown = doc.to_markdown(**options)

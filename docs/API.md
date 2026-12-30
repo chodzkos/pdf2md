@@ -96,9 +96,11 @@ Opcje w adresie żądania:
   się jak skan. Znikomy tekst to najwyżej 100 znaków (bez białych znaków) w dowolnym
   miejscu strony albo dłuższy tekst w całości w stopce (dolne 10% strony). Dłuższy tekst
   poza stopką zostaje tekstem, a krótki tekst bez takich obrazów wystarcza do konwersji
-  bez OCR. Gdy znikomy tekst takiej strony jest w całości niewidoczny (np. ukryty numer
-  strony), `pymupdf4llm` z OCR i tak rozpoznaje jej obraz; pełna niewidoczna warstwa
-  tekstowa innych stron zostaje bez zmian.
+  bez OCR. Gdy cały tekst takiej strony leży w stopce i jest niewidoczny, `pymupdf4llm`
+  z OCR i tak rozpoznaje jej obraz. Tak samo traktuje sam numer strony u góry — to
+  heurystyka: jedyny tekst strony leży w górnych 10% i jest krótkim numerem (`7`, `- 7 -`,
+  `7/120`, `Strona 7`). Inny niewidoczny tekst poza stopką — pełna warstwa albo krótki
+  tytuł, także u góry — zostaje bez zmian.
   Docling skonfigurowany z `docling_pipeline = vlm` nie używa
   OCR, więc dla skanów i obrazów jest pomijany (w `/api/engines` ma wtedy `ocr: false`);
   jawne `engine=docling` działa bez zmian. Silniki łączące się z serwerem modelu (`vlm-endpoint`,

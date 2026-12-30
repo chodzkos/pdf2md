@@ -17,8 +17,15 @@ Bbox = tuple[float, float, float, float]
 class _FakePage:
     """Strona A4 jak w PyMuPDF: ``rect`` uwzględnia obrót, ramki obrazów — nie."""
 
-    def __init__(self, text: str, images: tuple[Bbox, ...] = (), rotation: int = 0) -> None:
+    def __init__(
+        self,
+        text: str,
+        images: tuple[Bbox, ...] = (),
+        rotation: int = 0,
+        text_box: Bbox = (72.0, 72.0, 523.0, 200.0),
+    ) -> None:
         self._text = text
+        self._text_box = text_box
         self._images = images
         width, height = (595.0, 842.0) if rotation % 180 == 0 else (842.0, 595.0)
         self.rect = SimpleNamespace(width=width, height=height)
@@ -26,8 +33,9 @@ class _FakePage:
 
     def get_text(self, mode: str) -> list[tuple[Any, ...]]:
         assert mode == "blocks"
-        # Tekst w górnej części strony (poza stopką); blok obrazu (type 1) nie jest tekstem.
-        blocks: list[tuple[Any, ...]] = [(72.0, 72.0, 523.0, 200.0, self._text, 0, 0)]
+        # Tekst domyślnie w górnej części strony, poza stopką i poza górnym marginesem;
+        # blok obrazu (type 1) nie jest tekstem.
+        blocks: list[tuple[Any, ...]] = [(*self._text_box, self._text, 0, 0)]
         blocks += [(*bbox, "<image>", number, 1) for number, bbox in enumerate(self._images, 1)]
         return blocks if self._text else blocks[1:]
 
@@ -161,6 +169,49 @@ def test_detect_pdf_type_scan_with_footer_next_to_text_page_is_mixed(
     result = pdf_type.detect_pdf_type(str(pdf))
 
     assert (result["type"], result["text_pages"], result["scan_pages"]) == ("mixed", 1, 1)
+
+
+FOOTER_BOX: Bbox = (72.0, 790.0, 523.0, 810.0)
+TOP_BOX: Bbox = (72.0, 20.0, 523.0, 40.0)
+MIDDLE_BOX: Bbox = (72.0, 400.0, 523.0, 420.0)
+
+
+@pytest.mark.parametrize(
+    ("page", "footer_only"),
+    [
+        (_FakePage("Strona 7 z 120", (FULL_PAGE,), text_box=FOOTER_BOX), True),
+        (_FakePage("Archiwum zakladowe, " * 10, (FULL_PAGE,), text_box=FOOTER_BOX), True),
+        (_FakePage("- 7 -", (FULL_PAGE,), text_box=TOP_BOX), True),
+        (_FakePage("7", (FULL_PAGE,), text_box=TOP_BOX), True),
+        # U góry tylko krótki numer strony: rok i liczba z jednym myślnikiem zostają.
+        (_FakePage("2024", (FULL_PAGE,), text_box=TOP_BOX), False),
+        (_FakePage("-12", (FULL_PAGE,), text_box=TOP_BOX), False),
+        # Krótki tekst poza stopką: dla detektora skan, ale warstwy nie wolno zastąpić.
+        (_FakePage("Zalacznik nr 2", (FULL_PAGE,), text_box=MIDDLE_BOX), False),
+        (_FakePage("Zalacznik nr 2", (FULL_PAGE,), text_box=TOP_BOX), False),
+        (_FakePage("7", (FULL_PAGE,), text_box=MIDDLE_BOX), False),  # cyfry w środku strony
+        (_FakePage("7", (LOGO,), text_box=FOOTER_BOX), False),  # stopka bez skanu
+        (_FakePage("", (FULL_PAGE,)), False),  # bez tekstu
+    ],
+    ids=[
+        "stopka",
+        "dluga-stopka",
+        "numer-u-gory",
+        "sam-numer-u-gory",
+        "rok-u-gory",
+        "liczba-z-myslnikiem-u-gory",
+        "tytul-w-srodku",
+        "tytul-u-gory",
+        "cyfry-w-srodku",
+        "bez-skanu",
+        "bez-tekstu",
+    ],
+)
+def test_scan_page_with_only_footer_or_page_number(page: _FakePage, footer_only: bool) -> None:
+    """Bez PyMuPDF: próg 100 znaków detektora nie jest zgodą na zastąpienie warstwy."""
+    assert pdf_type.is_scan_page_with_only_footer_or_page_number(page) is footer_only
+    if page.get_image_info()[0]["bbox"] == FULL_PAGE:
+        assert pdf_type._is_scan_page(page) is True  # klasyfikacja detektora bez zmian
 
 
 def test_detect_pdf_type_returns_unknown_on_parser_error(

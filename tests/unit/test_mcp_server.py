@@ -1115,6 +1115,11 @@ def real_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNames
 
     engine = PyMuPDF4LLMEngine()
     if not engine.is_available():
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail(
+                "Silnik PyMuPDF4LLM jest niedostępny mimo udanego importu PyMuPDF — "
+                "w GitHub Actions testy z prawdziwym silnikiem nie mogą zostać pominięte."
+            )
         pytest.skip("PyMuPDF >= 2.2 nie jest zainstalowany")
     monkeypatch.setattr(PyMuPDF4LLMEngine, "supports_ocr", property(lambda self: False))
 

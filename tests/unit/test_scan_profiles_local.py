@@ -7,6 +7,7 @@ więc „żadnego kontaktu z chmurą" jest sprawdzane dosłownie. Gniazda siecio
 
 from __future__ import annotations
 
+import json
 import socket
 from pathlib import Path
 from typing import Any
@@ -327,18 +328,22 @@ def test_unavailable_profile_engine_falls_back_to_marker_with_warning(
     assert "paddleocr-vl" in _warning_text(result) and "marker" in _warning_text(result)
 
 
+@pytest.mark.parametrize(
+    "ocr",
+    [
+        {"primary": "paddleocr-vl", "secondary": "docling"},
+        {"engine": "paddleocr-vl", "primary": "marker", "secondary": "docling"},
+    ],
+)
 def test_secondary_engine_is_tried_before_fallback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ocr: dict[str, str]
 ) -> None:
     docling = FakeOCR("Docling")
     marker = FakeOCR("Marker")
     _install_engines(monkeypatch, FakeOCR("PaddleOCR-VL", available=False), docling, marker)
     _install_providers(monkeypatch)
 
-    _convert(
-        tmp_path,
-        profile=_profile("balanced", ocr={"primary": "paddleocr-vl", "secondary": "docling"}),
-    )
+    _convert(tmp_path, profile=_profile("balanced", ocr=ocr))
 
     assert len(docling.calls) == 1
     assert marker.calls == []
@@ -702,6 +707,27 @@ def test_cli_scan_unknown_engine_in_profile_is_usage_error_with_list(
     assert "paddle" in result.output and "paddleocr-vl" in result.output
     assert "marker" in result.output
     assert paddle.calls == []
+
+
+@pytest.mark.parametrize("field", ["engine", "primary", "secondary"])
+def test_cli_scan_rejects_invalid_ocr_field_before_overwriting_book(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    pdf, paddle, _ = _cli_setup(tmp_path, monkeypatch)
+    ocr = {"engine": "paddleocr-vl", "primary": "marker", "secondary": "docling"}
+    ocr[field] = "literowka"
+    _write_user_profile(tmp_path, "zly", ocr=ocr)
+    book = tmp_path / "out" / "book.md"
+    book.parent.mkdir()
+    previous = b"# Poprzedni wynik\r\n"
+    book.write_bytes(previous)
+
+    result = _run("scan", str(pdf), "--profile", "zly", "-o", str(book.parent), "--json")
+
+    assert result.exit_code == 2, result.output
+    assert json.loads(result.stdout)["error"]["code"] == "invalid_profile"
+    assert paddle.calls == []
+    assert book.read_bytes() == previous
 
 
 def test_cli_scan_reports_unavailable_when_no_profile_engine(

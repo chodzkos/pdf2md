@@ -230,8 +230,12 @@ def validate_scan_profile(profile: Mapping[str, object]) -> None:
     Rzuca ``ProfileError`` (z listą poprawnych nazw), zanim pipeline cokolwiek uruchomi.
     Dostawca jest sprawdzany tylko przy włączonej korekcie (``llm_cleanup.enabled``).
     """
-    for name in profile_ocr_engine_names(profile):
-        resolve_ocr_engine_key(name)
+    # Przy wyborze silnika engine ma pierwszeństwo, ale nie zwalnia to z walidacji primary.
+    ocr = _section(profile, "ocr")
+    for field in ("engine", "primary", "secondary"):
+        name = ocr.get(field)
+        if name is not None:
+            resolve_ocr_engine_key(str(name))
     cleanup = _section(profile, "llm_cleanup")
     if cleanup.get("enabled"):
         resolve_llm_provider_key(str(cleanup.get("provider") or "ollama"))

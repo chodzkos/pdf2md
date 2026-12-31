@@ -315,6 +315,8 @@ def test_convert_runs_engine_and_exports_result(
         ("Pan Tadeusz", "Pan Tadeusz"),
         (SPECIAL, SPECIAL),
         ("false", "false"),
+        ("Składnia **pogrubienia**", "Składnia **pogrubienia**"),
+        ("True", "True"),
         ("", "wejście"),
         (" \t\n ", "wejście"),
     ],

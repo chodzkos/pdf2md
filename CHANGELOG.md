@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **Tytuł EPUB po konwersji (#176).** `convert`, GUI i API wpisują do metadanych i spisu treści EPUB tytuł z PDF-a. Gdy go brakuje, używają nazwy pliku wejściowego bez rozszerzenia (dla plików przesłanych przez API: `document`).
+- **Tytuł EPUB po konwersji (#176).** `convert`, GUI i API wpisują do metadanych i spisu treści EPUB tytuł z PDF-a. Gdy go brakuje, używają nazwy pliku wejściowego bez rozszerzenia (dla plików przesłanych przez API: `document`). Tytuł trafia do EPUB dosłownie, także `True`, `FALSE` i znaki Markdown.
 
 - **Ostrzeżenia o nieodczytanych skanach (#183).** PyMuPDF4LLM bez OCR ostrzega także wtedy, gdy jedynym tekstem na skanie jest stopka lub numer strony u góry. Kolejka zachowuje ostrzeżenia po restarcie. API i MCP zwracają je w `warnings`, a aplikacja przeglądarkowa pokazuje je przy gotowym zadaniu. Stan `done` nadal oznacza, że można pobrać wynik.
 

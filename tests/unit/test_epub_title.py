@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,24 +48,57 @@ def test_document_title_of_unreadable_input_and_image_is_stem(tmp_path: Path) ->
 
 
 @pytest.mark.usefixtures("cli_test_env")
-@pytest.mark.parametrize(
-    ("backend", "tail"),
-    [("pandoc", ["--metadata", "title={}"]), ("calibre", ["--title", "{}"])],
-)
-def test_convert_passes_input_title_as_separate_arguments(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, tail: list[str]
+@pytest.mark.parametrize(("backend", "flag"), [("pandoc", "--defaults"), ("calibre", "--title")])
+def test_convert_passes_input_title_literally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str, flag: str
 ) -> None:
-    calls: list[list[str]] = []
-    fake = SimpleNamespace(run=lambda command, **_kwargs: calls.append(command))
-    monkeypatch.setattr(f"pdf2md.exporters.{backend}_epub_exporter.subprocess", fake)
+    titles: list[str] = []
+    defaults_files: list[Path] = []
+
+    def run(command: list[str], **_kwargs: object) -> None:
+        assert command[-2] == flag
+        if backend == "calibre":
+            titles.append(command[-1])
+            return
+        # Pandoc: tytuł odczytany z pliku --defaults w chwili wywołania.
+        defaults = Path(command[-1])
+        titles.append(json.loads(defaults.read_text(encoding="utf-8"))["metadata"]["title"])
+        defaults_files.append(defaults)
+
+    monkeypatch.setattr(
+        f"pdf2md.exporters.{backend}_epub_exporter.subprocess", SimpleNamespace(run=run)
+    )
     monkeypatch.setattr("pdf2md.exporters.pandoc_epub_exporter.check_pandoc", lambda: True)
     monkeypatch.setattr("pdf2md.exporters.check_calibre", lambda: True)
     monkeypatch.setattr("pdf2md.exporters.calibre_epub_exporter.calibre_path", lambda: "ebook")
     source = tmp_path / "wejście.pdf"
 
-    for pdf_title in (SPECIAL, " \t"):
+    for pdf_title in (SPECIAL, " \t", "True", "FALSE"):
         source.write_bytes(pdf_bytes(pdf_title))
         convert_to_epub(monkeypatch, source, tmp_path / "wynik.epub", backend)
 
-    expected = [[part.format(title) for part in tail] for title in (SPECIAL, "wejście")]
-    assert [command[-2:] for command in calls] == expected
+    assert titles == [SPECIAL, "wejście", "True", "FALSE"]
+    assert not [path for path in defaults_files if path.exists()]
+
+
+def test_pandoc_export_removes_temp_files_when_pandoc_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.exporters.pandoc_epub_exporter import PandocEpubExporter
+
+    temp_files: list[Path] = []
+
+    def run(command: list[str], **_kwargs: object) -> None:
+        temp_files.extend([Path(command[1]), Path(command[-1])])
+        raise RuntimeError("pandoc padł")
+
+    monkeypatch.setattr(
+        "pdf2md.exporters.pandoc_epub_exporter.subprocess", SimpleNamespace(run=run)
+    )
+    monkeypatch.setattr("pdf2md.exporters.pandoc_epub_exporter.check_pandoc", lambda: True)
+
+    with pytest.raises(RuntimeError, match="pandoc padł"):
+        PandocEpubExporter().export("# A", tmp_path / "wynik.epub", title="True")
+
+    assert len(temp_files) == 2
+    assert not [path for path in temp_files if path.exists()]

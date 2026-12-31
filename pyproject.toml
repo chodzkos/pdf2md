@@ -109,6 +109,12 @@ server = [
     "fastapi>=0.115",
     "uvicorn>=0.30",
 ]
+# Serwer MCP (`pdf2md mcp`, E17): oficjalny SDK MCP (MIT) i httpx (BSD-3-Clause) — cienki
+# klient API z `pdf2md serve`. Nie instaluje serwera, silników ani PyMuPDF.
+mcp = [
+    "mcp>=1.20,<2",
+    "httpx>=0.28",
+]
 scan = [
     "opencv-python>=4.8",
     "numpy>=1.26",

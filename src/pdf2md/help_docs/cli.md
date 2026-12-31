@@ -30,6 +30,7 @@ Pod adresem usługi (`/`) działa aplikacja w przeglądarce, także na telefonie
 wysłanie pliku lub zdjęcia, lista zadań, podgląd Markdown i pobranie wyniku. `?engine=auto`
 (w aplikacji „Automatycznie”) dobiera lokalny silnik do dokumentu.
 Opcje: `pdf2md serve --help`. Szczegóły: `docs/API.md` w repozytorium.
+Instrukcja wdrożenia usługi pod systemd i podłączenia Hermesa: `docs/SERVER.md`.
 
 ## mcp — narzędzia dla klienta MCP
 

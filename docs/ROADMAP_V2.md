@@ -157,7 +157,7 @@ wykonuje właściciel na podstawie pakietu z etapu E18.
 | E15 | API HTTP (`pdf2md serve`) | E14 | zrobione (PR #145) |
 | E16 | Aplikacja PWA | E15 | zrobione (PR #150) |
 | E17 | Serwer MCP (`pdf2md mcp`) | E15 | zrobione (PR #152) |
-| E18 | Pakiet wdrożeniowy i skill Hermesa | E16, E17 | do zrobienia |
+| E18 | Pakiet wdrożeniowy i skill Hermesa | E16, E17 | zrobione (PR #174) |
 | E19 | Przygotowanie wydania 2.0 | E00–E18 | do zrobienia |
 | E20 | Audyt końcowy: Claude, ChatGPT, Grok | E19 | do zrobienia |
 

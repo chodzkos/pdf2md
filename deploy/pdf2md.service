@@ -1,0 +1,73 @@
+# Wzór jednostki systemd dla `pdf2md serve` (E18). Kroki instalacji: docs/SERVER.md.
+#
+# Założenia wzoru:
+# - kod i środowisko: /opt/pdf2md/current (dowiązanie do katalogu wydania, własność root);
+# - konto systemowe `pdf2md` z katalogiem domowym /var/lib/pdf2md (dane i konfiguracja);
+# - token wyłącznie w /etc/pdf2md/pdf2md.env (root, 0600) — nigdy w tym pliku ani w poleceniu;
+# - nasłuch tylko na pętli zwrotnej; dostęp z innych urządzeń przez pośrednika (docs/SERVER.md).
+
+[Unit]
+Description=pdf2md: API HTTP i kolejka konwersji
+Documentation=https://github.com/chodzkos/pdf2md/blob/main/docs/SERVER.md
+After=network.target
+
+[Service]
+Type=exec
+User=pdf2md
+Group=pdf2md
+# systemd czyta ten plik jako root, zanim zmieni konto — usługa nie musi mieć do niego dostępu.
+EnvironmentFile=/etc/pdf2md/pdf2md.env
+# Prywatny katalog roboczy i domowy. `serve` prowadzi dziennik na stderr (journal).
+WorkingDirectory=/var/lib/pdf2md
+StateDirectory=pdf2md
+StateDirectoryMode=0700
+UMask=0077
+
+# Bez tokenu (pusty, same spacje albo krótszy niż 32 znaki) usługa nie rusza.
+# Sprawdzenie czyta zmienną ze środowiska: wartość nie trafia do argumentów żadnego procesu.
+ExecStartPre=/usr/bin/python3 -I -c 'import os, sys; sys.exit(0 if len(os.environ.get("PDF2MD_SERVE_TOKEN", "").strip()) >= 32 else "Brak tokenu PDF2MD_SERVE_TOKEN (min. 32 znaki) w /etc/pdf2md/pdf2md.env")'
+ExecStart=/opt/pdf2md/current/.venv/bin/pdf2md serve \
+    --data-dir /var/lib/pdf2md/data \
+    --host 127.0.0.1 \
+    --port 8642 \
+    --retention-days 14 \
+    --gate-command "/usr/bin/python3 -I -X utf8 /opt/pdf2md/current/deploy/resource_gate.py"
+
+# SIGTERM tylko do procesu głównego, żeby silnik w podprocesie mógł dokończyć zadanie.
+# Po upływie limitu systemd kończy całą grupę,
+# a zadanie zostaje oznaczone jako przerwane przy następnym starcie.
+KillMode=mixed
+TimeoutStopSec=300
+Restart=on-failure
+RestartSec=5
+
+# Ograniczenia. ProtectHome ukrywa /home i /root: środowisko musi używać interpretera
+# spoza katalogu domowego, a dokumenty trafiają do usługi wyłącznie przez API.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Ukrywa także karty graficzne. Wzór zakłada pracę na CPU.
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Ruch sieciowy tylko w obrębie tej maszyny: usługa nie pobierze modeli i nie połączy się
+# z serwerem modelu ani z ComfyUI na innym komputerze. Zmiana to świadoma decyzja operatora
+# (osobny plik przez `systemctl edit pdf2md`).
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

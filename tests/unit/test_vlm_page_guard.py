@@ -372,10 +372,17 @@ def test_clean_page_keeps_markers_inside_pre() -> None:
 def test_markdown_block_in_table_cell_becomes_inline_code() -> None:
     raw = (
         "<table><tr><th>Polecenie</th></tr>"
-        "<tr><td>\n```sh\nkopia <zrodlo> <cel>\n```\n</td></tr></table>"
+        '<tr><td>\n```sh\nkopia <zrodlo> <cel>\necho "a  b"\n```\n</td></tr></table>'
     )
-    expected = "| Polecenie |\n| --- |\n| ``` kopia <zrodlo> <cel> ``` |"
+    # Wiersze łączy jedna spacja, a spacje wewnątrz wiersza zostają.
+    expected = '| Polecenie |\n| --- |\n| ``` kopia <zrodlo> <cel> echo "a  b" ``` |'
     assert clean_page(raw, "html") == expected
+
+
+def test_markdown_block_closed_right_before_hidden_html_stays_intact() -> None:
+    """Ogrodzenie zamykające tuż przed komentarzem: blok bez `<`, komentarz nie wycieka."""
+    code = "```sh\nkopia <cel>\n```"
+    assert clean_page(f"{code}<!-- tajne --><p>Po</p>", "html") == f"{code}\n\nPo"
 
 
 def test_comment_between_visible_backticks_does_not_leak() -> None:

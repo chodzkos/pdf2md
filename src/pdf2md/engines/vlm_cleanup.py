@@ -22,9 +22,11 @@ kodem to `&#92;`. `<pre>` daje blok kodu z ogrodzeniem dłuższym niż backticki
 LIMITY: kod wcięty czterema spacjami i ogrodzenie bez zamknięcia to zwykły tekst; kod
 w backtickach musi mieścić się w jednym wierszu; w komórce tabeli `|` w kodzie to `\\|`;
 blok kodu w liście, komórce i nagłówku staje się kodem jednowierszowym (bez ogrodzeń i nazwy
-języka). W trybie HTML blok z ogrodzeniem jest dosłowny w całości, także zawarty tam komentarz
-lub `<script>`; `<a b>` w kodzie w backtickach (także `a<b and c>d`) to tag z atrybutem, więc
-taki kod staje się zwykłym tekstem bez tego tagu.
+języka; wiersze łączy spacja, odstępy wewnątrz wiersza zostają). W trybie HTML blok
+z ogrodzeniem jest dosłowny w całości, także zawarty tam komentarz lub `<script>`; ogrodzenie
+zamykające może stać tuż przed komentarzem, tagiem z atrybutem albo pomijanym elementem;
+`<a b>` w kodzie w backtickach (także `a<b and c>d`) to tag z atrybutem, więc taki kod staje
+się zwykłym tekstem bez tego tagu.
 """
 
 from __future__ import annotations
@@ -63,11 +65,12 @@ def _split_spans(line: str, plain: list[str], add_code: Callable[[str], None]) -
     plain.append(line[pos:])
 
 
-def _split_code(text: str) -> list[str]:
+def _split_code(text: str, lines: re.Pattern[str] = _LINE_RE) -> list[str]:
     """Podziel na przemian: tekst, kod, tekst, … — nieparzyste indeksy to kod Markdown.
 
     Kod to zamknięty blok z ogrodzeniem (``` lub ~~~) albo fragment w backtickach w jednym
-    wierszu. `"".join(wynik) == text`; czas liniowy względem długości tekstu.
+    wierszu. `"".join(wynik) == text`; czas liniowy względem długości tekstu. `lines` dzieli
+    tekst na wiersze bez gubienia znaków (maska HTML ma własny podział: `_MASK_LINE_RE`).
     """
     parts: list[str] = []
     plain: list[str] = []
@@ -78,7 +81,7 @@ def _split_code(text: str) -> list[str]:
         parts.extend(("".join(plain), code))
         plain.clear()
 
-    for line in _LINE_RE.findall(text):
+    for line in lines.findall(text):
         found = _FENCE_RE.match(line)
         if fence:
             block.append(line)
@@ -179,9 +182,17 @@ _ENTITY_LIKE_RE = re.compile(r"&(?=#?[A-Za-z0-9]+;)")
 # a parser HTML nie tworzy go z encji.
 _MARK_RE = re.compile(r"\x00([0-9]+)\x00")
 _CODE_ESCAPE_RE = re.compile(r"(?<!\\)\\+(?=[\x00`])")
+# Granica HTML w masce `_CodeMask`: stoi w miejscu `<` komentarza, deklaracji, tagu z atrybutem
+# i pomijanego elementu. Istnieje tylko w masce; ten sam znak z wejścia jest w niej zasłaniany,
+# więc wejście nie może granicy podrobić.
+_CUT = "\x01"
 # Ukryty backtick i ukryta `~` to zwykły znak: nie otwierają kodu ani ogrodzenia; długość
-# tekstu zostaje bez zmian. Granice wierszy wyznacza `_CodeMask._cut()`.
-_HIDDEN = str.maketrans({"`": "x", "~": "x"})
+# tekstu zostaje bez zmian.
+_HIDDEN = str.maketrans({"`": "x", "~": "x", _CUT: "x"})
+# Wiersze maski: jak `_LINE_RE`, ale wiersz kończy się też PRZED `_CUT`, a `_CUT` zaczyna
+# następny. Ogrodzenie może więc zamknąć blok tuż przed granicą, bez zabierania jej znaku,
+# a kod w backtickach przez granicę nie przechodzi. Bez nawrotów: czas liniowy.
+_MASK_LINE_RE = re.compile(rf"\n|[^\n][^\n{_CUT}]*\n?")
 # `<` pseudo-tagu z porównania (`i<n`): po nazwie nie ma `>` ani `=` aż do następnego `<` lub
 # końca tekstu. Kwantyfikator zachłanny bez nawrotów (Python 3.11+): czas liniowy.
 _COMPARISON_RE = re.compile(r"<(?=[A-Za-z][^<>=]*+(?:<|\Z))")
@@ -241,9 +252,14 @@ class _MarkdownBuilder(HTMLParser):
         self._emit(text)
 
     def _add_code(self, block: str, flat: str) -> None:
-        """Blok kodu to osobny blok, a w liście, komórce i nagłówku — kod jednowierszowy."""
+        """Blok kodu to osobny blok, a w liście, komórce i nagłówku — kod jednowierszowy.
+
+        Jednowierszowo łączone są wiersze (bez białych znaków z brzegów i pustych wierszy),
+        nie słowa: odstępy wewnątrz wiersza zostają.
+        """
         if self._cell is not None or self._lists or self._heading is not None:
-            self._codes.append(_wrap_code(" ".join(flat.split()), " "))
+            lines = (line.strip() for line in flat.splitlines())
+            self._codes.append(_wrap_code(" ".join(line for line in lines if line), " "))
             self._buf.append(f"\x00{len(self._codes) - 1}\x00")
         else:
             self._flush()
@@ -449,11 +465,13 @@ class _CodeMask(HTMLParser):
     """Kopia HTML (`chars`) tej samej długości, w której kod tworzy tylko widoczny tekst.
 
     Poza tekstem widocznym dla `_MarkdownBuilder` backticki i `~` są zasłonięte (`_HIDDEN`).
-    Komentarz, deklaracja, tag z atrybutem i element z `_SKIP_TAGS` zaczynają się od nowego
-    wiersza (w miejscu ich `<`), więc kod w backtickach przez nie nie przechodzi. Niedomknięty
+    Komentarz, deklaracja, tag z atrybutem i element z `_SKIP_TAGS` mają w miejscu swojego `<`
+    granicę `_CUT`: wiersz maski kończy się przed nią (zob. `_MASK_LINE_RE`), więc kod
+    w backtickach przez nie nie przechodzi, a ogrodzenie tuż przed granicą zamyka blok bez jej
+    znaku. W otwartym bloku z ogrodzeniem granica niczego nie przerywa. Niedomknięty
     pseudo-tag bez przypisania atrybutu (`<` i litera, dalej bez `>` i `=` aż do następnego `<`
     lub końca tekstu) to `<` z porównania (`i<n`): parser dostaje kopię ze spacją w miejscu
-    tego `<`, więc czyta resztę jako tekst. Zamiana nie zmienia długości ani wierszy, a części
+    tego `<`, więc czyta resztę jako tekst. Żadna zamiana nie zmienia długości, a części
     i tak są wycinane z oryginału (zob. `_split_html_code()`).
     """
 
@@ -470,7 +488,7 @@ class _CodeMask(HTMLParser):
         return self._line_starts[line - 1] + offset
 
     def _cut(self) -> None:
-        self.chars[self._pos()] = "\n"
+        self.chars[self._pos()] = _CUT
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if attrs or tag in _SKIP_TAGS:
@@ -496,16 +514,19 @@ class _CodeMask(HTMLParser):
     def handle_data(self, data: str) -> None:
         if not self._skip_depth:
             start = self._pos()
-            self.chars[start : start + len(data)] = data
+            self.chars[start : start + len(data)] = data.replace(_CUT, "x")
 
 
 def _split_html_code(html: str) -> list[str]:
-    """Jak `_split_code()`, ale na kopii z `_CodeMask`; części są wycinane z oryginału."""
+    """Jak `_split_code()`, ale na kopii z `_CodeMask`; części są wycinane z oryginału.
+
+    Wiersze maski dzieli `_MASK_LINE_RE`: także przed granicami HTML (`_CUT`).
+    """
     if "`" not in html and "~~~" not in html:  # bez kodu: bez drugiego parsowania HTML
         return _split_code(html)
     parts: list[str] = []
     pos = 0
-    for part in _split_code("".join(_CodeMask(html).chars)):
+    for part in _split_code("".join(_CodeMask(html).chars), _MASK_LINE_RE):
         parts.append(html[pos : pos + len(part)])
         pos += len(part)
     return parts

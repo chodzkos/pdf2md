@@ -317,6 +317,23 @@ def test_epub_powstaje_bez_czytania_plikow_wskazanych_w_markdown(
     assert PDF not in payload  # podłożony document.epub nie jest wynikiem
 
 
+def test_epub_ma_tytul_z_pdf_albo_z_nazwy_pliku_wejsciowego(
+    service: Service, client: Client
+) -> None:
+    """#176: ``dc:title`` z ``/Title`` wejściowego PDF-a; bez niego z nazwy pliku wejściowego."""
+    pytest.importorskip("ebooklib")
+    pytest.importorskip("markdown_it")
+    from tests.unit.epub_title_support import SPECIAL, assert_epub_title, pdf_bytes
+
+    for content, expected in ((pdf_bytes(SPECIAL), SPECIAL), (pdf_bytes("  "), "document")):
+        job_id = _submit(client, "?format=epub", content=content)
+        service.worker.run_once()
+
+        result = client.get(f"/api/jobs/{job_id}/result")
+        assert result.status_code == 200, result.text
+        assert_epub_title(result.content, expected, "h2")
+
+
 def test_format_pdf_uzywa_ocrmypdf_zamiast_silnika(
     service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

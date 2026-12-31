@@ -43,6 +43,30 @@ def is_supported_input(path: str | Path) -> bool:
     return Path(path).suffix.lower() in SUPPORTED_INPUT_EXTENSIONS
 
 
+def document_title(path: str | Path) -> str:
+    """Tytuł dokumentu wejściowego: ``/Title`` z metadanych PDF, a bez niego nazwa pliku.
+
+    Nazwa pliku (bez rozszerzenia) zastępuje tytuł pusty, z samych białych znaków albo
+    nieczytelny — także przy błędzie odczytu, zaszyfrowanym PDF-ie i obrazie, którego
+    w ogóle nie otwieramy. Białe znaki i znaki sterujące tytułu stają się pojedynczymi
+    spacjami, więc wynik nadaje się na argument polecenia i tekst XML.
+    """
+    source = Path(path)
+    title = ""
+    if not is_image_input(source):
+        try:
+            from pypdf import PdfReader
+
+            with source.open("rb") as stream:
+                metadata = PdfReader(stream).metadata
+                raw = metadata.title if metadata is not None else None
+            if isinstance(raw, str):
+                title = " ".join("".join(c if c.isprintable() else " " for c in raw).split())
+        except Exception:  # pypdf rzuca różne wyjątki na uszkodzonym/zaszyfrowanym pliku
+            title = ""
+    return title or source.stem
+
+
 def supported_input_pattern() -> str:
     """Zwraca wzorzec glob do dialogów plików."""
     preferred = [".pdf", ".jpg", ".jpeg", ".png", ".tiff", ".tif"]

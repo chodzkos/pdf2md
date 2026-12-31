@@ -41,7 +41,11 @@ from PySide6.QtWidgets import (
 from pdf2md import exporters
 from pdf2md.core.config import get_settings
 from pdf2md.core.encryption import is_pdf_encrypted, verify_pdf_password
-from pdf2md.core.input_types import SUPPORTED_INPUT_EXTENSIONS, is_image_input
+from pdf2md.core.input_types import (
+    SUPPORTED_INPUT_EXTENSIONS,
+    document_title,
+    is_image_input,
+)
 from pdf2md.core.retired_engines import retired_engine_notice
 from pdf2md.detection.dependencies import check_calibre
 from pdf2md.exporters import build_epub_exporter
@@ -204,7 +208,7 @@ class MainWindow(QMainWindow):
         self._theme_manager = theme_manager
         self._worker: ConversionWorker | None = None
         self._last_output_dir: Path | None = None
-        self._last_markdown_outputs: list[Path] = []
+        self._last_markdown_outputs: dict[Path, Path] = {}  # wynik .md → plik wejściowy
         self._batch_total = 0  # liczba plików w bieżącym batchu (do etykiety paska)
         # Cache dostępności narzędzi EPUB liczony w tle na starcie konwersji (None = jeszcze nieznany).
         self._epub_tools: tuple[bool, bool] | None = None
@@ -523,7 +527,7 @@ class MainWindow(QMainWindow):
         self._btn_cancel.setEnabled(True)
         self._progress.setValue(0)
         self._batch_total = len(files)
-        self._last_markdown_outputs = []
+        self._last_markdown_outputs.clear()
         self._last_output_dir = Path(output_dir) if output_dir else None
         self._start_epub_tools_probe()
         self._preview.clear()
@@ -601,7 +605,7 @@ class MainWindow(QMainWindow):
             return
         output = Path(dst)
         if output.is_file():
-            self._last_markdown_outputs.append(output)
+            self._last_markdown_outputs[output] = Path(src)
             self._preview.setPlainText(output.read_text(encoding="utf-8"))
             self._tabs.setCurrentWidget(self._preview)
 
@@ -681,7 +685,7 @@ class MainWindow(QMainWindow):
     def _open_output_folder(self) -> None:
         directory = self._last_output_dir
         if directory is None and self._last_markdown_outputs:
-            directory = self._last_markdown_outputs[-1].parent
+            directory = next(reversed(self._last_markdown_outputs)).parent
         if directory is None:
             return
 
@@ -717,7 +721,7 @@ class MainWindow(QMainWindow):
 
         exporter = build_epub_exporter(backend)
         exported = 0
-        for markdown_path in self._last_markdown_outputs:
+        for markdown_path, source in self._last_markdown_outputs.items():
             try:
                 markdown = markdown_path.read_text(encoding="utf-8")
                 # Obrazy inline leżą obok pliku .md — bez source_dir Pandoc/Calibre
@@ -726,6 +730,7 @@ class MainWindow(QMainWindow):
                     markdown,
                     markdown_path.with_suffix(".epub"),
                     source_dir=markdown_path.parent,
+                    title=document_title(source),
                 )
                 exported += 1
             except Exception as exc:

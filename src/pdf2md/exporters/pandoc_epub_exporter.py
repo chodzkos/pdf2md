@@ -20,7 +20,9 @@ class PandocEpubExporter:
         output_path: str | Path,
         *,
         source_dir: Path | None = None,
+        title: str | None = None,
     ) -> Path:
+        """Buduje EPUB; niepusty ``title`` trafia do metadanych zamiast nazwy pliku tymczasowego."""
         if not check_pandoc():
             raise RuntimeError("Pandoc nie jest dostępny w PATH")
 
@@ -34,10 +36,17 @@ class PandocEpubExporter:
         ) as tmp:
             tmp.write(markdown)
             tmp_path = Path(tmp.name)
+        # --resource-path jako druga linia obrony, gdyby temp trafił jednak indziej.
+        command = ["pandoc", str(tmp_path), "-o", str(path), f"--resource-path={resource_dir}"]
+        if title:
+            # Osobne argumenty, bez powłoki i bez YAML: tytuł jest dosłownym tekstem.
+            command += ["--metadata", f"title={title}"]
+            # Pandoc interpretuje te wartości jako logiczne i w <title> wstawia nazwę .md.
+            if title.lower() in {"true", "false"}:
+                command += ["--variable", f"pagetitle={title}"]
         try:
             subprocess.run(
-                # --resource-path jako druga linia obrony, gdyby temp trafił jednak indziej.
-                ["pandoc", str(tmp_path), "-o", str(path), f"--resource-path={resource_dir}"],
+                command,
                 check=True,
                 capture_output=True,
                 text=True,

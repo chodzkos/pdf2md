@@ -64,8 +64,11 @@ class NativeEpubExporter:
         output_path: str | Path,
         *,
         source_dir: Path | None = None,
+        title: str | None = None,
     ) -> Path:
         """Buduje EPUB; ilustracje z ``source_dir`` (domyślnie katalog wyniku) są pakowane.
+
+        Niepusty ``title`` zastępuje domyślny tytuł metadanych.
 
         Patrz ``_pack_local_images``. Kontener powstaje w pliku tymczasowym obok celu
         i podmienia go dopiero, gdy zapis się powiódł i daje poprawny EPUB — przy błędzie
@@ -76,6 +79,7 @@ class NativeEpubExporter:
         """
         path = Path(output_path)
         base = source_dir if source_dir is not None else path.parent
-        data = _pack_local_images(from_markdown(markdown, EpubMetadata()), base)
+        metadata = EpubMetadata(title=title) if title else EpubMetadata()
+        data = _pack_local_images(from_markdown(markdown, metadata), base)
         atomic_write_file(path, lambda tmp: build_epub(data, tmp))
         return path

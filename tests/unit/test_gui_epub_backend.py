@@ -316,14 +316,14 @@ def test_summary_offers_export_with_only_native(
     window = mw.MainWindow(Mock())
     try:
         window._on_epub_tools_ready(False, False)
-        window._last_markdown_outputs = [markdown]
+        window._last_markdown_outputs = {markdown: tmp_path / "źródło.pdf"}
         window._show_done_message(success=1, errors=0, total=1.0)
     finally:
         window.deleteLater()
 
     build.assert_called_once_with("native")
     build.return_value.export.assert_called_once_with(
-        "Tekst", markdown.with_suffix(".epub"), source_dir=tmp_path
+        "Tekst", markdown.with_suffix(".epub"), source_dir=tmp_path, title="źródło"
     )
 
 
@@ -350,7 +350,7 @@ def test_gui_export_writes_native_epub_with_chapter_text(
     markdown_path.write_text(f"# Rozdział pierwszy\n\n{sample}\n", encoding="utf-8")
     window = SimpleNamespace(
         _selected_profile_epub_backend=lambda: "pandoc",  # profil woli niedostępnego Pandoca
-        _last_markdown_outputs=[markdown_path],
+        _last_markdown_outputs={markdown_path: tmp_path / "źródło.pdf"},
     )
 
     mw.MainWindow._export_last_outputs_to_epub(window)  # type: ignore[arg-type]

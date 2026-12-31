@@ -211,3 +211,41 @@ def test_empty_model_after_apply_keeps_saved_model(
         dialog.deleteLater()
 
     assert _saved(env_overrides)["llm"]["ollama_model"] == "llama3:8b"
+
+
+@pytest.mark.parametrize(
+    ("clear_before_detect", "expected_text"),
+    [(False, "llama3:8b"), (True, "")],
+    ids=["wybrany-model", "wyczyszczone-pole"],
+)
+def test_detect_after_apply_keeps_saved_model(
+    qapp: QApplication,
+    env_overrides: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    clear_before_detect: bool,
+    expected_text: str,
+) -> None:
+    """„Wykryj modele" po „Zastosuj" nie podmienia zapisanego wyboru na model ze środowiska."""
+    env_model = "model-ze-srodowiska:1b"
+    monkeypatch.setenv("OLLAMA_MODEL", env_model)
+
+    dialog = SettingsDialog()
+    try:
+        assert dialog._ollama_model.currentText() == env_model  # stan początkowy: środowisko
+
+        dialog._ollama_model.setEditText("llama3:8b")
+        assert dialog._commit_settings() is True  # „Zastosuj" bez modalnego komunikatu
+        assert _saved(env_overrides)["llm"]["ollama_model"] == "llama3:8b"
+
+        if clear_before_detect:
+            dialog._ollama_model.setEditText("")
+        # Udane wykrycie: wybrany model nie jest pierwszy, modelu ze środowiska nie ma na liście.
+        dialog._on_models_fetched(["modelA", "llama3:8b", "modelB"])
+        text_after_detect = dialog._ollama_model.currentText()
+
+        dialog._on_ok()  # bez żadnego wyboru w combo
+    finally:
+        dialog.deleteLater()
+
+    assert _saved(env_overrides)["llm"]["ollama_model"] == "llama3:8b"
+    assert text_after_detect == expected_text

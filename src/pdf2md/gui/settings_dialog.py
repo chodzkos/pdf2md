@@ -328,12 +328,15 @@ class SettingsDialog(QDialog):
         ).exec()
 
     def _populate_ollama_models(self, models: list[str]) -> None:
-        """Wypełnia dropdown modelami, zachowując bieżąco wybrany model."""
-        current = self._ollama_model.currentText().strip()
+        """Wypełnia dropdown modelami, zachowując bieżący tekst pola (także pusty i spoza listy)."""
+        current = self._ollama_model.currentText()
         self._ollama_model.clear()
         self._ollama_model.addItems(models)
         if current:
             self._select_ollama_model(current)
+        else:
+            # addItems wybiera pierwszą pozycję — puste pole ma zostać puste.
+            self._ollama_model.setCurrentIndex(-1)
 
     def _select_ollama_model(self, model: str) -> None:
         """Preselekcjonuje model; dodaje go do listy, jeśli go nie ma (combo jest editable)."""
@@ -369,6 +372,4 @@ class SettingsDialog(QDialog):
                 "Nie udało się pobrać modeli z Ollamy. Sprawdź URL i czy serwer działa.",
             ).exec()
             return
-        # Po „Wykryj modele" zaznacz w combo model z configu, jeśli jest na liście.
         self._populate_ollama_models(models)
-        self._select_ollama_model(self._settings.ollama_model)

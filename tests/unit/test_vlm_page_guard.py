@@ -402,6 +402,20 @@ def test_clean_page_keeps_markdown_block_with_comparison() -> None:
     assert clean_page(code, "html") == code
 
 
+def test_clean_page_keeps_markdown_block_with_script_literal() -> None:
+    """`<script>` w literale kodu nie ukrywa zamykającego ogrodzenia ani tekstu za blokiem."""
+    code = '```js\nconst tag = "<script>";\nconsole.log(tag);\n```'
+    assert clean_page(f"{code}\n<p>Po</p>", "html") == f"{code}\n\nPo"
+
+
+def test_markdown_block_closed_before_multiline_tag_does_not_join_next_block() -> None:
+    """Wielowierszowy pomijany tag tuż za ogrodzeniem zamyka blok i nie trafia do wyniku."""
+    first = '```js\nconst tag = "<script>";\n```'
+    second = "```sh\nfoo\n```"
+    raw = f"{first}<script\n type=module>tajne</script><p>Po</p>\n{second}"
+    assert clean_page(raw, "html") == f"{first}\n\nPo\n\n{second}"
+
+
 def test_clean_page_removes_ref_label_across_empty_think() -> None:
     raw = "<|ref|>text<|/ref|><think></think><|det|>[[1,2,3,4]]<|/det|>Zwykły tekst."
     assert clean_page(raw, "html") == "Zwykły tekst."

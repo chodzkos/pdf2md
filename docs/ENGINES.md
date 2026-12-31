@@ -312,8 +312,11 @@ backtickach i ogrodzonych blokach Markdown pozostaje doslowny (np. `kopia <zrodl
 Tryb `html` zamienia `<pre>` na blok kodu z zachowaniem wciec i podzialu wierszy; znaczniki
 pozycji i puste `<think></think>` wewnatrz `<pre>` zostaja doslowne. W komorce tabeli, elemencie
 listy lub naglowku kod (z `<pre>` albo ogrodzonego bloku Markdown) jest zapisywany w jednym
-wierszu, bez ogrodzen i nazwy jezyka. Kod otwiera i zamyka tylko backtick w widocznym tekscie;
-kod w backtickach nie obejmuje komentarza, tagu z atrybutem ani `<script>`.
+wierszu, bez ogrodzen i nazwy jezyka. Kod w backtickach otwiera i zamyka tylko backtick
+w widocznym tekscie; taki kod nie obejmuje komentarza, tagu z atrybutem ani `<script>`.
+Ogrodzony blok musi otwierac sie w widocznym tekscie, a jego wnetrze nie jest czytane jako HTML:
+`<script>` lub komentarz w kodzie (np. `const tag = "<script>";`) nie ukrywa zamykajacego
+ogrodzenia ani tekstu za blokiem.
 
 `max_tokens` domyslnie **nie jest wysylany** (limit serwera): wartosc wieksza niz pozwala
 `--max-model-len` serwera konczy sie w vLLM bledem HTTP 400. Uciecie i tak jest wykrywane przez

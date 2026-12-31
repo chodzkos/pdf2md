@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Walidacja profilu skanu (#170).** Poprawne `ocr.engine` nie ukrywa już błędnej nazwy w `ocr.primary`. Polecenia `scan` i `convert -e scan-pipeline` sprawdzają wszystkie trzy pola OCR (`engine`, `primary`, `secondary`). Przy nieznanej nazwie zwracają `invalid_profile` (kod 2), zanim uruchomią OCR lub nadpiszą `book.md`. Kolejność wyboru silnika pozostaje bez zmian.
+
 - **Strona nie znika z wyniku bez ostrzeżenia (#169).** PyMuPDF4LLM bez OCR ostrzega o stronach, które mają obraz, a nie mają tekstu (np. skan w środku PDF-a tekstowego): ich numery trafiają do `warnings` w `--json` i na stderr (`image_pages_without_text`). Markdown się nie zmienia, wybór stron (`pages`) jest respektowany, a strona bez tekstu i bez obrazu nie wywołuje ostrzeżenia. W Scan Pipeline pusta odpowiedź dostawcy LLM (także same białe znaki) dla strony z niepustym OCR nie kasuje już tej strony: w książce (Markdown, EPUB) zostaje tekst OCR, a ostrzeżenie `llm_empty_correction` podaje numer strony PDF-a źródłowego — w obu ścieżkach korekty.
 
 - **Eksport pól formularza (#162).** `pdf2md forms` nie nadpisuje już wejściowego PDF-a, gdy `-o` wskazuje ten sam plik, także przez `./` lub dowiązanie. Polecenie kończy się kodem 2 i prosi o inną ścieżkę wyjściową.

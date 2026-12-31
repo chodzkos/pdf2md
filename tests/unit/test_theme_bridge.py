@@ -1,7 +1,14 @@
-"""Testy mostu motywu (gui/theme_bridge.SettingsMapping) — backend, bez GUI."""
+"""Testy mostu motywu (gui/theme_bridge.SettingsMapping).
+
+Backend bez GUI oraz jeden test `gui` z prawdziwym kitowym ThemeManager — w podprocesie,
+żeby globalny styl i paleta Qt nie przeciekały do pozostałych testów.
+"""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -10,6 +17,37 @@ from pdf2md.core import config
 from pdf2md.gui.theme_bridge import SettingsMapping
 
 _ENV_VARS_TO_CLEAR = ("THEME",)
+
+# Start jak w gui/app.py; argv[1] = config.toml. Wypisuje tło okna po starcie i po apply("dark").
+_QT_THEME_SCRIPT = """
+import sys
+from pathlib import Path
+
+from chodzkos_gui_kit.qt.theme import ThemeManager
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication, QWidget
+
+from pdf2md.core import config
+from pdf2md.gui.theme_bridge import SettingsMapping
+
+config._CONFIG_FILE = Path(sys.argv[1])
+config._CONFIG_DIR = config._CONFIG_FILE.parent
+
+app = QApplication([])
+window = QWidget()
+
+
+def window_bg():
+    app.processEvents()
+    return window.palette().color(QPalette.ColorRole.Window).name()
+
+
+theme_manager = ThemeManager(app, SettingsMapping())
+theme_manager.apply(theme_manager.setting)
+print(window_bg())
+theme_manager.apply("dark")
+print(window_bg())
+"""
 
 
 @pytest.fixture()
@@ -89,4 +127,28 @@ def test_theme_assignment_with_mcp_array_does_not_raise_or_touch_file(
     mapping["theme"] = mapping["theme"]  # jak ThemeManager.apply przy starcie
     mapping["theme"] = "dark"
 
+    assert isolated_config.read_bytes() == content
+
+
+@pytest.mark.gui
+def test_theme_manager_switches_qt_palette_with_mcp_array(isolated_config: Path) -> None:
+    """#173: przy `[[mcp]]` prawdziwy ThemeManager zmienia motyw okna Qt, a plik zostaje."""
+    pytest.importorskip("chodzkos_gui_kit.qt.theme")  # dodatek [gui]: kit i PySide6
+    from chodzkos_gui_kit.palette import DARK, LIGHT
+
+    content = b'[ui]\ntheme = "light"\n\n[[mcp]]\nmcp_timeout = 30\n'
+    isolated_config.parent.mkdir(parents=True)
+    isolated_config.write_bytes(content)
+
+    result = subprocess.run(
+        [sys.executable, "-c", _QT_THEME_SCRIPT, str(isolated_config)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env={**os.environ, "QT_QPA_PLATFORM": "offscreen"},
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [LIGHT.bg.lower(), DARK.bg.lower()]
     assert isolated_config.read_bytes() == content

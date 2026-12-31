@@ -372,6 +372,30 @@ def _resolve_output_paths(
     return {path: path.with_suffix(".md") for path in files}
 
 
+def _real_output_target(path: Path) -> Path:
+    """Rzeczywista ścieżka celu zapisu; końcowe nieistniejące nazwy są dozwolone.
+
+    O tym, czy ścieżkę da się przejść, rozstrzyga `stat()`: `realpath` skraca
+    `brak/../cel.md` do `cel.md`, choć system takiej ścieżki nie otworzy. Błąd inny niż
+    brak pliku (pętla, składnik niebędący katalogiem) oraz `..` za brakującą nazwą to `OSError`.
+    """
+    missing: list[str] = []
+    while True:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            if os.path.islink(path):
+                # Zerwane dowiązanie: jeden krok względem jego katalogu.
+                path = path.parent / path.readlink()
+            elif path.name in ("", ".."):
+                raise
+            else:
+                missing.append(path.name)
+                path = path.parent
+        else:
+            return path.resolve(strict=True).joinpath(*reversed(missing))
+
+
 def _resolve_output_symlinks(output_paths: dict[Path, Path]) -> dict[Path, Path]:
     """Rzeczywiste cele zapisu dla wyników podanych jako dowiązanie symboliczne.
 
@@ -383,12 +407,8 @@ def _resolve_output_symlinks(output_paths: dict[Path, Path]) -> dict[Path, Path]
         if not os.path.islink(target):
             continue
         try:
-            real = Path(os.path.realpath(target, strict=True))
-        except FileNotFoundError:
-            # Zerwane dowiązanie: plik docelowy powstanie przy zapisie.
-            real = Path(os.path.realpath(target))
+            real = _real_output_target(target)
         except OSError:
-            # Pętla dowiązań (albo cel nie do odczytania): nie ma pliku, który można zapisać.
             raise CliUsageError(
                 f"Nie można ustalić pliku wynikowego: {target} to dowiązanie zapętlone albo "
                 "niedostępne. Podaj inną ścieżkę wyjściową.",

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **Dowiązania symboliczne w `convert` (#172).** `pdf2md convert` zachowuje dowiązanie i atomowo zastępuje wskazany plik lub tworzy go, jeśli nie istnieje — tylko wtedy, gdy dowiązanie jest podane jawnie jako `-o plik.md` albo `-o plik.epub`. Dowiązanie pod nazwą wyliczoną z pliku wejściowego (bez opcji wyjściowych, z `--output-dir` albo `-o katalog`) kończy polecenie kodem 2 przed konwersją, ze wskazówką, by podać plik przez `-o`. Gdy dwa wyniki wskazują ten sam plik albo dowiązanie prowadzi do pliku wejściowego lub tworzy pętlę, polecenie kończy się kodem 2 przed konwersją.
+- **Dowiązania symboliczne w `convert` (#172).** `pdf2md convert` zachowuje dowiązanie i atomowo zastępuje wskazany plik lub tworzy go, jeśli nie istnieje — tylko wtedy, gdy dowiązanie jest podane jawnie jako `-o plik.md` albo `-o plik.epub`. Dowiązanie pod nazwą wyliczoną z pliku wejściowego (bez opcji wyjściowych, z `--output-dir` albo `-o katalog`) kończy polecenie kodem 2 przed konwersją, ze wskazówką, by podać plik przez `-o`. Gdy dwa wyniki wskazują ten sam plik albo dowiązanie prowadzi do pliku wejściowego lub tworzy pętlę, polecenie kończy się kodem 2 przed konwersją. Dowiązanie do `brak/../cel.md`, gdy `brak` nie istnieje lub nie jest katalogiem, kończy polecenie kodem 2 bez zapisu.
 
 - **Ostrzeżenia o nieodczytanych skanach (#183).** PyMuPDF4LLM bez OCR ostrzega także wtedy, gdy jedynym tekstem na skanie jest stopka lub numer strony u góry. Kolejka zachowuje ostrzeżenia po restarcie. API i MCP zwracają je w `warnings`, a aplikacja przeglądarkowa pokazuje je przy gotowym zadaniu. Stan `done` nadal oznacza, że można pobrać wynik.
 

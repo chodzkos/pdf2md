@@ -1016,6 +1016,45 @@ def test_convert_output_broken_symlink_creates_target(
 
 
 @POSIX_SYMLINKS
+@pytest.mark.parametrize(
+    ("target_exists", "blocked_by_file"),
+    [(True, False), (False, False), (True, True)],
+    ids=["missing-dir-existing-target", "missing-dir-missing-target", "file-existing-target"],
+)
+def test_convert_output_symlink_through_non_directory_is_usage_error(
+    env: Path, monkeypatch: pytest.MonkeyPatch, target_exists: bool, blocked_by_file: bool
+) -> None:
+    """Cel `brak/../cel.md` nie istnieje dla systemu, gdy `brak` nie jest katalogiem (#172)."""
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    target = env / "cel.md"
+    if target_exists:
+        target.write_text("STARA\n", encoding="utf-8")
+    blocker = env / "brak"
+    if blocked_by_file:
+        blocker.write_text("PLIK\n", encoding="utf-8")
+    link = env / "wynik.md"
+    link.symlink_to("brak/../cel.md")
+    before = sorted(path.name for path in env.iterdir())
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+
+    result = _run("convert", str(pdf), "-e", "atrapa", "-o", str(link), "--json")
+
+    assert result.exit_code == 2, result.stdout
+    payload = _payload(result)
+    assert payload["error"]["code"] == "usage_error"
+    assert payload["data"] is None
+    assert engine.calls == []
+    assert link.is_symlink()
+    assert os.readlink(link) == "brak/../cel.md"
+    if target_exists:
+        assert target.read_text(encoding="utf-8") == "STARA\n"
+    if blocked_by_file:
+        assert blocker.read_text(encoding="utf-8") == "PLIK\n"
+    assert sorted(path.name for path in env.iterdir()) == before
+
+
+@POSIX_SYMLINKS
 @pytest.mark.parametrize("dry_run", [False, True], ids=["convert", "dry-run"])
 def test_convert_same_output_through_file_symlink_is_usage_error(
     env: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool

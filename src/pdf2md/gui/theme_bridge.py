@@ -5,9 +5,9 @@ czyta/pisze pod kluczem ``"theme"`` (wartości ``auto``/``light``/``dark``). pdf
 config (Settings/pydantic, config.toml jako jedyne źródło prawdy, atomowy zapis, ZERO QSettings).
 
 ``SettingsMapping`` jest cienkim adapterem: czyta ``get_settings().theme`` i zapisuje przez
-``save_settings()``. Świadomie obsługuje WYŁĄCZNIE klucz ``"theme"`` — Settings ma sztywny
-schemat, a kit dziś czyta tylko ten klucz. Inny klucz → jawny ``KeyError`` (nie cicha utrata),
-żeby od razu wyłapać, gdyby kit zaczął sięgać po coś innego.
+``update_settings()`` — samo pole ``theme``, bez wartości ze środowiska. Świadomie obsługuje
+WYŁĄCZNIE klucz ``"theme"`` — Settings ma sztywny schemat, a kit dziś czyta tylko ten klucz.
+Inny klucz → jawny ``KeyError``, żeby od razu wyłapać, gdyby kit zaczął sięgać po coś innego.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterator, MutableMapping
 from typing import Any
 
-from pdf2md.core.config import get_settings, save_settings
+from pdf2md.core.config import get_settings, update_settings
 
 _THEME_KEY = "theme"
 _ONLY_THEME_MSG = "SettingsMapping obsługuje tylko klucz 'theme'"
@@ -32,9 +32,7 @@ class SettingsMapping(MutableMapping[str, Any]):
     def __setitem__(self, key: str, value: Any) -> None:
         if key != _THEME_KEY:
             raise KeyError(f"{_ONLY_THEME_MSG}, nie {key!r}")
-        settings = get_settings()
-        settings.theme = value
-        save_settings(settings)  # atomowy zapis do config.toml + odświeżenie cache
+        update_settings({_THEME_KEY: value})
 
     def __delitem__(self, key: str) -> None:
         raise KeyError(f"{_ONLY_THEME_MSG}; usuwanie nie jest wspierane")

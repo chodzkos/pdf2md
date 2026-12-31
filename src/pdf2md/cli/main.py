@@ -60,7 +60,7 @@ from pdf2md.core.config import (
     Settings,
     get_settings,
     mineru_tier_from_backend,
-    save_settings,
+    update_settings,
 )
 from pdf2md.core.converter import (
     EMPTY_OUTPUT_CODE,
@@ -2707,24 +2707,30 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
         valid = ", ".join(sorted(public_fields))
         raise click.ClickException(f"Nieznany klucz: {key}. Dostępne: {valid}")
 
-    data = settings.model_dump()
-    data[field_name] = _coerce_config_value(field_name, value, settings)
+    shown = _coerce_config_value(field_name, value, settings)
+    # Zapis zmienia tylko to pole na bazie config.toml (bez wartości ze środowiska i `.env`).
     # Walidacja pydantic (field_validatory: theme, *_device, epub_backend…) — zamiast surowego
     # ValidationError podnosimy czytelny ClickException z pierwszym komunikatem; plik nietknięty.
     try:
-        updated = Settings(**data)
+        update_settings({field_name: shown})
     except ValidationError as exc:
         first = exc.errors()[0]
         loc = first.get("loc")
         field = str(loc[0]) if loc else field_name
         raise click.ClickException(f"Nieprawidłowa wartość dla {field}: {first['msg']}") from exc
-    save_settings(updated)
-    shown = data[field_name]
     if _is_secret_key(field_name):
         # Sekret nie trafia na ekran ani w całości, ani jako maska z fragmentami (historia
         # terminala, logi CI) — wystarczy potwierdzenie, że został zapisany albo wyczyszczony.
         shown = "(ustawiony — wartość ukryta)" if str(shown).strip() else "(wyczyszczony)"
     console.print(f"[green]Zapisano:[/] {field_name} = {shown}")
+    env_var = settings.env_sources.get(field_name)
+    if env_var is not None:
+        # Nazwa zmiennej z chwili odczytu ustawień; bez wartości, bo zmienna może zawierać sekret.
+        err_console.print(
+            f"[yellow]Uwaga:[/] {field_name} zapisano w config.toml, ale przesłania go zmienna "
+            f"środowiskowa {env_var} (albo .env w trybie dev). Dopóki jest ustawiona, "
+            "pdf2md używa jej wartości."
+        )
 
 
 @config_group.command("edit")

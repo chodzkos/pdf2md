@@ -1076,13 +1076,15 @@ class _CliGroup(JsonAwareGroup):
         windows_expand_args: bool = True,
         **extra: Any,
     ) -> Any:
-        # W Windows zachowaj rozwijanie ~ i zmiennych, ale wzorce zostaw dla _expand_files.
-        is_convert = sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"]
-        if args is None and _WINDOWS and windows_expand_args and is_convert:
-            args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
-            # Tylko przy rozwijaniu sys.argv Click obsługiwał rekursywne **.
-            obj = extra.get("obj")
-            extra["obj"] = dict(obj if isinstance(obj, dict) else {}, recursive_glob=True)
+        if args is None and _WINDOWS and windows_expand_args:
+            command = self._command_name(sys.argv[1:])
+            if command in {"convert", "scan", "compare", "forms", "ocr-pdf"}:
+                # Zachowaj ~ i zmienne, ale nie pozwól Click zamienić r[1].pdf na r1.pdf.
+                args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
+            if command == "convert":
+                # Tylko przy rozwijaniu sys.argv Click obsługiwał rekursywne **.
+                obj = extra.get("obj")
+                extra["obj"] = dict(obj if isinstance(obj, dict) else {}, recursive_glob=True)
         return super().main(
             args,
             prog_name,

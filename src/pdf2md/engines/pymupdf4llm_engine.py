@@ -65,6 +65,8 @@ _OCR_DPI = 150
 _OCR_LANGUAGE = "eng"
 
 _INSTALL_HINT = "uv sync --extra pymupdf (skany: --extra ocr-lite)"
+#: Kod ostrzeżenia (prefiks komunikatu): strony z obrazem bez tekstu przy wyłączonym OCR.
+IMAGE_PAGES_WITHOUT_TEXT_CODE = "image_pages_without_text"
 
 
 def _installed_version(package: str) -> str | None:
@@ -107,6 +109,22 @@ def _selected_pages(pages: Any, count: int) -> range | list[int]:
     except TypeError:
         return []
     return sorted(page for page in chosen if 0 <= page < count)
+
+
+def _image_pages_without_text(doc: Any, options: dict[str, object]) -> list[int]:
+    """Numery (od 1) wybranych stron PDF-u, które mają obraz, a nie mają żadnego tekstu.
+
+    Bez OCR taka strona (skan) nie daje treści. Strona bez tekstu i bez obrazu jest po prostu
+    pusta i tu nie trafia. Czyta tylko ramki obrazów i tekst — dokumentu nie zmienia.
+    """
+    if not getattr(doc, "is_pdf", False):
+        return []
+    found: list[int] = []
+    for number in _selected_pages(options.get("pages"), int(doc.page_count)):
+        page = doc.load_page(number)
+        if not page.get_text("text").strip() and page.get_image_info():
+            found.append(number + 1)
+    return found
 
 
 def _reocr_hidden_marginal_scans(
@@ -224,8 +242,20 @@ class PyMuPDF4LLMEngine(ConversionEngine):
         ocr_state = "RapidOCR" if ocr else "wyłączony"
         logger.info(f"Konwertuję {path} przez PyMuPDF4LLM (PyMuPDF {version}, OCR: {ocr_state})")
         doc = pymupdf.open(str(path))
+        warnings: list[str] = []
         try:
-            if exec_ocr is not None:
+            if exec_ocr is None:
+                image_pages = _image_pages_without_text(doc, options)
+                if image_pages:
+                    message = (
+                        f"{IMAGE_PAGES_WITHOUT_TEXT_CODE}: bez OCR nie odczytano tekstu "
+                        "z obrazów (strony: "
+                        f"{', '.join(map(str, image_pages))}). Użyj silnika z OCR albo "
+                        "zainstaluj dodatek ocr-lite."
+                    )
+                    logger.warning(f"PyMuPDF4LLM: {message}")
+                    warnings.append(message)
+            else:
                 done = _reocr_hidden_marginal_scans(doc, options, exec_ocr)
                 if done:
                     logger.info(
@@ -241,4 +271,6 @@ class PyMuPDF4LLMEngine(ConversionEngine):
         finally:
             doc.close()
 
-        return ConversionResult(markdown=markdown, engine_used=self.name, pages=pages)
+        return ConversionResult(
+            markdown=markdown, engine_used=self.name, pages=pages, warnings=warnings
+        )

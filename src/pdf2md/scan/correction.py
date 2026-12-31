@@ -20,6 +20,8 @@ from pdf2md.llm.base import LLMProvider
 
 #: Próg ostrzeżenia: jeśli wolne VRAM < tego ułamka całości, model wizyjny pewnie nie zniknął.
 _LOW_VRAM_FRACTION = 0.4
+#: Kod ostrzeżenia (prefiks komunikatu): LLM oddał pustą korektę strony z niepustym OCR.
+EMPTY_CORRECTION_CODE = "llm_empty_correction"
 
 
 def needs_correction(md: str) -> bool:
@@ -43,18 +45,39 @@ class CorrectionUsage:
         return self.provider is not None
 
 
-def correct_page(md: str, provider: LLMProvider, usage: CorrectionUsage | None = None) -> str:
+def correct_page(
+    md: str,
+    provider: LLMProvider,
+    usage: CorrectionUsage | None = None,
+    *,
+    page: int | None = None,
+    warnings: list[str] | None = None,
+) -> str:
     """Koryguje OCR jednej strony konserwatywnie (SCAN_CORRECTION_PROMPT).
 
     Puste strony zwraca bez zmian (nie marnuje wywołania LLM). Korekta NIE parafrazuje
     ani nie streszcza — prompt wymusza poprawę wyłącznie oczywistych błędów OCR.
     ``usage`` (opcjonalne) dostaje nazwę dostawcy tuż przed pierwszym wywołaniem LLM.
+
+    Pusta korekta (także same białe znaki) niepustej strony nie kasuje jej: zostaje tekst
+    OCR, a ostrzeżenie z numerem strony źródła ``page`` idzie do dziennika i do ``warnings``.
     """
     if not needs_correction(md):
         return md
     if usage is not None and not usage.started:
         usage.provider = str(provider.name)
-    return provider.correct(md, system_prompt=SCAN_CORRECTION_PROMPT, temperature=0.0)
+    corrected = provider.correct(md, system_prompt=SCAN_CORRECTION_PROMPT, temperature=0.0)
+    if not corrected.strip():
+        where = f"strona {page}" if page is not None else "strona o nieznanym numerze"
+        message = (
+            f"{EMPTY_CORRECTION_CODE}: {where}: dostawca LLM zwrócił pustą korektę — "
+            "zachowano tekst OCR."
+        )
+        logger.warning(f"Korekta LLM: {message}")
+        if warnings is not None:
+            warnings.append(message)
+        return md
+    return corrected
 
 
 def correct_pages_batch(
@@ -62,8 +85,15 @@ def correct_pages_batch(
     provider: LLMProvider,
     output_dir: str,
     usage: CorrectionUsage | None = None,
+    *,
+    page_numbers: list[int] | None = None,
+    warnings: list[str] | None = None,
 ) -> list[str]:
     """Koryguje wszystkie strony ``*.md`` z ``md_dir`` i zapisuje do ``output_dir``.
+
+    ``warnings`` (opcjonalne) zbiera ostrzeżenia o pustej korekcie. ``page_numbers`` to numery
+    stron źródła kolejnych plików; bez nich — albo gdy ich liczba różni się od liczby plików —
+    numerem jest pozycja na liście.
 
     Przed startem loguje wolne VRAM (guard). Model korekty jest wyładowywany dokładnie raz,
     gdy choć jedna strona trafiła do LLM — także po błędzie korekty albo zapisu strony (błąd
@@ -80,8 +110,17 @@ def correct_pages_batch(
 
     written: list[str] = []
     try:
-        for md_file in sorted(src.glob("*.md")):
-            corrected = correct_page(md_file.read_text(encoding="utf-8"), provider, usage)
+        md_files = sorted(src.glob("*.md"))
+        if page_numbers is None or len(page_numbers) != len(md_files):
+            page_numbers = list(range(1, len(md_files) + 1))
+        for number, md_file in zip(page_numbers, md_files, strict=True):
+            corrected = correct_page(
+                md_file.read_text(encoding="utf-8"),
+                provider,
+                usage,
+                page=number,
+                warnings=warnings,
+            )
             out_path = dst / md_file.name
             out_path.write_text(corrected, encoding="utf-8")
             written.append(str(out_path))

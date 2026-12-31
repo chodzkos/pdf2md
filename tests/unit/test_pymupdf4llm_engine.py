@@ -57,13 +57,18 @@ class _FakePage:
         self.hidden = hidden
         self.events: list[tuple[str, object]] = []
 
-    def get_text(self, kind: str, *, flags: int) -> dict[str, object]:
+    def get_text(self, kind: str, *, flags: int | None = None) -> dict[str, object] | str:
+        if kind == "text":  # zwykły tekst strony: ostrzeżenie o stronach z obrazem (#169)
+            return "" if self.hidden is None else "1"
         # flags=0 (bez TEXT_PRESERVE_IMAGES): PyMuPDF nie oddaje bloków obrazów ani ich bajtów.
         assert (kind, flags) == ("dict", 0)
         if self.hidden is None:
             return {"blocks": []}
         spans = [{"text": "1", "hidden": self.hidden}, {"text": "  ", "hidden": False}]
         return {"blocks": [{"type": 0, "lines": [{"spans": spans}]}]}
+
+    def get_image_info(self) -> list[dict[str, object]]:
+        return []  # strona-atrapa nie ma obrazów
 
     def remove_rotation(self) -> None:
         self.events.append(("remove_rotation", None))

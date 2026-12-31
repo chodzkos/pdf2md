@@ -272,7 +272,15 @@ class ScanPipelineEngine(ConversionEngine):
         log_free_vram("ScanPipeline: po unload VLM, przed korektą")
 
         # --- 3. Korekta LLM (tylko dostawcą wskazanym przez profil/flagę) ---
-        pages = self._correct_pages(ocr_pages, md_pages_dir, work_dir, llm_provider, usage)
+        pages = self._correct_pages(
+            ocr_pages,
+            md_pages_dir,
+            work_dir,
+            llm_provider,
+            usage,
+            page_numbers=page_numbers,
+            warnings=warnings,
+        )
         # Faktycznie użyty dostawca korekty — do `--json`. ``None``, gdy korekta była wyłączona
         # albo pominięta, także gdy żadna strona nie trafiła do LLM (same puste strony).
         llm_used = usage.provider
@@ -686,7 +694,16 @@ class ScanPipelineEngine(ConversionEngine):
         work_dir: Path,
         llm_provider: Any,
         usage: CorrectionUsage,
+        *,
+        page_numbers: list[int] | None = None,
+        warnings: list[str] | None = None,
     ) -> list[str]:
+        """Korekta LLM stron; pusta korekta zostawia tekst OCR i ostrzega (``warnings``).
+
+        ``page_numbers`` to numery stron źródła kolejnych stron (z plików ``page_NNNN.md``
+        albo z ``failed_pages``); bez nich — albo gdy długości się nie zgadzają — numerem
+        jest pozycja na liście.
+        """
         if llm_provider is None:
             return ocr_pages
         logger.info(f"ScanPipeline: korekta LLM dostawcą {getattr(llm_provider, 'name', '?')}")
@@ -694,7 +711,14 @@ class ScanPipelineEngine(ConversionEngine):
 
         corrected_dir = work_dir / "corrected"
         if md_pages_dir is not None and md_pages_dir.is_dir():
-            correct_pages_batch(str(md_pages_dir), llm_provider, str(corrected_dir), usage)
+            correct_pages_batch(
+                str(md_pages_dir),
+                llm_provider,
+                str(corrected_dir),
+                usage,
+                page_numbers=page_numbers,
+                warnings=warnings,
+            )
             corrected = self._read_pages(corrected_dir)
             if corrected:
                 return corrected
@@ -703,8 +727,13 @@ class ScanPipelineEngine(ConversionEngine):
         # tylko gdy jakaś strona faktycznie trafiła do LLM (puste strony niczego nie ładują).
         from pdf2md.scan.correction import correct_page, release_ollama_model
 
+        if page_numbers is None or len(page_numbers) != len(ocr_pages):
+            page_numbers = list(range(1, len(ocr_pages) + 1))
         try:
-            return [correct_page(p, llm_provider, usage) for p in ocr_pages]
+            return [
+                correct_page(p, llm_provider, usage, page=number, warnings=warnings)
+                for number, p in zip(page_numbers, ocr_pages, strict=True)
+            ]
         finally:
             if usage.started:
                 release_ollama_model(llm_provider)

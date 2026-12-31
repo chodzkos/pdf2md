@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Strona nie znika z wyniku bez ostrzeżenia (#169).** PyMuPDF4LLM bez OCR ostrzega o stronach, które mają obraz, a nie mają tekstu (np. skan w środku PDF-a tekstowego): ich numery trafiają do `warnings` w `--json` i na stderr (`image_pages_without_text`). Markdown się nie zmienia, wybór stron (`pages`) jest respektowany, a strona bez tekstu i bez obrazu nie wywołuje ostrzeżenia. W Scan Pipeline pusta odpowiedź dostawcy LLM (także same białe znaki) dla strony z niepustym OCR nie kasuje już tej strony: w książce (Markdown, EPUB) zostaje tekst OCR, a ostrzeżenie `llm_empty_correction` podaje numer strony PDF-a źródłowego — w obu ścieżkach korekty.
+
 - **Eksport pól formularza (#162).** `pdf2md forms` nie nadpisuje już wejściowego PDF-a, gdy `-o` wskazuje ten sam plik, także przez `./` lub dowiązanie. Polecenie kończy się kodem 2 i prosi o inną ścieżkę wyjściową.
 
 - **Pakiet wdrożeniowy i projekt skilla Hermesa (E18).** W `deploy/` są wzory jednostki systemd i pliku środowiska, bramka wstrzymująca start ciężkich zadań w nocy lub przy zajętej albo niedostępnej kolejce ComfyUI oraz skill do pracy z kolejką przez MCP. [Instrukcja dla właściciela](docs/SERVER.md) obejmuje próbę na sucho, instalację, dostęp w tailnecie, aktualizację i cofnięcie. Sprawdzenie po starcie kończy się błędem, gdy wykonawca nie działa albo usługa nie wymaga tokenu. Skill każe przed zgłoszeniem sukcesu sprawdzić, czy ZIP zawiera wymagane ilustracje, i zgłosić braki. Nic nie instaluje się automatycznie.

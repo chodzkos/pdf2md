@@ -18,7 +18,7 @@ lub ogrodzenie w widocznym tekście, a kod w backtickach także zamyka tylko wid
 komentarzu albo `<script>` przepada razem z nimi, a kod w backtickach nie przechodzi przez
 komentarz, tag z atrybutem ani pomijany element. Sąsiedni tekst
 nie może kodu otworzyć ani zamknąć: backtick poza kodem to `&#96;`, ukośnik wsteczny przed
-kodem to `&#92;`. `<pre>` daje blok kodu z ogrodzeniem dłuższym niż backticki w treści;
+kodem to `&#92;`, a `~~~` na początku wiersza tekstu to `&#126;~~`. `<pre>` daje blok kodu z ogrodzeniem dłuższym niż backticki w treści;
 `clean_page()` zostawia w nim dosłownie także znaczniki pozycji i pusty `<think></think>`.
 LIMITY: kod wcięty czterema spacjami i ogrodzenie bez zamknięcia to zwykły tekst; kod
 w backtickach musi mieścić się w jednym wierszu; w komórce tabeli `|` w kodzie to `\\|`;
@@ -205,6 +205,8 @@ _COMPARISON_RE = re.compile(r"<(?=[A-Za-z][^<>=]*+(?:<|\Z))")
 def _neutralize(text: str) -> str:
     """Tekst nie może otworzyć tagu HTML, utworzyć encji ani zmienić granic kodu."""
     text = _ENTITY_LIKE_RE.sub("&amp;", text)
+    # `~~~` na początku wiersza tekstu otworzyłoby ogrodzenie: pierwsza tylda jako encja.
+    text = re.sub(r"(?m)^~~~", "&#126;~~", text)
     text = _TAG_OPEN_RE.sub("&lt;", text)
     text = _CODE_ESCAPE_RE.sub(lambda m: "&#92;" * len(m[0]), text).replace("`", "&#96;")
     return text.replace("\x00\x00", "\x00 \x00")  # sąsiednie fragmenty kodu nie mogą się zlać

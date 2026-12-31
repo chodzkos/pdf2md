@@ -320,6 +320,12 @@ def test_clean_page_keeps_markdown_block(fence: str) -> None:
     assert clean_page(raw, "html") == f"Przed\n\n{code}\n\nPo"
 
 
+def test_tilde_run_inside_html_paragraph_does_not_open_markdown_block() -> None:
+    """`~~~` jako tekst akapitu HTML nie otwiera ogrodzenia; prawdziwy blok za nim zostaje."""
+    raw = "<p>~~~</p>\n~~~\n<b>przykład</b>\n~~~\n<p>Po</p>"
+    assert clean_page(raw, "html") == "&#126;~~\n\n~~~\n<b>przykład</b>\n~~~\n\nPo"
+
+
 def test_clean_page_pre_preserves_indentation() -> None:
     raw = "<pre><code>if ready:\n    send()\n</code></pre>"
     assert clean_page(raw, "html") == "```\nif ready:\n    send()\n```"

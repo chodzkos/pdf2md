@@ -17,10 +17,10 @@ from collections.abc import Mapping
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar
 
 from loguru import logger
-from pydantic import Field, PrivateAttr, field_validator
+from pydantic import Field, PrivateAttr, ValidationError, field_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -176,8 +176,12 @@ local_llm_api_key = ""
 """
 
 
-def _ensure_config_file() -> dict[str, Any]:
-    """Tworzy plik config.toml z domyślnymi wartościami jeśli nie istnieje."""
+def _ensure_config_file(*, repair: bool = True) -> dict[str, Any]:
+    """Tworzy plik config.toml z domyślnymi wartościami jeśli nie istnieje.
+
+    Uszkodzony plik jest odtwarzany (z kopią `.broken-…`); z `repair=False` zostaje bez zmian,
+    a błąd `tomllib.TOMLDecodeError` wraca do wywołującego.
+    """
     _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     if not _CONFIG_FILE.exists():
         _CONFIG_FILE.write_text(_DEFAULT_TOML, encoding="utf-8")
@@ -185,6 +189,8 @@ def _ensure_config_file() -> dict[str, Any]:
         with open(_CONFIG_FILE, "rb") as f:
             return tomllib.load(f)
     except tomllib.TOMLDecodeError:
+        if not repair:
+            raise
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
         broken_path = _CONFIG_FILE.with_name(f"{_CONFIG_FILE.name}.broken-{timestamp}")
         shutil.copy2(_CONFIG_FILE, broken_path)
@@ -277,10 +283,21 @@ _ENV_OVERRIDES = {
 }
 #: Wewnętrzne pole Settings: pole → nazwa zmiennej, która je przesłania (wypełnia _AdaptedSource).
 _ENV_SOURCES_FIELD = "env_sources"
+#: Ustawienia używane wyłącznie przez `pdf2md mcp`: pole → jedyna nazwa zmiennej środowiskowej
+#: (i wpisu `.env`), z której jest czytane. `MCP_TIMEOUT` itp. bez prefiksu są ignorowane.
+MCP_ENV_VARS = {
+    "pdf2md_api_url": "PDF2MD_API_URL",
+    "pdf2md_api_token": "PDF2MD_API_TOKEN",
+    "mcp_timeout": "PDF2MD_MCP_TIMEOUT",
+    "mcp_preview_chars": "PDF2MD_MCP_PREVIEW_CHARS",
+    "mcp_output_dir": "PDF2MD_MCP_OUTPUT_DIR",
+}
+#: Wewnętrzne pole Settings: pominięte błędne wartości ustawień MCP (wypełnia _AdaptedSource).
+_MCP_ERRORS_FIELD = "mcp_errors"
 
 
 class _AdaptedSource(PydanticBaseSettingsSource):
-    """Opakowanie źródła ustawień: alias MinerU oraz adres i token usługi ze środowiska.
+    """Opakowanie źródła ustawień: alias MinerU oraz ustawienia MCP ze środowiska.
 
     Alias `mineru_backend` staje się `mineru_tier`. `pdf2md_api_url` i `pdf2md_api_token` ze
     zmiennej środowiskowej albo z `.env` trafiają wyłącznie do wewnętrznych pól
@@ -290,12 +307,27 @@ class _AdaptedSource(PydanticBaseSettingsSource):
     Opakowanie jest też jedynym źródłem pola `env_sources` (pole → nazwa przesłaniającej je
     zmiennej): wartość podaną z zewnątrz usuwa z każdego źródła, a dla środowiska i `.env`
     wpisuje nazwy zmiennych, które faktycznie coś ustawiły.
+
+    Ustawienia MCP są czytane ze środowiska tylko pod nazwami z `MCP_ENV_VARS`. Z `tolerant`
+    błędna wartość takiego ustawienia jest pomijana w tym jednym źródle (obowiązuje kolejne
+    źródło albo wartość domyślna) i trafia do pola `mcp_errors`.
     """
 
-    def __init__(self, inner: PydanticBaseSettingsSource, origin: str) -> None:
+    def __init__(
+        self, inner: PydanticBaseSettingsSource, origin: str, tolerant: bool = False
+    ) -> None:
         super().__init__(inner.settings_cls)
         self._inner = inner
         self._origin = origin
+        self._tolerant = tolerant
+
+    def _mcp_origin(self, field: str) -> str:
+        """Źródło ustawienia MCP do komunikatu: zmienna albo klucz i plik, bez wartości."""
+        if isinstance(self._inner, DotEnvSettingsSource):
+            return f"{MCP_ENV_VARS[field]} w pliku .env"
+        if isinstance(self._inner, EnvSettingsSource):
+            return f"zmienna środowiskowa {MCP_ENV_VARS[field]}"
+        return f"{field} w pliku {_CONFIG_FILE}"
 
     def _set_current_state(self, state: dict[str, Any]) -> None:
         super()._set_current_state(state)
@@ -312,12 +344,32 @@ class _AdaptedSource(PydanticBaseSettingsSource):
         raw = self._inner()
         data = dict(resolve_mineru_alias(raw, self._origin))
         data.pop(_ENV_SOURCES_FIELD, None)  # pole wewnętrzne, nigdy z zewnątrz
+        data.pop(_MCP_ERRORS_FIELD, None)  # jw.
         for internal in _ENV_OVERRIDES.values():
             data.pop(internal, None)  # pole wewnętrzne, nie opcja konfiguracji
-        if not isinstance(self._inner, EnvSettingsSource):  # EnvSettingsSource to także `.env`
+        # EnvSettingsSource to także `.env`.
+        env = self._inner if isinstance(self._inner, EnvSettingsSource) else None
+        if env is not None:
+            for field, variable in MCP_ENV_VARS.items():
+                data.pop(field, None)  # liczy się wyłącznie nazwa z MCP_ENV_VARS
+                value = env.env_vars.get(variable.lower())  # nazwy małymi literami
+                if value is not None:
+                    data[field] = value
+        if self._tolerant:
+            errors: dict[str, str] = {}
+            for field, reason in _invalid_mcp(data).items():
+                del data[field]
+                # Wyższe źródło już dostarczyło poprawną wartość (np. env przed TOML).
+                if _ENV_OVERRIDES.get(field, field) not in self.current_state:
+                    errors[self._mcp_origin(field)] = reason
+            if errors:
+                data[_MCP_ERRORS_FIELD] = errors
+        if env is None:
             return data
         # W `.env` mogą być także zmienne innych aplikacji (extra="ignore").
-        names = {name: name.upper() for name in data.keys() & _public_fields()}
+        names = {
+            name: MCP_ENV_VARS.get(name, name.upper()) for name in data.keys() & _public_fields()
+        }
         if "mineru_tier" in data and "mineru_tier" not in raw:
             names["mineru_tier"] = MINERU_TIER_ALIAS.upper()  # wartość przyszła ze starej nazwy
         for public, internal in _ENV_OVERRIDES.items():
@@ -339,13 +391,13 @@ def _source_origin(source: PydanticBaseSettingsSource) -> str:
     return "config.toml"
 
 
-def _load_toml_flat() -> dict[str, Any]:
+def _load_toml_flat(*, repair: bool = True) -> dict[str, Any]:
     """Wczytuje TOML i spłaszcza sekcje do płaskiego słownika dla pydantic-settings.
 
     Klucze usuniętego silnika (jego sekcja i jego klucze w dowolnej sekcji) są pomijane
     z jednorazowym ostrzeżeniem; odczyt nigdy nie przepisuje pliku.
     """
-    data = _ensure_config_file()
+    data = _ensure_config_file(repair=repair)
     flat: dict[str, Any] = {}
     legacy: set[str] = set()
     for section_name, section in data.items():
@@ -390,6 +442,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    #: Czy błędna wartość ustawienia MCP jest pomijana (z wpisem w `mcp_errors`) zamiast
+    #: `ValidationError`. `Settings(...)` waliduje ściśle; pomija tylko `get_settings()`. Zapis
+    #: waliduje ściśle zmiany, a niezmienianą błędną wartość MCP z pliku zostawia w pliku.
+    tolerate_invalid_mcp: ClassVar[bool] = False
+
     @classmethod
     def settings_customise_sources(
         cls,
@@ -406,7 +463,7 @@ class Settings(BaseSettings):
         opakowanie oddziela adres i token usługi ze środowiska od wartości z config.toml.
         """
         return tuple(
-            _AdaptedSource(source, _source_origin(source))
+            _AdaptedSource(source, _source_origin(source), cls.tolerate_invalid_mcp)
             for source in (env_settings, dotenv_settings, init_settings, file_secret_settings)
         )
 
@@ -501,6 +558,12 @@ class Settings(BaseSettings):
     env_sources: Annotated[dict[str, str], NoDecode] = Field(
         default_factory=dict, exclude=True, repr=False
     )
+    #: Błędne wartości ustawień MCP pominięte przy odczycie: źródło (zmienna albo klucz i plik)
+    #: → powód, bez wartości. Pole wewnętrzne jak `env_sources`; wypełnia je `get_settings()`,
+    #: a `pdf2md mcp` z niepustym słownikiem nie startuje.
+    mcp_errors: Annotated[dict[str, str], NoDecode] = Field(
+        default_factory=dict, exclude=True, repr=False
+    )
     #: Wartości pól przesłoniętych przez środowisko, z chwili odczytu. Przechodzą przez
     #: `model_copy`, więc zapis odróżnia jawną zmianę od override także po zniknięciu zmiennej.
     _env_values: dict[str, Any] = PrivateAttr(default_factory=dict)
@@ -593,7 +656,11 @@ class Settings(BaseSettings):
     def validate_mcp_output_dir(cls, value: str) -> str:
         """Pusty albo ścieżka bezwzględna (katalog roboczy procesu MCP jest przypadkowy)."""
         normalized = value.strip()
-        if normalized and not Path(normalized).expanduser().is_absolute():
+        try:
+            absolute = Path(normalized).expanduser().is_absolute()
+        except RuntimeError:  # nieznany katalog domowy po „~”
+            absolute = False
+        if normalized and not absolute:
             raise ValueError("mcp_output_dir musi być pusty albo być ścieżką bezwzględną")
         return normalized
 
@@ -879,14 +946,41 @@ def _resolve_env_file() -> str | None:
     return None
 
 
+class _EffectiveSettings(Settings):
+    """Ustawienia skuteczne: błędna wartość ustawienia MCP nie zatrzymuje innych komend."""
+
+    tolerate_invalid_mcp: ClassVar[bool] = True
+
+
+def _load_settings(*, repair: bool) -> Settings:
+    toml_values = _load_toml_flat(repair=repair)
+    # _env_file to udokumentowany kwarg pydantic-settings (override ścieżki .env), którego
+    # wygenerowany przez plugin __init__ nie widzi w sygnaturze → type: ignore[call-arg].
+    return _EffectiveSettings(**toml_values, _env_file=_resolve_env_file())  # type: ignore[call-arg]
+
+
 def get_settings() -> Settings:
-    """Zwraca singleton ustawień (TOML → .env override tylko w trybie dev → cache)."""
+    """Zwraca singleton ustawień (TOML → .env override tylko w trybie dev → cache).
+
+    Błędne wartości ustawień używanych tylko przez `pdf2md mcp` są pomijane i opisane
+    w `mcp_errors` — zgłasza je dopiero sam serwer MCP.
+    """
     global _settings_cache
     if _settings_cache is None:
-        toml_values = _load_toml_flat()
-        # _env_file to udokumentowany kwarg pydantic-settings (override ścieżki .env), którego
-        # wygenerowany przez plugin __init__ nie widzi w sygnaturze → type: ignore[call-arg].
-        _settings_cache = Settings(**toml_values, _env_file=_resolve_env_file())  # type: ignore[call-arg]
+        _settings_cache = _load_settings(repair=True)
+    return _settings_cache
+
+
+def load_mcp_settings() -> Settings:
+    """Ustawienia dla `pdf2md mcp`: czytane od nowa i bez naprawiania config.toml.
+
+    Uszkodzony plik zgłasza `tomllib.TOMLDecodeError` i zostaje bez zmian (inne komendy go
+    odtwarzają). Cache jest pomijany, bo mógł powstać przed uszkodzeniem pliku; po udanym
+    odczycie trzyma te same ustawienia. O starcie decyduje wywołujący na podstawie `mcp_errors`.
+    """
+    global _settings_cache
+    _settings_cache = None
+    _settings_cache = _load_settings(repair=False)
     return _settings_cache
 
 
@@ -918,6 +1012,10 @@ def update_settings(changes: Mapping[str, Any]) -> Settings:
     zmian, więc zmiana może naprawić nieprawidłową wartość w pliku; `ValidationError` zostawia
     plik bez zmian. Zwraca zapisane ustawienia; `get_settings()` wczyta je od nowa, z
     pierwszeństwem środowiska.
+
+    Wyjątek: błędna wartość ustawienia MCP w pliku, której `changes` nie zmienia, nie blokuje
+    zapisu innych pól i wraca do pliku bez zmian (w zwracanych ustawieniach ma wartość
+    domyślną). Zgłasza ją dopiero `pdf2md mcp`; jawna zmiana takiego pola jest walidowana.
     """
     global _settings_cache
     unknown = set(changes) - _public_fields()
@@ -926,10 +1024,38 @@ def update_settings(changes: Mapping[str, Any]) -> Settings:
     stored = _load_toml_flat()
     if "mineru_tier" in changes:
         stored.pop(MINERU_TIER_ALIAS, None)  # jawna wartość zastępuje starą nazwę z pliku
+    kept = {name: stored.pop(name) for name in _invalid_mcp(stored) if name not in changes}
     updated = _FileSettings(**(stored | dict(changes)))
-    _write_settings(updated)
+    _write_settings(updated, kept)
     _settings_cache = None
     return updated
+
+
+def _invalid_mcp(data: Mapping[str, Any]) -> dict[str, str]:
+    """Sprawdza same pola MCP z jednego źródła, bez nakładania środowiska."""
+    values = {name: data[name] for name in MCP_ENV_VARS if name in data}
+    if values:
+        try:
+            _FileSettings(**values)
+        except ValidationError as exc:
+            return {str(err["loc"][0]): err["msg"] for err in exc.errors(include_input=False)}
+    return {}
+
+
+def _toml_value(value: Any) -> str:
+    """Dowolna wartość odczytana z TOML (albo pola ustawień) jako literał TOML."""
+    if isinstance(value, str):
+        return _toml_str(value).replace("\x7f", "\\u007f")  # JSON nie escapuje DEL, TOML wymaga
+    if isinstance(value, bool):
+        return str(value).lower()
+    if isinstance(value, int | float):
+        return str(value)  # także inf / nan
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
+    if isinstance(value, dict):
+        pairs = (f"{_toml_value(key)} = {_toml_value(item)}" for key, item in value.items())
+        return "{" + ", ".join(pairs) + "}"
+    return str(value.isoformat())  # data / czas
 
 
 def save_settings(settings: Settings) -> None:
@@ -939,20 +1065,28 @@ def save_settings(settings: Settings) -> None:
     i nadal ją ma, zostaje w pliku bez zmian — także gdy zmienna zdążyła zniknąć albo
     `settings` jest kopią (`model_copy`). Zmienione jawnie jest zapisywane jak każde inne.
     Jawny zapis pojedynczych pól: `update_settings`.
+
+    Domyślna wartość pola MCP pominiętego przy odczycie nie zastępuje wartości z pliku.
+    Jawna zmiana, także przez `model_copy(update=…)`, dodaje pole do `model_fields_set`.
     """
     env_values = settings._env_values
+    omitted = MCP_ENV_VARS.keys() - settings.model_fields_set
     update_settings(
         {
             name: getattr(settings, name)
-            for name in _public_fields()
+            for name in _public_fields() - omitted
             if name not in env_values or getattr(settings, name) != env_values[name]
         }
     )
 
 
-def _write_settings(settings: Settings) -> None:
-    """Zapisuje ustawienia atomowo do ~/.config/pdf2md/config.toml."""
+def _write_settings(settings: Settings, raw: Mapping[str, Any] | None = None) -> None:
+    """Zapisuje ustawienia atomowo do ~/.config/pdf2md/config.toml.
+
+    `raw`: ustawienia MCP zapisywane oryginalną wartością z pliku zamiast pola `settings`.
+    """
     _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    mcp = {name: getattr(settings, name) for name in MCP_ENV_VARS} | dict(raw or {})
     lines = [
         "# Konfiguracja pdf2md\n",
         "\n[llm]\n",
@@ -1006,11 +1140,7 @@ def _write_settings(settings: Settings) -> None:
         "\n[ui]\n",
         f"theme = {_toml_str(settings.theme)}\n",
         "\n[mcp]\n",
-        f"pdf2md_api_url = {_toml_str(settings.pdf2md_api_url)}\n",
-        f"pdf2md_api_token = {_toml_str(settings.pdf2md_api_token)}\n",
-        f"mcp_timeout = {settings.mcp_timeout}\n",
-        f"mcp_preview_chars = {settings.mcp_preview_chars}\n",
-        f"mcp_output_dir = {_toml_str(settings.mcp_output_dir)}\n",
+        *(f"{name} = {_toml_value(value)}\n" for name, value in mcp.items()),  # kolejność pól
         "\n[api_keys]\n",
         f"anthropic_api_key = {_toml_str(settings.anthropic_api_key)}\n",
         f"openai_api_key = {_toml_str(settings.openai_api_key)}\n",

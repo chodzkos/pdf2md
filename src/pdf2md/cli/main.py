@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+import tomllib
 import unicodedata
 from collections.abc import Sequence
 from datetime import timedelta
@@ -140,9 +141,32 @@ def _setup_command_logging(command: str | None, verbose: bool = False) -> None:
         setup_logging(verbose=verbose)
 
 
+def _mcp_settings() -> Settings:
+    """Ustawienia dla `pdf2md mcp`: uszkodzony config.toml albo błędne ustawienie MCP → odmowa.
+
+    Inne komendy plik odtwarzają, a błędne ustawienia MCP pomijają. Komunikat podaje zmienną
+    albo plik, nigdy wartość (może być sekretem).
+    """
+    try:
+        settings = config_module.load_mcp_settings()
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+        raise CliError(
+            f"Plik konfiguracji {config_module._CONFIG_FILE} nie jest poprawnym TOML-em. "
+            "Serwer MCP nie startuje i nie zmienia pliku — popraw go w edytorze tekstu.",
+            "invalid_config",
+        ) from None
+    if settings.mcp_errors:
+        details = "; ".join(f"{source}: {why}" for source, why in settings.mcp_errors.items())
+        raise CliError(
+            f"Nieprawidłowe ustawienia serwera MCP — {details}. Serwer MCP nie startuje.",
+            "invalid_config",
+        )
+    return settings
+
+
 def _startup(verbose: bool = False, command: str | None = None) -> Settings:
     _setup_command_logging(command, verbose)
-    settings = get_settings()
+    settings = _mcp_settings() if command == "mcp" else get_settings()
     importlib.import_module("pdf2md.engines")
     importlib.import_module("pdf2md.llm")
     return settings

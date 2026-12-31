@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Konfiguracja MCP (#173).** Limit czasu, długość podglądu i katalog wyników ustawia się przez `PDF2MD_MCP_TIMEOUT`, `PDF2MD_MCP_PREVIEW_CHARS` i `PDF2MD_MCP_OUTPUT_DIR`. Nazwy bez `PDF2MD_` są ignorowane, a klucze w `config.toml` pozostają bez zmian. Błędne ustawienia MCP nie blokują innych poleceń. `pdf2md mcp` wskazuje źródło błędu na stderr, a przy uszkodzonym TOML odmawia startu bez nadpisywania pliku.
+
 - **Zapis konfiguracji (#158).** „Wykryj modele” zachowuje bieżący tekst pola modelu Ollamy, także pustego. `pdf2md config set`, zmiana motywu i okno Ustawienia nie kopiują już do `config.toml` kluczy API ani innych wartości ze środowiska lub `.env`. Zmieniają tylko wskazane ustawienia. Wyczyszczenie pola modelu Ollamy po „Zastosuj” zachowuje zapisany model. `config set` zapisuje podaną wartość i ostrzega bez ujawniania sekretów, jeśli przy odczycie pierwszeństwo ma zmienna środowiskowa. `.env` działa tylko w trybie deweloperskim. Poprawka nie usuwa kluczy zapisanych wcześniej — warto sprawdzić zawartość `config.toml`.
 
 - **Serwer MCP (E17).** `pdf2md mcp` (stdio, opcjonalny dodatek `mcp`) udostępnia `inspect`, `list_engines`, `convert_start`, `job_status`, `job_result` i `job_cancel`. Konwersja odbywa się w kolejce `pdf2md serve`. Klient MCP dostaje ścieżkę lokalnej kopii wyniku i podgląd o ograniczonej długości. [Konfiguracja i przykłady](docs/MCP.md).

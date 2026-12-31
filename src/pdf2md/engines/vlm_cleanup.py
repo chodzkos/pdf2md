@@ -12,13 +12,19 @@ w tekście jest zapisywany jako `&lt;`. LIMIT: tekst nie jest ucieczkowany pod k
 Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły tekst stron.
 
 Kod Markdown (zob. `_split_code()`) jest we wszystkich funkcjach przenoszony dosłownie: bez
-czyszczenia znaczników, tagów, encji i białych znaków. W `html_to_markdown()` wraca wyłącznie
-w pozycji tekstu (kod w atrybucie, komentarzu albo `<script>` przepada razem z nimi), a sąsiedni
-tekst nie może go otworzyć ani zamknąć: backtick poza kodem to `&#96;`, ukośnik wsteczny przed
-kodem to `&#92;`. `<pre>` daje blok kodu z ogrodzeniem dłuższym niż backticki w treści.
+czyszczenia znaczników, tagów, encji i białych znaków. W trybie HTML kod otwiera i zamyka tylko
+backtick lub ogrodzenie w widocznym tekście (zob. `_split_html_code()`): backtick w tagu,
+komentarzu albo `<script>` przepada razem z nimi, a kod w backtickach nie przechodzi przez
+komentarz, tag z atrybutem ani pomijany element. Sąsiedni tekst
+nie może kodu otworzyć ani zamknąć: backtick poza kodem to `&#96;`, ukośnik wsteczny przed
+kodem to `&#92;`. `<pre>` daje blok kodu z ogrodzeniem dłuższym niż backticki w treści;
+`clean_page()` zostawia w nim dosłownie także znaczniki pozycji i pusty `<think></think>`.
 LIMITY: kod wcięty czterema spacjami i ogrodzenie bez zamknięcia to zwykły tekst; kod
 w backtickach musi mieścić się w jednym wierszu; w komórce tabeli `|` w kodzie to `\\|`;
-blok kodu w liście, komórce i nagłówku staje się kodem jednowierszowym.
+blok kodu w liście, komórce i nagłówku staje się kodem jednowierszowym (bez ogrodzeń i nazwy
+języka). W trybie HTML blok z ogrodzeniem jest dosłowny w całości, także zawarty tam komentarz
+lub `<script>`; `<a b>` w kodzie w backtickach (także `a<b and c>d`) to tag z atrybutem, więc
+taki kod staje się zwykłym tekstem bez tego tagu.
 """
 
 from __future__ import annotations
@@ -114,6 +120,18 @@ _DET_RE = re.compile(r"<\|det\|>[^<]{0,4096}<\|/det\|>")
 _STRAY_TAG_RE = re.compile(r"<\|/?(?:ref|det)\|>")
 # Razem z pustymi wierszami po bloku, ale bez wcięcia następnego wiersza.
 _EMPTY_THINK_RE = re.compile(r"<think>\s*</think>(?:[^\S\n]*\n)*")
+# Wszystkie powyższe w jednym przebiegu (tryb `html`): dopasowanie przechodzi przez parser HTML.
+# Pusty `<think>` może stać między etykietą a `<|det|>` — w trybie `text` znika wcześniej.
+_MARKER_RE = re.compile(
+    "|".join(
+        (
+            r"<\|ref\|>[^<]{0,200}<\|/ref\|>\s*(?:<think>\s*</think>\s*)*" + _DET_RE.pattern,
+            _EMPTY_THINK_RE.pattern,
+            _DET_RE.pattern,
+            _STRAY_TAG_RE.pattern,
+        )
+    )
+)
 
 
 def _strip_grounding(text: str) -> str:
@@ -156,10 +174,17 @@ _MAX_COLSPAN = 50
 _WS_RE = re.compile(r"\s+")
 _TAG_OPEN_RE = re.compile(r"<(?=[A-Za-z/!?])")
 _ENTITY_LIKE_RE = re.compile(r"&(?=#?[A-Za-z0-9]+;)")
-# Kod czeka w tekście jako `\x00<indeks>\x00`. Bez kolizji: znak NUL jest wcześniej usuwany
-# z tekstu poza kodem, a parser HTML nie tworzy go z encji.
+# Kod (a w `clean_page()` także znaczniki pozycji i pusty `<think>`) czeka w tekście jako
+# `\x00<indeks>\x00`. Bez kolizji: znak NUL jest wcześniej usuwany z tekstu poza kodem,
+# a parser HTML nie tworzy go z encji.
 _MARK_RE = re.compile(r"\x00([0-9]+)\x00")
 _CODE_ESCAPE_RE = re.compile(r"(?<!\\)\\+(?=[\x00`])")
+# Ukryty backtick i ukryta `~` to zwykły znak: nie otwierają kodu ani ogrodzenia; długość
+# tekstu zostaje bez zmian. Granice wierszy wyznacza `_CodeMask._cut()`.
+_HIDDEN = str.maketrans({"`": "x", "~": "x"})
+# `<` pseudo-tagu z porównania (`i<n`): po nazwie nie ma `>` ani `=` aż do następnego `<` lub
+# końca tekstu. Kwantyfikator zachłanny bez nawrotów (Python 3.11+): czas liniowy.
+_COMPARISON_RE = re.compile(r"<(?=[A-Za-z][^<>=]*+(?:<|\Z))")
 
 
 def _neutralize(text: str) -> str:
@@ -181,7 +206,9 @@ class _MarkdownBuilder(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.blocks: list[str] = []
         self._buf: list[str] = []
-        self._codes = codes  # kod Markdown wskazywany znacznikami `\x00<indeks>\x00`
+        # Kod Markdown (zaczyna się od backticka, `~` lub spacji) i znaczniki pozycji (od `<`)
+        # wskazywane przez `\x00<indeks>\x00`.
+        self._codes = codes
         self._skip_depth = 0
         self._pre_depth = 0
         self._pre: list[str] = []
@@ -387,15 +414,20 @@ class _MarkdownBuilder(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
             return
-        if self._pre_depth:  # kod Markdown w `<pre>` to jego treść: te same encje co reszta
+        if self._pre_depth:  # kod i znaczniki w `<pre>` to jego treść: te same encje co reszta
             text = _MARK_RE.sub(lambda m: unescape(self._codes[int(m[1])]), data)
             self._pre.append(text.replace("\r\n", "\n"))
             return
         for idx, part in enumerate(_MARK_RE.split(data)):  # nieparzyste: indeks kodu
             if idx % 2 == 0:
                 self._buf.append(_WS_RE.sub(" ", part))
-            elif "\n" in (code := self._codes[int(part)]):  # blok z ogrodzeniem
-                self._add_code(code.rstrip("\r\n"), code)
+                continue
+            code = self._codes[int(part)]
+            if code.startswith("<"):  # znacznik pozycji lub pusty `<think>`: tylko w `<pre>`
+                continue
+            if "\n" in code:  # blok z ogrodzeniem; jednowierszowo sama treść między ogrodzeniami
+                block = code.rstrip("\r\n")
+                self._add_code(block, "\n".join(block.split("\n")[1:-1]))
             else:
                 self._buf.append(f"\x00{part}\x00")
 
@@ -413,21 +445,98 @@ class _MarkdownBuilder(HTMLParser):
         return _trim_blank_edges("\n\n".join(self.blocks))
 
 
-def _to_markdown(parts: list[str]) -> str:
-    """HTML → Markdown dla wyniku `_split_code()`; kod przechodzi przez parser jako znacznik."""
-    builder = _MarkdownBuilder(parts[1::2])
-    builder.feed(
-        "".join(
-            f"\x00{idx // 2}\x00" if idx % 2 else part.replace("\x00", "")
-            for idx, part in enumerate(parts)
-        )
-    )
+class _CodeMask(HTMLParser):
+    """Kopia HTML (`chars`) tej samej długości, w której kod tworzy tylko widoczny tekst.
+
+    Poza tekstem widocznym dla `_MarkdownBuilder` backticki i `~` są zasłonięte (`_HIDDEN`).
+    Komentarz, deklaracja, tag z atrybutem i element z `_SKIP_TAGS` zaczynają się od nowego
+    wiersza (w miejscu ich `<`), więc kod w backtickach przez nie nie przechodzi. Niedomknięty
+    pseudo-tag bez przypisania atrybutu (`<` i litera, dalej bez `>` i `=` aż do następnego `<`
+    lub końca tekstu) to `<` z porównania (`i<n`): parser dostaje kopię ze spacją w miejscu
+    tego `<`, więc czyta resztę jako tekst. Zamiana nie zmienia długości ani wierszy, a części
+    i tak są wycinane z oryginału (zob. `_split_html_code()`).
+    """
+
+    def __init__(self, html: str) -> None:
+        super().__init__(convert_charrefs=False)  # dane bez dekodowania: długość jak w źródle
+        self.chars = list(html.translate(_HIDDEN))
+        self._skip_depth = 0
+        self._line_starts = [0, *(found.end() for found in re.finditer("\n", html))]
+        self.feed(_COMPARISON_RE.sub(" ", html))
+        self.close()
+
+    def _pos(self) -> int:
+        line, offset = self.getpos()  # początek elementu: parser przesuwa pozycję po wywołaniu
+        return self._line_starts[line - 1] + offset
+
+    def _cut(self) -> None:
+        self.chars[self._pos()] = "\n"
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if attrs or tag in _SKIP_TAGS:
+            self._cut()
+        self._skip_depth += tag in _SKIP_TAGS
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skip_depth and tag in _SKIP_TAGS:
+            self._skip_depth -= 1
+
+    def handle_comment(self, data: str) -> None:
+        self._cut()
+
+    def handle_decl(self, decl: str) -> None:
+        self._cut()
+
+    def handle_pi(self, data: str) -> None:
+        self._cut()
+
+    def unknown_decl(self, data: str) -> None:
+        self._cut()
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_depth:
+            start = self._pos()
+            self.chars[start : start + len(data)] = data
+
+
+def _split_html_code(html: str) -> list[str]:
+    """Jak `_split_code()`, ale na kopii z `_CodeMask`; części są wycinane z oryginału."""
+    if "`" not in html and "~~~" not in html:  # bez kodu: bez drugiego parsowania HTML
+        return _split_code(html)
+    parts: list[str] = []
+    pos = 0
+    for part in _split_code("".join(_CodeMask(html).chars)):
+        parts.append(html[pos : pos + len(part)])
+        pos += len(part)
+    return parts
+
+
+def _to_markdown(parts: list[str], markers: bool = False) -> str:
+    """HTML → Markdown dla wyniku `_split_html_code()`; kod przechodzi przez parser jako znacznik.
+
+    Z `markers` tak samo przechodzą znaczniki pozycji i pusty `<think>`: wracają tylko w `<pre>`.
+    """
+    codes = parts[1::2]
+
+    def hold(match: re.Match[str]) -> str:
+        codes.append(match[0])
+        return f"\x00{len(codes) - 1}\x00"
+
+    html: list[str] = []
+    for idx, part in enumerate(parts):
+        if idx % 2:
+            html.append(f"\x00{idx // 2}\x00")
+        else:
+            part = part.replace("\x00", "")
+            html.append(_MARKER_RE.sub(hold, part) if markers else part)
+    builder = _MarkdownBuilder(codes)
+    builder.feed("".join(html))
     return builder.finish()
 
 
 def html_to_markdown(html: str) -> str:
     """Zamień blokowy HTML strony na Markdown bez aktywnych znaczników (zob. docstring modułu)."""
-    return _to_markdown(_split_code(html))
+    return _to_markdown(_split_html_code(html))
 
 
 # ── całość ───────────────────────────────────────────────────────────────────
@@ -440,7 +549,7 @@ def clean_page(raw: str, mode: str) -> str:
 
     - `none` — bez zmian,
     - `text` — usuń pusty `<think>` i znaczniki ugruntowania,
-    - `html` — jak `text`, potem HTML → Markdown.
+    - `html` — jak `text`, potem HTML → Markdown; w `<pre>` znaczniki zostają dosłownie.
     """
     if mode == "none":
         return raw
@@ -448,8 +557,8 @@ def clean_page(raw: str, mode: str) -> str:
         raise ValueError(
             f"nieznany tryb czyszczenia: {mode!r} (dozwolone: {', '.join(CLEAN_MODES)})"
         )
+    if mode == "html":
+        return _to_markdown(_split_html_code(raw), markers=True)
     parts = _split_code(raw)
     parts[::2] = [_strip_grounding(_strip_think(text)) for text in parts[::2]]
-    if mode == "html":
-        return _to_markdown(parts)
     return _trim_blank_edges("".join(parts))

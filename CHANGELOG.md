@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **Kod w wynikach VLM (#171).** Czyszczenie odpowiedzi modelu zachowuje argumenty takie jak `<cel>` w kodzie Markdown i wcięcie pierwszego wiersza w trybie `text`. W trybie `html` fragmenty `<pre>` stają się blokami kodu z zachowanymi wcięciami i podziałem wierszy.
+- **Kod w wynikach VLM (#171).** Czyszczenie odpowiedzi modelu zachowuje argumenty takie jak `<cel>` w kodzie Markdown i wcięcie pierwszego wiersza w trybie `text`. W trybie `html` fragmenty `<pre>` stają się blokami kodu z zachowanymi wcięciami i podziałem wierszy; znaczniki pozycji i puste `<think></think>` wewnątrz `<pre>` zostają dosłowne. Backtick ukryty w tagu, komentarzu albo `<script>` nie łączy się już w kod z backtickiem w widocznym tekście. W komórce tabeli, elemencie listy i nagłówku blok kodu jest zapisywany w jednym wierszu, bez ogrodzeń i nazwy języka.
 
 - **Ostrzeżenia o nieodczytanych skanach (#183).** PyMuPDF4LLM bez OCR ostrzega także wtedy, gdy jedynym tekstem na skanie jest stopka lub numer strony u góry. Kolejka zachowuje ostrzeżenia po restarcie. API i MCP zwracają je w `warnings`, a aplikacja przeglądarkowa pokazuje je przy gotowym zadaniu. Stan `done` nadal oznacza, że można pobrać wynik.
 

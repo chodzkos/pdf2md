@@ -351,3 +351,50 @@ def test_clean_page_removes_position_markers_only_outside_code(mode: str) -> Non
 def test_clean_page_preserves_first_indent(prefix: str) -> None:
     code = "    if ready:\n        send()"
     assert clean_page(prefix + code + "\n", "text") == code
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    ["<!-- tajne ` -->", '<span title="tajne `"></span>', "<script>tajne `</script>"],
+    ids=["komentarz", "atrybut", "script"],
+)
+def test_backtick_hidden_in_html_does_not_close_visible_one(hidden: str) -> None:
+    """Backtick w komentarzu, atrybucie i `<script>` nie tworzy kodu z widocznym backtickiem."""
+    assert clean_page(f"<p>Przed `{hidden} Po</p>", "html") == "Przed &#96; Po"
+
+
+def test_clean_page_keeps_markers_inside_pre() -> None:
+    markers = "<|ref|>text<|/ref|><|det|>[[1,2,3,4]]<|/det|><think></think>"
+    raw = f"{markers}<pre>A{markers}B</pre>"
+    assert clean_page(raw, "html") == f"```\nA{markers}B\n```"
+
+
+def test_markdown_block_in_table_cell_becomes_inline_code() -> None:
+    raw = (
+        "<table><tr><th>Polecenie</th></tr>"
+        "<tr><td>\n```sh\nkopia <zrodlo> <cel>\n```\n</td></tr></table>"
+    )
+    expected = "| Polecenie |\n| --- |\n| ``` kopia <zrodlo> <cel> ``` |"
+    assert clean_page(raw, "html") == expected
+
+
+def test_comment_between_visible_backticks_does_not_leak() -> None:
+    """Komentarz bez backticka między dwoma widocznymi backtickami nie staje się kodem."""
+    raw = "<p>Przed `a<!-- tajne -->b` Po</p>"
+    assert clean_page(raw, "html") == "Przed &#96;ab&#96; Po"
+
+
+def test_clean_page_keeps_inline_code_with_comparison() -> None:
+    assert clean_page("<p>`i<n` tekst</p>", "html") == "`i<n` tekst"
+    assert clean_page("`i<n`", "html") == "`i<n`"
+
+
+def test_clean_page_keeps_markdown_block_with_comparison() -> None:
+    code = "```py\nif a<b:\n    return a\n```"
+    assert clean_page(f"{code}\n<p>Po</p>", "html") == f"{code}\n\nPo"
+    assert clean_page(code, "html") == code
+
+
+def test_clean_page_removes_ref_label_across_empty_think() -> None:
+    raw = "<|ref|>text<|/ref|><think></think><|det|>[[1,2,3,4]]<|/det|>Zwykły tekst."
+    assert clean_page(raw, "html") == "Zwykły tekst."

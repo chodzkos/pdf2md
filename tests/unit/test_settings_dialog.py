@@ -191,3 +191,23 @@ def test_explicit_edits_are_saved_despite_env(qapp: QApplication, env_overrides:
     assert saved["conversion"]["default_language"] == "eng"
     assert saved["conversion"]["default_engine"] == "marker"
     assert _FAKE_ENV_KEY not in env_overrides.read_text(encoding="utf-8")
+
+
+def test_empty_model_after_apply_keeps_saved_model(
+    qapp: QApplication, env_overrides: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Puste pole modelu po „Zastosuj" nie cofa zapisanego wyboru do wartości ze środowiska."""
+    monkeypatch.setenv("OLLAMA_MODEL", "model-ze-srodowiska:1b")
+
+    dialog = SettingsDialog()
+    try:
+        dialog._select_ollama_model("llama3:8b")
+        assert dialog._commit_settings() is True  # „Zastosuj" bez modalnego komunikatu
+        assert _saved(env_overrides)["llm"]["ollama_model"] == "llama3:8b"
+
+        dialog._ollama_model.setEditText("")
+        dialog._on_ok()
+    finally:
+        dialog.deleteLater()
+
+    assert _saved(env_overrides)["llm"]["ollama_model"] == "llama3:8b"

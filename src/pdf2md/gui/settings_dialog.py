@@ -219,7 +219,7 @@ class SettingsDialog(QDialog):
         self._loaded_values = self._field_values()
 
     def _field_values(self) -> dict[str, Any]:
-        return {
+        values: dict[str, Any] = {
             "anthropic_api_key": self._anthropic_key.text().strip(),
             "openai_api_key": self._openai_key.text().strip(),
             "gemini_api_key": self._gemini_key.text().strip(),
@@ -228,8 +228,14 @@ class SettingsDialog(QDialog):
             "default_language": self._default_language.text().strip() or "pol+eng",
             "docling_device": str(self._docling_device.currentData()),
             "ollama_url": self._ollama_url.text().strip() or "http://localhost:11434",
-            "ollama_model": self._ollama_model.currentText().strip() or self._settings.ollama_model,
         }
+        # Puste pole modelu = „bez zmiany": klucza nie ma w wyniku, więc zapis go pomija,
+        # a podgląd dziedziczy bieżący model. Bez fallbacku z self._settings — po „Zastosuj"
+        # zawiera on wartość ze środowiska, która trafiłaby do config.toml.
+        ollama_model = self._ollama_model.currentText().strip()
+        if ollama_model:
+            values["ollama_model"] = ollama_model
+        return values
 
     def _settings_from_fields(self) -> Settings:
         """Podgląd ustawień z pól okna (bez zapisu i bez ponownego czytania środowiska)."""
@@ -255,7 +261,7 @@ class SettingsDialog(QDialog):
         """
         values = self._field_values()
         changes = {
-            name: value for name, value in values.items() if value != self._loaded_values[name]
+            name: value for name, value in values.items() if value != self._loaded_values.get(name)
         }
         try:
             update_settings(changes)

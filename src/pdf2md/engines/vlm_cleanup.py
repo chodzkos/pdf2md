@@ -10,12 +10,100 @@ tekst i składnię Markdown — nigdy tagów ani atrybutów. Treść `<script>`,
 jest odrzucana, adresy (`href`, `src`) i obrazy pomijane, a każdy `<` mogący otworzyć tag
 w tekście jest zapisywany jako `&lt;`. LIMIT: tekst nie jest ucieczkowany pod kątem składni
 Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły tekst stron.
+
+Kod Markdown (zob. `_split_code()`) jest we wszystkich funkcjach przenoszony dosłownie: bez
+czyszczenia znaczników, tagów, encji i białych znaków. W `html_to_markdown()` wraca wyłącznie
+w pozycji tekstu (kod w atrybucie, komentarzu albo `<script>` przepada razem z nimi), a sąsiedni
+tekst nie może go otworzyć ani zamknąć: backtick poza kodem to `&#96;`, ukośnik wsteczny przed
+kodem to `&#92;`. `<pre>` daje blok kodu z ogrodzeniem dłuższym niż backticki w treści.
+LIMITY: kod wcięty czterema spacjami i ogrodzenie bez zamknięcia to zwykły tekst; kod
+w backtickach musi mieścić się w jednym wierszu; w komórce tabeli `|` w kodzie to `\\|`;
+blok kodu w liście, komórce i nagłówku staje się kodem jednowierszowym.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
+from html import unescape
 from html.parser import HTMLParser
+
+# ── kod Markdown ──────────────────────────────────────────────────────────────
+
+_LINE_RE = re.compile(r"[^\n]*\n|[^\n]+")
+_FENCE_RE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)", re.DOTALL)
+_TICKS_RE = re.compile(r"`+")
+_BLANK_HEAD_RE = re.compile(r"\A(?:[^\S\n]*\n)+")
+
+
+def _split_spans(line: str, plain: list[str], add_code: Callable[[str], None]) -> None:
+    """Wydziel z wiersza kod w backtickach: zamyka go najbliższy ciąg tej samej długości."""
+    runs = list(_TICKS_RE.finditer(line))
+    last = {len(run[0]): idx for idx, run in enumerate(runs)}
+    pos = idx = 0
+    while idx < len(runs):
+        start, size = runs[idx].start(), len(runs[idx][0])
+        first = start
+        while first and line[first - 1] == "\\":
+            first -= 1
+        if last[size] == idx or (start - first) % 2:  # brak zamknięcia albo `\``
+            idx += 1
+            continue
+        idx = next(k for k in range(idx + 1, len(runs)) if len(runs[k][0]) == size)
+        plain.append(line[pos:start])
+        pos = runs[idx].end()
+        add_code(line[start:pos])
+        idx += 1
+    plain.append(line[pos:])
+
+
+def _split_code(text: str) -> list[str]:
+    """Podziel na przemian: tekst, kod, tekst, … — nieparzyste indeksy to kod Markdown.
+
+    Kod to zamknięty blok z ogrodzeniem (``` lub ~~~) albo fragment w backtickach w jednym
+    wierszu. `"".join(wynik) == text`; czas liniowy względem długości tekstu.
+    """
+    parts: list[str] = []
+    plain: list[str] = []
+    block: list[str] = []
+    fence = ""
+
+    def add_code(code: str) -> None:
+        parts.extend(("".join(plain), code))
+        plain.clear()
+
+    for line in _LINE_RE.findall(text):
+        found = _FENCE_RE.match(line)
+        if fence:
+            block.append(line)
+            if found and found[1].startswith(fence) and not found[2].strip():
+                add_code("".join(block))
+                fence = ""
+        elif found and (found[1][0] == "~" or "`" not in found[2]):
+            fence, block = found[1], [line]
+        else:
+            _split_spans(line, plain, add_code)
+    for line in block if fence else ():  # ogrodzenie bez zamknięcia to zwykły tekst
+        _split_spans(line, plain, add_code)
+    parts.append("".join(plain))
+    return parts
+
+
+def _outside_code(text: str, clean: Callable[[str], str]) -> str:
+    """Zastosuj `clean` tylko do tekstu poza kodem Markdown."""
+    return "".join(part if idx % 2 else clean(part) for idx, part in enumerate(_split_code(text)))
+
+
+def _wrap_code(code: str, sep: str) -> str:
+    """Otocz kod backtickami dłuższymi niż każdy ich ciąg w kodzie (`sep`: `\\n` albo spacja)."""
+    ticks = "`" * max(3, 1 + max(map(len, _TICKS_RE.findall(code)), default=0))
+    return f"{ticks}{sep}{code}{sep}{ticks}"
+
+
+def _trim_blank_edges(text: str) -> str:
+    """Usuń puste wiersze z brzegów; wcięcie pierwszego wiersza zostaje."""
+    return _BLANK_HEAD_RE.sub("", text.rstrip())
+
 
 # ── znaczniki ugruntowania i rozumowania ──────────────────────────────────────
 
@@ -24,21 +112,29 @@ from html.parser import HTMLParser
 _REF_DET_RE = re.compile(r"<\|ref\|>[^<]{0,200}<\|/ref\|>\s*<\|det\|>[^<]{0,4096}<\|/det\|>")
 _DET_RE = re.compile(r"<\|det\|>[^<]{0,4096}<\|/det\|>")
 _STRAY_TAG_RE = re.compile(r"<\|/?(?:ref|det)\|>")
-_EMPTY_THINK_RE = re.compile(r"<think>\s*</think>\s*")
+# Razem z pustymi wierszami po bloku, ale bez wcięcia następnego wiersza.
+_EMPTY_THINK_RE = re.compile(r"<think>\s*</think>(?:[^\S\n]*\n)*")
 
 
-def strip_grounding(text: str) -> str:
-    """Usuń `<|det|>` z etykietą `<|ref|>`; `<|ref|>` bez `<|det|>` zostawia sam tekst."""
+def _strip_grounding(text: str) -> str:
     text = _REF_DET_RE.sub("", text)
     text = _DET_RE.sub("", text)
     return _STRAY_TAG_RE.sub("", text)
 
 
+def _strip_think(text: str) -> str:
+    return _EMPTY_THINK_RE.sub("", text)
+
+
+def strip_grounding(text: str) -> str:
+    """Usuń `<|det|>` z etykietą `<|ref|>`; `<|ref|>` bez `<|det|>` zostawia sam tekst."""
+    return _outside_code(text, _strip_grounding)
+
+
 def strip_empty_think(text: str) -> str:
     """Usuń tylko puste bloki `<think>…</think>`; niepusty zostaje nietknięty."""
-    if not _EMPTY_THINK_RE.search(text):
-        return text
-    return _EMPTY_THINK_RE.sub("", text).strip()
+    cleaned = _outside_code(text, _strip_think)
+    return text if cleaned == text else _trim_blank_edges(cleaned)
 
 
 # ── HTML → Markdown ──────────────────────────────────────────────────────────
@@ -60,26 +156,35 @@ _MAX_COLSPAN = 50
 _WS_RE = re.compile(r"\s+")
 _TAG_OPEN_RE = re.compile(r"<(?=[A-Za-z/!?])")
 _ENTITY_LIKE_RE = re.compile(r"&(?=#?[A-Za-z0-9]+;)")
+# Kod czeka w tekście jako `\x00<indeks>\x00`. Bez kolizji: znak NUL jest wcześniej usuwany
+# z tekstu poza kodem, a parser HTML nie tworzy go z encji.
+_MARK_RE = re.compile(r"\x00([0-9]+)\x00")
+_CODE_ESCAPE_RE = re.compile(r"(?<!\\)\\+(?=[\x00`])")
 
 
 def _neutralize(text: str) -> str:
-    """Tekst nie może otworzyć tagu HTML ani utworzyć encji w renderze Markdown."""
+    """Tekst nie może otworzyć tagu HTML, utworzyć encji ani zmienić granic kodu."""
     text = _ENTITY_LIKE_RE.sub("&amp;", text)
-    return _TAG_OPEN_RE.sub("&lt;", text)
+    text = _TAG_OPEN_RE.sub("&lt;", text)
+    text = _CODE_ESCAPE_RE.sub(lambda m: "&#92;" * len(m[0]), text).replace("`", "&#96;")
+    return text.replace("\x00\x00", "\x00 \x00")  # sąsiednie fragmenty kodu nie mogą się zlać
 
 
-def _finish_inline(parts: list[str]) -> str:
+def _finish_inline(parts: list[str], codes: list[str]) -> str:
     lines = (re.sub(r" {2,}", " ", line).strip() for line in "".join(parts).split("\n"))
-    return _neutralize("\n".join(line for line in lines if line))
+    text = _neutralize("\n".join(line for line in lines if line))
+    return _MARK_RE.sub(lambda m: codes[int(m[1])], text)
 
 
 class _MarkdownBuilder(HTMLParser):
-    def __init__(self) -> None:
+    def __init__(self, codes: list[str]) -> None:
         super().__init__(convert_charrefs=True)
         self.blocks: list[str] = []
         self._buf: list[str] = []
+        self._codes = codes  # kod Markdown wskazywany znacznikami `\x00<indeks>\x00`
         self._skip_depth = 0
         self._pre_depth = 0
+        self._pre: list[str] = []
         self._heading: int | None = None
         # listy
         self._lists: list[list[object]] = []  # [rodzaj, licznik]
@@ -102,16 +207,33 @@ class _MarkdownBuilder(HTMLParser):
         if self._cell is not None or self._lists:
             self._buf.append(" ")
             return
-        text = _finish_inline(self._buf)
+        text = _finish_inline(self._buf, self._codes)
         self._buf = []
         if self._heading is not None:
             text = "#" * self._heading + " " + text.replace("\n", " ") if text else ""
         self._emit(text)
 
+    def _add_code(self, block: str, flat: str) -> None:
+        """Blok kodu to osobny blok, a w liście, komórce i nagłówku — kod jednowierszowy."""
+        if self._cell is not None or self._lists or self._heading is not None:
+            self._codes.append(_wrap_code(" ".join(flat.split()), " "))
+            self._buf.append(f"\x00{len(self._codes) - 1}\x00")
+        else:
+            self._flush()
+            self.blocks.append(block)
+
+    def _end_pre(self) -> None:
+        self._pre_depth = 0
+        # _wrap_code dodaje jeden koniec wiersza przed zamykającym ogrodzeniem.
+        code = "".join(self._pre).removesuffix("\n")
+        self._pre = []
+        if code.strip():
+            self._add_code(_wrap_code(code, "\n"), code)
+
     def _commit_li(self) -> None:
         if self._li_prefix is None:
             return
-        text = _finish_inline(self._buf).replace("\n", " ")
+        text = _finish_inline(self._buf, self._codes).replace("\n", " ")
         self._buf = []
         indent = "  " * (len(self._lists) - 1)
         self._list_lines.append(f"{indent}{self._li_prefix}{text}".rstrip())
@@ -120,7 +242,7 @@ class _MarkdownBuilder(HTMLParser):
     def _end_cell(self) -> None:
         if self._cell is None:
             return
-        text = _finish_inline(self._cell).replace("\n", " ").replace("|", "\\|")
+        text = _finish_inline(self._cell, self._codes).replace("\n", " ").replace("|", "\\|")
         if self._rows:
             self._rows[-1].extend([text] + [""] * (self._cell_span - 1))
         self._cell = None
@@ -150,6 +272,12 @@ class _MarkdownBuilder(HTMLParser):
         if tag in _SKIP_TAGS:
             self._skip_depth = 1
             return
+        if self._pre_depth:  # w `<pre>` liczy się tylko treść i `<br>`
+            if tag == "pre":
+                self._pre_depth += 1
+            elif tag == "br":
+                self._pre.append("\n")
+            return
         if self._table_depth > 1 or (self._table_depth == 1 and tag == "table"):
             if tag == "table":
                 self._table_depth += 1
@@ -166,9 +294,9 @@ class _MarkdownBuilder(HTMLParser):
             if self._cell is None and not self._lists:
                 self._heading = _HEADINGS[tag]
         elif tag in _BLOCK_TAGS:
-            if tag == "pre":
-                self._pre_depth += 1
             self._flush()
+            if tag == "pre":
+                self._pre_depth = 1
         elif tag in ("ul", "ol"):
             if self._cell is not None:
                 self._buf.append(" ")
@@ -224,6 +352,12 @@ class _MarkdownBuilder(HTMLParser):
             if tag in _SKIP_TAGS:
                 self._skip_depth -= 1
             return
+        if self._pre_depth:
+            if tag == "pre":
+                self._pre_depth -= 1
+                if not self._pre_depth:
+                    self._end_pre()
+            return
         if self._table_depth > 1:
             if tag == "table":
                 self._table_depth -= 1
@@ -234,8 +368,6 @@ class _MarkdownBuilder(HTMLParser):
             self._heading = None
         elif tag in _BLOCK_TAGS:
             self._flush()
-            if tag == "pre" and self._pre_depth:
-                self._pre_depth -= 1
         elif tag == "li":
             self._commit_li()
         elif tag in ("ul", "ol"):
@@ -255,28 +387,47 @@ class _MarkdownBuilder(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
             return
-        if self._pre_depth:
-            self._buf.append(data.replace("\r\n", "\n"))
-        else:
-            self._buf.append(_WS_RE.sub(" ", data))
+        if self._pre_depth:  # kod Markdown w `<pre>` to jego treść: te same encje co reszta
+            text = _MARK_RE.sub(lambda m: unescape(self._codes[int(m[1])]), data)
+            self._pre.append(text.replace("\r\n", "\n"))
+            return
+        for idx, part in enumerate(_MARK_RE.split(data)):  # nieparzyste: indeks kodu
+            if idx % 2 == 0:
+                self._buf.append(_WS_RE.sub(" ", part))
+            elif "\n" in (code := self._codes[int(part)]):  # blok z ogrodzeniem
+                self._add_code(code.rstrip("\r\n"), code)
+            else:
+                self._buf.append(f"\x00{part}\x00")
 
     def finish(self) -> str:
         self.close()
+        self._skip_depth = 0
+        if self._pre_depth:
+            self._end_pre()
         if self._table_depth:
             self._end_table()
             self._table_depth = 0
         while self._lists:
             self.handle_endtag(str(self._lists[-1][0]))
-        self._skip_depth = 0
         self._flush()
-        return "\n\n".join(self.blocks).strip()
+        return _trim_blank_edges("\n\n".join(self.blocks))
+
+
+def _to_markdown(parts: list[str]) -> str:
+    """HTML → Markdown dla wyniku `_split_code()`; kod przechodzi przez parser jako znacznik."""
+    builder = _MarkdownBuilder(parts[1::2])
+    builder.feed(
+        "".join(
+            f"\x00{idx // 2}\x00" if idx % 2 else part.replace("\x00", "")
+            for idx, part in enumerate(parts)
+        )
+    )
+    return builder.finish()
 
 
 def html_to_markdown(html: str) -> str:
     """Zamień blokowy HTML strony na Markdown bez aktywnych znaczników (zob. docstring modułu)."""
-    builder = _MarkdownBuilder()
-    builder.feed(html)
-    return builder.finish()
+    return _to_markdown(_split_code(html))
 
 
 # ── całość ───────────────────────────────────────────────────────────────────
@@ -297,7 +448,8 @@ def clean_page(raw: str, mode: str) -> str:
         raise ValueError(
             f"nieznany tryb czyszczenia: {mode!r} (dozwolone: {', '.join(CLEAN_MODES)})"
         )
-    text = strip_grounding(strip_empty_think(raw)).strip()
+    parts = _split_code(raw)
+    parts[::2] = [_strip_grounding(_strip_think(text)) for text in parts[::2]]
     if mode == "html":
-        text = html_to_markdown(text)
-    return text
+        return _to_markdown(parts)
+    return _trim_blank_edges("".join(parts))

@@ -282,6 +282,26 @@ def test_convert_chandra_html_to_markdown(
     assert result.markdown == "# Tytuł\n\nAkapit pierwszy."
 
 
+@pytest.mark.parametrize(
+    ("preset", "raw", "expected"),
+    [
+        ("chandra", "<p>`kopia <zrodlo> <cel>`</p>", "`kopia <zrodlo> <cel>`"),
+        ("deepseek-ocr", "    if ready:\n        send()\n", "    if ready:\n        send()"),
+    ],
+)
+def test_convert_preserves_code(
+    preset: str,
+    raw: str,
+    expected: str,
+    monkeypatch: pytest.MonkeyPatch,
+    pages: Callable[[int], list[Path]],
+    tmp_path: Path,
+) -> None:
+    pages(1)
+    engine = _engine(monkeypatch, FakeServer([_completion(raw)]), vlm_endpoint_preset=preset)
+    assert engine.convert(str(tmp_path / "doc.pdf")).markdown == expected
+
+
 def test_loop_retried_once_then_success(
     monkeypatch: pytest.MonkeyPatch, pages: Callable[[int], list[Path]], tmp_path: Path
 ) -> None:

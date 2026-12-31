@@ -300,3 +300,54 @@ def test_clean_page_modes() -> None:
     assert clean_page(raw, "html") == "Tekst"
     with pytest.raises(ValueError):
         clean_page(raw, "nieznany")
+
+
+def test_clean_page_keeps_inline_arguments() -> None:
+    code = "`kopia <zrodlo> <cel>`"
+    assert clean_page(code, "html") == code
+
+
+def test_clean_page_keeps_code_inside_html() -> None:
+    code = "``kopia `a`  <cel> &amp;``"
+    raw = f"<p>Uruchom <b>{code}</b>.</p><script>pomiń</script>"
+    assert clean_page(raw, "html") == f"Uruchom {code}."
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_clean_page_keeps_markdown_block(fence: str) -> None:
+    code = f"{fence}html\n<p>  <cel></p>\n\n    druga linia\n{fence}"
+    raw = f"<p>Przed</p>\n{code}\n<|det|>[[1,2,3,4]]<|/det|><p>Po</p>"
+    assert clean_page(raw, "html") == f"Przed\n\n{code}\n\nPo"
+
+
+def test_clean_page_pre_preserves_indentation() -> None:
+    raw = "<pre><code>if ready:\n    send()\n</code></pre>"
+    assert clean_page(raw, "html") == "```\nif ready:\n    send()\n```"
+
+
+def test_pre_keeps_blank_lines_and_cannot_close_its_own_fence() -> None:
+    raw = "<pre>  a &lt; b<br>\n```\n\tend<script>pomiń</script></pre><p>Po</p>"
+    assert html_to_markdown(raw) == "````\n  a < b\n\n```\n\tend\n````\n\nPo"
+
+
+def test_pre_keeps_whitespace_inside_code_edges() -> None:
+    raw = "<pre><code>\n    a  \n\n</code></pre>"
+    assert clean_page(raw, "html") == "```\n\n    a  \n\n```"
+
+
+def test_only_code_in_visible_html_text_survives() -> None:
+    raw = '<p title="`atrybut`">`<cel>`</p><!-- `komentarz` --><script>`skrypt`</script>'
+    assert clean_page(raw, "html") == "`<cel>`"
+
+
+@pytest.mark.parametrize("mode", ["text", "html"])
+def test_clean_page_removes_position_markers_only_outside_code(mode: str) -> None:
+    marker = "<|det|>[[1,2,3,4]]<|/det|>"
+    code = f"`{marker}`"
+    assert clean_page(marker + code, mode) == code
+
+
+@pytest.mark.parametrize("prefix", ["", " \n\t\n", "<think></think>\n\n"])
+def test_clean_page_preserves_first_indent(prefix: str) -> None:
+    code = "    if ready:\n        send()"
+    assert clean_page(prefix + code + "\n", "text") == code

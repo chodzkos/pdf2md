@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Kod w wynikach VLM (#171).** Czyszczenie odpowiedzi modelu zachowuje argumenty takie jak `<cel>` w kodzie Markdown i wcięcie pierwszego wiersza w trybie `text`. W trybie `html` fragmenty `<pre>` stają się blokami kodu z zachowanymi wcięciami i podziałem wierszy.
+
 - **Ostrzeżenia o nieodczytanych skanach (#183).** PyMuPDF4LLM bez OCR ostrzega także wtedy, gdy jedynym tekstem na skanie jest stopka lub numer strony u góry. Kolejka zachowuje ostrzeżenia po restarcie. API i MCP zwracają je w `warnings`, a aplikacja przeglądarkowa pokazuje je przy gotowym zadaniu. Stan `done` nadal oznacza, że można pobrać wynik.
 
 - **Walidacja profilu skanu (#170).** Poprawne `ocr.engine` nie ukrywa już błędnej nazwy w `ocr.primary`. Polecenia `scan` i `convert -e scan-pipeline` sprawdzają wszystkie trzy pola OCR (`engine`, `primary`, `secondary`). Przy nieznanej nazwie zwracają `invalid_profile` (kod 2), zanim uruchomią OCR lub nadpiszą `book.md`. Kolejność wyboru silnika pozostaje bez zmian.

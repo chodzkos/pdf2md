@@ -1336,6 +1336,16 @@ def convert(
         output_paths = _resolve_output_paths(input_files, output, output_dir)
         real_output_paths = _resolve_output_symlinks(output_paths)
         _reject_output_collisions(output_paths, real_output_paths)
+        for source in real_output_paths:
+            # Za dowiązaniem idziemy tylko wtedy, gdy użytkownik sam wskazał je przez -o;
+            # nazwa wyliczona z wejścia nie może wyprowadzić zapisu poza katalog wyników.
+            target = output_paths[source]
+            if not output or target != Path(output):
+                raise CliUsageError(
+                    f"Plik wynikowy {target} jest dowiązaniem symbolicznym. Aby zapisać wynik "
+                    "w pliku, na który wskazuje, podaj to dowiązanie jawnie: -o <plik>.",
+                    "usage_error",
+                )
     except Exception as exc:
         # Ścieżka w komunikacie może zawierać klucz API. Klucze czytamy dopiero tutaj,
         # samym odczytem: bez logs/, bez tworzenia i bez walidacji configu.

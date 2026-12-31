@@ -1101,6 +1101,42 @@ def test_convert_output_symlink_loop_is_usage_error(
     assert sorted(path.name for path in env.iterdir()) == sorted(["a.pdf", *links])
 
 
+@POSIX_SYMLINKS
+@pytest.mark.parametrize("option", [None, "--output-dir", "-o"], ids=["beside", "output-dir", "o"])
+def test_convert_automatic_output_symlink_outside_directory_is_usage_error(
+    env: Path, monkeypatch: pytest.MonkeyPatch, option: str | None
+) -> None:
+    """Automatyczna nazwa wyniku nie może po cichu nadpisać pliku spoza katalogu (#172)."""
+    archive = env / "archiwum"  # rozpakowane archiwum z podrzuconym dowiązaniem
+    archive.mkdir()
+    pdf = _copy(TEXT_PDF, archive / "raport.pdf")
+    target = env / "notatki.md"
+    target.write_text("WAŻNE\n", encoding="utf-8")
+    link = archive / "raport.md"
+    link.symlink_to("../notatki.md")  # dowiązanie względne poza katalog
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    # Wybrany najwyżej katalog: nazwa raport.md pozostaje automatyczna.
+    output = [option, str(archive)] if option else []
+
+    result = _run("convert", str(pdf), "-e", "atrapa", *output, "--json")
+
+    assert result.exit_code == 2, result.stdout
+    payload = _payload(result)
+    assert payload["error"]["code"] == "usage_error"
+    assert payload["data"] is None
+    message = payload["error"]["message"]
+    assert str(link) in message
+    # Podpowiedź jawnego -o; katalog tymczasowy pytest sam zawiera „-o”, więc go pomiń.
+    assert "-o" in message.replace(str(env), "")
+    assert engine.calls == []
+    assert link.is_symlink()
+    assert os.readlink(link) == "../notatki.md"
+    assert target.read_text(encoding="utf-8") == "WAŻNE\n"
+    assert sorted(path.name for path in archive.iterdir()) == ["raport.md", "raport.pdf"]
+    assert sorted(path.name for path in env.iterdir()) == ["archiwum", "notatki.md"]
+
+
 @pytest.mark.parametrize(
     ("system", "first_name", "second_name", "collides"),
     [

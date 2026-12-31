@@ -33,6 +33,28 @@ mcp_preview_chars = 2000
 mcp_output_dir = ""
 ```
 
+Te trzy ustawienia możesz zmienić w środowisku procesu MCP bez edycji pliku:
+
+| Klucz w `[mcp]` | Zmienna środowiskowa |
+| --- | --- |
+| `mcp_timeout` | `PDF2MD_MCP_TIMEOUT` |
+| `mcp_preview_chars` | `PDF2MD_MCP_PREVIEW_CHARS` |
+| `mcp_output_dir` | `PDF2MD_MCP_OUTPUT_DIR` |
+
+Zmienne mają pierwszeństwo przed plikiem. Nazwy bez przedrostka `PDF2MD_` są ignorowane.
+Na przykład `PDF2MD_MCP_PREVIEW_CHARS=0` wyłącza podgląd treści w `job_result`.
+
+Jeśli ustawienie MCP jest nieprawidłowe, `pdf2md mcp` wskazuje zmienną lub plik na stderr.
+Gdy `config.toml` zawiera błąd składni w dowolnej sekcji, serwer nie uruchamia się i nie
+nadpisuje pliku. Popraw plik w edytorze przed ponownym uruchomieniem. Inne polecenia nadal
+mogą odtworzyć domyślną konfigurację po wykonaniu kopii uszkodzonego pliku.
+
+Jeśli klucz `mcp` nie jest tabelą, serwer nie startuje, a `pdf2md config set` i okno
+Ustawienia nie nadpisują pliku. Zmiana motywu w GUI działa wtedy tylko do zamknięcia
+programu. Jeśli w pliku jest nagłówek `[[mcp]]`, popraw go na `[mcp]`.
+
+### Adres usługi, limit czasu i zapis wyników
+
 - Adres wskazuje usługę, bez danych logowania, parametrów i fragmentu. Jeśli wymaga ona
   tokenu, przekaż procesowi MCP `PDF2MD_API_TOKEN` o wartości zgodnej z `PDF2MD_SERVE_TOKEN`
   usługi. `PDF2MD_API_URL` i `PDF2MD_API_TOKEN` mają pierwszeństwo przed plikiem. Token

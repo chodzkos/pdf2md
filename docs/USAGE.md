@@ -13,6 +13,10 @@ przygotowana pod telefon.
 
 Klient MCP uruchamia `pdf2md mcp` przez stdio. Narzędzia pozwalają sprawdzić PDF, wybrać silnik,
 wysłać dokument do kolejki i pobrać wynik bez czekania na konwersję w jednym wywołaniu.
+Limit czasu w sekundach, długość podglądu i katalog wyników ustawisz odpowiednio przez
+`PDF2MD_MCP_TIMEOUT`, `PDF2MD_MCP_PREVIEW_CHARS` i `PDF2MD_MCP_OUTPUT_DIR`.
+Nazwy bez `PDF2MD_` są ignorowane. Błędne ustawienia MCP nie blokują konwersji z CLI.
+Przy błędzie składni w `config.toml` polecenie `pdf2md mcp` zgłasza błąd i nie zmienia pliku.
 [Konfiguracja i przykładowa kolejność wywołań](MCP.md).
 
 ## PDF z warstwą tekstu (CLI)

@@ -15,6 +15,9 @@ from __future__ import annotations
 from collections.abc import Iterator, MutableMapping
 from typing import Any
 
+from loguru import logger
+from pydantic import ValidationError
+
 from pdf2md.core.config import get_settings, update_settings
 
 _THEME_KEY = "theme"
@@ -32,7 +35,13 @@ class SettingsMapping(MutableMapping[str, Any]):
     def __setitem__(self, key: str, value: Any) -> None:
         if key != _THEME_KEY:
             raise KeyError(f"{_ONLY_THEME_MSG}, nie {key!r}")
-        update_settings({_THEME_KEY: value})
+        try:
+            update_settings({_THEME_KEY: value})
+        except ValidationError as exc:
+            # Tylko zła struktura [mcp] (np. `[[mcp]]`): plik zostaje, motyw działa w pamięci.
+            if [err["loc"] for err in exc.errors(include_input=False)] != [("mcp",)]:
+                raise
+            logger.warning("Zmiana motywu nie została zapisana. Popraw sekcję [mcp] w config.toml.")
 
     def __delitem__(self, key: str) -> None:
         raise KeyError(f"{_ONLY_THEME_MSG}; usuwanie nie jest wspierane")

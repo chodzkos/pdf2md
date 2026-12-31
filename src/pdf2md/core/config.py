@@ -391,13 +391,25 @@ def _source_origin(source: PydanticBaseSettingsSource) -> str:
     return "config.toml"
 
 
-def _load_toml_flat(*, repair: bool = True) -> dict[str, Any]:
+def _load_toml_flat(*, repair: bool = True, require_mcp_table: bool = False) -> dict[str, Any]:
     """Wczytuje TOML i spłaszcza sekcje do płaskiego słownika dla pydantic-settings.
 
     Klucze usuniętego silnika (jego sekcja i jego klucze w dowolnej sekcji) są pomijane
     z jednorazowym ostrzeżeniem; odczyt nigdy nie przepisuje pliku.
+
+    Z `require_mcp_table` (start `pdf2md mcp` i zapis) obecny klucz `mcp`, który nie jest tabelą
+    (np. `[[mcp]]`), zgłasza `ValidationError` bez wartości — spłaszczanie by go pominęło.
     """
     data = _ensure_config_file(repair=repair)
+    if require_mcp_table and not isinstance(data.get("mcp", {}), dict):
+        error = ValueError(
+            "użyj sekcji [mcp] w config.toml zamiast tablicy lub pojedynczej wartości"
+        )
+        raise ValidationError.from_exception_data(
+            "Settings",
+            [{"type": "value_error", "loc": ("mcp",), "input": None, "ctx": {"error": error}}],
+            hide_input=True,
+        )
     flat: dict[str, Any] = {}
     legacy: set[str] = set()
     for section_name, section in data.items():
@@ -962,7 +974,8 @@ class DotEnvEncodingError(UnicodeError):
 
 def _load_settings(*, repair: bool) -> Settings:
     # Poza try: UnicodeDecodeError z config.toml ma zostać błędem config.toml.
-    toml_values = _load_toml_flat(repair=repair)
+    # Bez naprawy czyta tylko `pdf2md mcp` — i tylko on wymaga tabeli [mcp].
+    toml_values = _load_toml_flat(repair=repair, require_mcp_table=not repair)
     env_file = _resolve_env_file()
     try:
         # _env_file to udokumentowany kwarg pydantic-settings (override ścieżki .env), którego
@@ -1038,7 +1051,7 @@ def update_settings(changes: Mapping[str, Any]) -> Settings:
     unknown = set(changes) - _public_fields()
     if unknown:
         raise KeyError(f"Nieznane pola konfiguracji: {', '.join(sorted(unknown))}")
-    stored = _load_toml_flat()
+    stored = _load_toml_flat(require_mcp_table=True)  # zła struktura [mcp]: błąd, plik zostaje
     if "mineru_tier" in changes:
         stored.pop(MINERU_TIER_ALIAS, None)  # jawna wartość zastępuje starą nazwę z pliku
     kept = {name: stored.pop(name) for name in _invalid_mcp(stored) if name not in changes}

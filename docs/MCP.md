@@ -49,6 +49,10 @@ Gdy `config.toml` zawiera błąd składni w dowolnej sekcji, serwer nie uruchami
 nadpisuje pliku. Popraw plik w edytorze przed ponownym uruchomieniem. Inne polecenia nadal
 mogą odtworzyć domyślną konfigurację po wykonaniu kopii uszkodzonego pliku.
 
+Jeśli klucz `mcp` nie jest tabelą, serwer nie startuje, a `pdf2md config set` i okno
+Ustawienia nie nadpisują pliku. Zmiana motywu w GUI działa wtedy tylko do zamknięcia
+programu. Jeśli w pliku jest nagłówek `[[mcp]]`, popraw go na `[mcp]`.
+
 ### Adres usługi, limit czasu i zapis wyników
 
 - Adres wskazuje usługę, bez danych logowania, parametrów i fragmentu. Jeśli wymaga ona

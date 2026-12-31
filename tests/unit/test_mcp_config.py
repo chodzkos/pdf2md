@@ -26,6 +26,10 @@ NEW_NAMES = tuple(f"PDF2MD_{name}" for name in OLD_NAMES)
 MCP_FIELDS = ("mcp_timeout", "mcp_preview_chars", "mcp_output_dir")
 #: Nieprawidłowy TOML (`\U` bez ośmiu cyfr) poza sekcją [mcp].
 BROKEN = b'[conversion]\ndefault_output_dir = "C:\\Users"\n\n[mcp]\nmcp_timeout = 5.0\n'
+#: Fikcyjny znacznik wartości (nie sekret): nie może trafić do komunikatu błędu.
+MCP_ARRAY_MARKER = "znacznik-wartosci-178"
+#: Poprawny TOML, ale `[[mcp]]` to tablica tabel, a nie sekcja `[mcp]`.
+MCP_ARRAY = f'[[mcp]]\nmcp_timeout = 30\nmcp_output_dir = "/{MCP_ARRAY_MARKER}"\n'
 
 
 class FakeEngine(ConversionEngine):
@@ -321,6 +325,29 @@ def test_config_set_naprawia_zla_wartosc_w_pliku(cfg: Path, server: list[Setting
 
     assert result.exit_code == 0, result.output
     assert server[0].mcp_timeout == 4.0
+
+
+def test_mcp_jako_tablica_tabel_zatrzymuje_tylko_mcp(cfg: Path, server: list[Settings]) -> None:
+    before = _write(cfg, MCP_ARRAY)
+
+    shown = _run("config", "show")
+    assert shown.exit_code == 0, shown.output
+    result = _run("mcp")
+
+    _assert_mcp_refused(result, server)
+    assert "config.toml" in result.stderr and "[mcp]" in result.stderr
+    assert MCP_ARRAY_MARKER not in result.stderr
+    assert cfg.read_bytes() == before
+
+
+def test_config_set_odmawia_zapisu_gdy_mcp_jest_tablica_tabel(cfg: Path) -> None:
+    before = _write(cfg, MCP_ARRAY)
+
+    result = _run("config", "set", "theme", "dark")
+
+    assert result.exit_code != 0, result.output
+    assert "[mcp]" in result.output
+    assert cfg.read_bytes() == before
 
 
 # ── Uszkodzony config.toml ───────────────────────────────────────────────────

@@ -71,3 +71,22 @@ def test_iter_and_len_expose_only_theme(isolated_config: Path) -> None:
 def test_delitem_raises(isolated_config: Path) -> None:
     with pytest.raises(KeyError):
         del SettingsMapping()["theme"]
+
+
+def test_theme_assignment_with_mcp_array_does_not_raise_or_touch_file(
+    isolated_config: Path,
+) -> None:
+    """#173: `[[mcp]]` w config.toml nie może wywrócić startu GUI ani zmienić pliku.
+
+    ThemeManager.apply przy starcie odczytuje motyw i przypisuje go z powrotem; odmowa zapisu
+    (`ValidationError` z loc=("mcp",) z `update_settings`) nie może wyjść poza most.
+    """
+    content = b"[[mcp]]\nmcp_timeout = 30\n"
+    isolated_config.parent.mkdir(parents=True)
+    isolated_config.write_bytes(content)
+    mapping = SettingsMapping()
+
+    mapping["theme"] = mapping["theme"]  # jak ThemeManager.apply przy starcie
+    mapping["theme"] = "dark"
+
+    assert isolated_config.read_bytes() == content

@@ -6,6 +6,8 @@ Bez sieci, usług i prawdziwego zegara: czas, środowisko i odpowiedź ComfyUI s
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import sys
 import urllib.request
 from datetime import datetime
 from http.client import HTTPMessage
@@ -285,3 +287,69 @@ def test_skill_ma_naglowek_zgodny_z_hermesem() -> None:
     assert {"version", "author", "license", "platforms"} <= fields.keys()
     assert fields["metadata"]["hermes"]["tags"]
     assert body.strip()
+
+
+SERVER_DOC = ROOT / "docs" / "SERVER.md"
+BASH = Path("/bin/bash")
+FAKE_TOKEN = "atrapa-tokenu-" + "0123456789abcdef" * 2
+HEALTHY = '{"status":"ok","worker_running":true}'
+
+# Atrapa curl (prawdziwy nie jest uruchamiany): rozpoznaje wywołanie po argumentach.
+CURL_STUB = """
+curl() {
+    local header
+    if [[ $* == *'-H @-'* ]]; then
+        read -r header
+        [[ $header == "Authorization: Bearer $FAKE_TOKEN" ]] || return 22
+        printf '%s' "$FAKE_BODY"
+        return "$FAKE_AUTH_RC"
+    fi
+    [[ $* == *'%{http_code}'* ]] || return 2
+    printf '%s' "$FAKE_ANON_CODE"
+}
+"""
+
+
+def _step(number: int) -> str:
+    text = SERVER_DOC.read_text(encoding="utf-8")
+    return text.split(f"\n## {number}. ", 1)[1].split("\n## ", 1)[0]
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not BASH.is_file(), reason="wymaga Linuksa i bash"
+)
+@pytest.mark.parametrize(
+    "body, auth_rc, anon_code, ok",
+    [
+        (HEALTHY, 0, "401", True),
+        (HEALTHY, 0, "200", False),
+        (HEALTHY, 0, "403", False),
+        ('{"status":"ok","worker_running":false}', 0, "401", False),
+        (HEALTHY, 7, "401", False),
+    ],
+)
+def test_sprawdzenie_health_z_kroku_5_konczy_sie_bledem_gdy_cos_nie_gra(
+    body: str, auth_rc: int, anon_code: str, ok: bool
+) -> None:
+    block = _step(5).split("```bash\n", 1)[1].split("\n```", 1)[0]
+    env = {"FAKE_BODY": body, "FAKE_AUTH_RC": str(auth_rc), "FAKE_ANON_CODE": anon_code}
+    result = subprocess.run(
+        [str(BASH), "-c", CURL_STUB + block],
+        input=FAKE_TOKEN + "\n",
+        env={"PATH": "/nonexistent", "FAKE_TOKEN": FAKE_TOKEN, **env},
+        capture_output=True,
+        encoding="utf-8",
+        timeout=10,
+        check=False,
+    )
+    assert (result.returncode == 0) is ok, result.stderr
+    assert bool(result.stdout.strip()) is ok
+    assert FAKE_TOKEN not in result.stdout + result.stderr
+
+
+def test_cofniecie_z_kroku_9_nie_startuje_przed_przywroceniem_kopii() -> None:
+    _, first, between, second = _step(9).split("```", 4)[:4]
+    assert first.rstrip().rsplit("\n", 1)[-1].startswith("sudo ln ")
+    assert "start" not in first
+    assert "daemon-reload" in second and "systemctl start" in second
+    assert "/var/lib/pdf2md" in between and "kopii z kroku 8" in between

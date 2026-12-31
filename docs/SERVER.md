@@ -136,16 +136,26 @@ sudo systemctl enable --now pdf2md
 systemctl status pdf2md
 ```
 
-Sprawdzenie (Bash, bez śledzenia poleceń, oczekuj `worker_running: true` i bez tokenu `401`):
+Sprawdzenie (Bash, bez śledzenia poleceń). Blok wymaga odpowiedzi z tokenem, w której
+`worker_running` to `true`, oraz kodu `401` bez tokenu:
 
 ```bash
 (
+set -euo pipefail
 set +x
 read -rs -p 'Token API: ' sekret
-printf 'Authorization: Bearer %s\n' "$sekret" | curl -q --noproxy '*' -fsS -H @- http://127.0.0.1:8642/api/health
-curl -q --noproxy '*' -sS -o /dev/null -w '\n%{http_code}\n' http://127.0.0.1:8642/api/health
+printf 'Authorization: Bearer %s\n' "$sekret" \
+    | curl -q --noproxy '*' -fsS -H @- http://127.0.0.1:8642/api/health \
+    | /usr/bin/python3 -I -c 'import json, sys
+sys.exit(0 if json.load(sys.stdin).get("worker_running") is True else 1)'
+kod="$(curl -q --noproxy '*' -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8642/api/health)"
+test "$kod" = 401
+printf '\nUsługa działa: wykonawca pracuje, a żądanie bez tokenu dostaje 401.\n'
 )
 ```
+
+Każdy błąd przerywa blok z kodem różnym od zera; komunikat o powodzeniu pojawia się tylko
+na końcu. Jeśli go nie ma, nie przechodź do kroku 6 — sprawdź dziennik i token.
 
 Dziennik: `journalctl -u pdf2md`. Zmiany w jednostce rób przez `sudo systemctl edit pdf2md`
 (osobny plik), nie w kopii wzoru.
@@ -272,14 +282,19 @@ Do poprzedniego wydania:
 ```sh
 sudo systemctl stop pdf2md
 sudo ln -sfn "releases/<poprzednia-wersja>" /opt/pdf2md/current
-# Przywróć także poprzednią jednostkę, nadpisania i plik środowiska, jeżeli się zmieniły.
+```
+
+Usługa pozostaje zatrzymana. Przywróć poprzednią jednostkę, jej nadpisania i plik
+środowiska, jeżeli się zmieniły. Jeśli starsza wersja nie obsługuje nowej bazy, **przed jej
+uruchomieniem** odłóż obecny katalog `/var/lib/pdf2md` i przywróć w jego miejsce cały katalog
+z kopii z kroku 8. Nie mieszaj baz i plików wyników. Zadania dodane po wykonaniu kopii nie
+będą w niej widoczne. Dopiero potem:
+
+```sh
 sudo systemctl daemon-reload
 sudo systemctl start pdf2md
 ```
 
-Jeśli starsza wersja nie obsługuje nowej bazy, **przed jej uruchomieniem**, przy zatrzymanej
-usłudze, odłóż obecny katalog danych i przywróć w jego miejsce całą kopię z kroku 8. Nie
-mieszaj baz i plików wyników. Zadania dodane po wykonaniu kopii nie będą w niej widoczne.
 Uruchom ponownie klienta MCP i sprawdź usługę jak w krokach 5–7.
 
 Jeśli wycofujesz całe wdrożenie, usuń tylko własne przekierowanie Tailscale Serve (sprawdź

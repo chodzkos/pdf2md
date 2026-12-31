@@ -38,10 +38,10 @@ lub liczbę stron, zakończ po `inspect`. Brak narzędzi MCP zgłoś operatorowi
    i zaufana, wstrzymaj wysyłkę i poproś o potwierdzenie. Domyślnie zostaw `engine="auto"`.
    Odpowiedź z polem `id` oznacza przyjęcie do kolejki, nie wynik. **Jedno wywołanie na
    dokument.**
-3. `mcp_pdf2md_job_status(job_id=<id>)` — powtarzaj z przerwami, aż `finished` będzie `true`:
-   co kilka sekund dla PDF z tekstem, co 30–60 s dla skanów i ciężkich silników. Nie
-   odpytuj w ciasnej pętli. Przy dłuższym oczekiwaniu przekaż `id` i stan użytkownikowi;
-   kolejne sprawdzenie zacznij od `job_status` z tym samym `id`.
+3. `mcp_pdf2md_job_status(job_id=<id>)` — powtarzaj, aż `finished` będzie `true`:
+   co kilka sekund dla PDF z tekstem, co 30–60 s dla skanów i ciężkich silników. Zachowaj
+   przerwę między kolejnymi sprawdzeniami stanu. Przy dłuższym oczekiwaniu przekaż `id`
+   i stan użytkownikowi; kolejne sprawdzenie zacznij od `job_status` z tym samym `id`.
 4. Gdy `state` to `done`: `mcp_pdf2md_job_result(job_id=<id>, max_chars=0)`. Pole `path`
    wskazuje pełny plik na komputerze procesu MCP. Wybieraj tylko formaty z `results`.
 5. Podaj ścieżkę lub skopiuj wynik w miejsce wskazane przez użytkownika bez nadpisywania

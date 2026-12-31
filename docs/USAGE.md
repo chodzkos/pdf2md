@@ -127,6 +127,11 @@ pdf2md convert FILES... [OPTIONS]
 Kody wyjscia: `0` — wszystkie pliki udane, `1` — co najmniej jeden plik nieudany (takze pusty
 wynik), `2` — blad uzycia. Pelna lista kodow: [Kody wyjscia i kody bledow](#kody-wyjscia-i-kody-bledow).
 
+**Kolizja nazw (`usage_error`).** Jesli dwa pliki mialyby ten sam wynik, np. `x/r.pdf` i `y/r.pdf`
+przy `--output-dir out` lub `-o out`, albo `skan.pdf` i `skan.jpg` obok siebie, `convert` wymienia
+oba pliki i konczy sie kodem `2` przed pierwsza konwersja. Zmien nazwe jednego z plikow albo
+wybierz osobne katalogi wynikowe. Ponowienie konwersji jednego pliku nadal zastepuje jego wynik.
+
 **Pusty wynik (`empty_output`).** Jesli silnik zwroci pusty Markdown (`markdown.strip() == ""`) —
 typowo skan bez warstwy tekstowej przetwarzany silnikiem bez OCR — plik jest liczony jako
 **nieudany**: wynik nie jest zapisywany (istniejacy plik wyjsciowy nie jest nadpisywany), obrazy
@@ -575,7 +580,7 @@ Kody w `error.code` na poziomie koperty:
 
 | `error.code` | Kod wyjscia | Kiedy |
 |---|---|---|
-| `usage_error` | 2 | Blad skladni wywolania: brak argumentu, nieznana opcja/komenda, zla wartosc opcji, `--output` razem z `--output-dir`. |
+| `usage_error` | 2 | Brak argumentu, nieznana opcja/komenda, zla wartosc opcji, `--output` razem z `--output-dir` lub kolizja nazw wynikow `convert`. |
 | `file_not_found` | 2 | Plik wejsciowy nie istnieje. |
 | `no_input_files` | 2 | Wzorzec plikow nie pasuje do zadnego pliku. |
 | `unsupported_input` | 2 | Format wejscia inny niz PDF/JPG/PNG/TIFF. |

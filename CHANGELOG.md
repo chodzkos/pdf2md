@@ -134,7 +134,10 @@
   `pdf2md convert r1.pdf 'z/*.pdf'` odczytuje listę plików w `z` tylko raz, więc utrata prawa do listowania po odczycie nie powoduje pominięcia plików. Jeśli odczyt się nie powiedzie, polecenie zwraca `io_error` przed konwersją `r1.pdf`. Brak katalogu lub dopasowań nie przerywa konwersji pozostałych plików.
   Wzorzec `z/*/x.pdf` bez dopasowań nie blokuje konwersji, nawet gdy `z` jest niedostępny. Zbyt długa nazwa katalogu we wzorcu również oznacza brak dopasowań.
   W Windows `convert` rozwija wzorce tylko w ścieżkach wejściowych, nie w wartościach opcji takich jak `-o` i `--output-dir`. Rekursywne `**` działa jak dotąd tylko przy domyślnym rozwijaniu argumentów z `sys.argv`.
-  W Windows `convert` sortuje teraz dopasowania każdego wzorca według ścieżki. Jeśli kilka plików trafia pod tę samą nazwę w `--output-dir`, może to zmienić, który wynik zostanie nadpisany.
+  W Windows `convert` sortuje teraz dopasowania każdego wzorca według ścieżki.
+
+- **CLI: `pdf2md convert` wykrywa kolizje nazw wynikowych (#153).** Gdy dwa wejścia trafiłyby do jednego pliku (np. `x/r.pdf` i `y/r.pdf` przy `--output-dir out` lub `-o out`, albo `skan.pdf` i `skan.jpg` w tym samym katalogu), polecenie wymienia oba wejścia i wynik, po czym kończy się bez zapisu (`usage_error`, kod 2), także z `--dry-run`. W Windows porównanie ignoruje wielkość liter według reguł systemu (`ß` i `ss` to różne nazwy), w macOS także postać Unicode (NFC/NFD). Ponowna konwersja pojedynczego pliku nadal zastępuje jego poprzedni wynik.
+  `convert` sprawdza ścieżki przed wczytaniem konfiguracji i wyborem silnika. Błędy ścieżek mają pierwszeństwo także wtedy, gdy konfiguracja jest niepoprawna. W takim przypadku program nie tworzy katalogu `logs/` ani domyślnego pliku konfiguracji. Klucze API i hasło `--password` (także bez `--json`) są maskowane w komunikatach błędów ścieżek, a przy `--json` także w błędach opcji odrzuconych przez parser (np. niepoprawna wartość `--llm`) — na stderr i w dokumencie JSON.
 
 - **CLI: `pdf2md config edit` w Windows (#146).** Polecenie zachowuje ukośniki wsteczne w ścieżce edytora ze zmiennej `EDITOR`, także bez cudzysłowów (np. `C:\Tools\edytor.exe --wait`).
 

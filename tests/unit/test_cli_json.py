@@ -582,6 +582,30 @@ def windows_argv(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize(
+    ("command", "param"),
+    [("scan", "pdf"), ("compare", "file"), ("forms", "file"), ("ocr-pdf", "input_pdf")],
+)
+@pytest.mark.parametrize("prefix", [[], ["--"]])
+def test_windows_single_file_preserves_brackets(
+    env: Path, monkeypatch: pytest.MonkeyPatch, command: str, param: str, prefix: list[str]
+) -> None:
+    folder = env / "docs"
+    folder.mkdir()
+    pdf = _copy(TEXT_PDF, folder / "r[1].pdf")
+    _copy(TEXT_PDF, folder / "r1.pdf")
+    monkeypatch.setenv("HOME", str(env))
+    monkeypatch.setenv("USERPROFILE", str(env))
+    monkeypatch.setenv("PDF_DIR", folder.name)
+    options = ["-o", "out.pdf"] if command == "ocr-pdf" else []
+    monkeypatch.setattr("sys.argv", ["pdf2md", *prefix, command, "~/$PDF_DIR/r[1].pdf", *options])
+    # Sprawdź argument po parsowaniu przez Click, bez uruchamiania silników.
+    monkeypatch.setattr(cli.commands[command], "callback", lambda **kwargs: Path(kwargs[param]))
+
+    assert cli(standalone_mode=False) == pdf
+
+
+@pytest.mark.usefixtures("windows_argv")
 @pytest.mark.parametrize("command", [["convert"], ["--", "convert"]])
 def test_convert_windows_argv_preserves_brackets(
     env: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]

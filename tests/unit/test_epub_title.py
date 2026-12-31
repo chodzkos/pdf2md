@@ -23,7 +23,9 @@ def _title(path: Path) -> str:
     [
         (SPECIAL, SPECIAL),
         ("  Pan \n Tadeusz\t", "Pan Tadeusz"),
+        ("  Raport  nr\N{NO-BREAK SPACE}12  ", "  Raport  nr\N{NO-BREAK SPACE}12  "),
         (" \t\n ", "Moja książka"),
+        ("\N{NO-BREAK SPACE}\N{NO-BREAK SPACE}", "Moja książka"),
         (None, "Moja książka"),
     ],
 )

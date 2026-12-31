@@ -343,6 +343,22 @@ def test_convert_epub_title_comes_from_input_metadata_or_input_name(
     assert_epub_title(output, expected, heading)
 
 
+def test_convert_native_epub_title_keeps_inner_whitespace_and_zwj(
+    cli_test_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#176: Native nie normalizuje tytułu — dwie spacje, NBSP i ZWJ zostają bez zmian."""
+    pytest.importorskip("ebooklib")
+    pytest.importorskip("markdown_it")
+    title = "Raport  nr\N{NO-BREAK SPACE}12: 👩\N{ZERO WIDTH JOINER}🔬"
+    source, output = cli_test_env / "wejście.pdf", cli_test_env / "wynik.epub"
+    source.write_bytes(pdf_bytes(title))
+
+    convert_to_epub(monkeypatch, source, output, "native")
+
+    assert_epub_title(output, title, "h2")
+
+
 def test_convert_profile_applies_conversion_preset(
     cli_test_env: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -934,6 +934,173 @@ def test_convert_same_output_through_directory_symlink(
     assert sorted(path.name for path in (env / "x").iterdir()) == ["r.jpg", "r.pdf"]
 
 
+POSIX_SYMLINKS = pytest.mark.skipif(os.name != "posix", reason="Wymaga dowiązań i trybów POSIX")
+
+
+@POSIX_SYMLINKS
+@pytest.mark.parametrize("target_name", ["publikacja.md", "publikacja.txt"])
+def test_convert_output_symlink_updates_target_and_keeps_link(
+    env: Path, monkeypatch: pytest.MonkeyPatch, target_name: str
+) -> None:
+    """-o wskazuje dowiązanie: nowa treść trafia do pliku docelowego, dowiązanie zostaje (#172)."""
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    target = env / target_name
+    target.write_text("STARA\n", encoding="utf-8")
+    target.chmod(0o640)
+    link = env / "wynik.md"
+    link.symlink_to(target_name)  # dowiązanie względne
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+
+    with target.open("rb") as previous:
+        result = _run("convert", str(pdf), "-e", "atrapa", "-o", str(link), "--json")
+        assert previous.read() == b"STARA\n"  # atomowa podmiana, nie zapis w miejscu
+
+    assert result.exit_code == 0, result.stderr
+    (entry,) = _payload(result)["data"]["files"]
+    assert entry["status"] == "ok"
+    assert entry["output"] == str(link)  # użytkownik widzi podaną ścieżkę
+    assert link.is_symlink()
+    assert os.readlink(link) == target_name
+    # Format według podanej nazwy (.md), także gdy cel ma inne rozszerzenie.
+    assert target.read_text(encoding="utf-8") == "# Tytuł\n\ntekst\n"
+    assert target.stat().st_mode & 0o777 == 0o640
+    assert not list(env.glob(".pdf2md_stage_*"))
+
+
+@POSIX_SYMLINKS
+def test_convert_output_symlink_epub_is_atomic(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    target = env / "publikacja.bin"
+    target.write_bytes(b"STARA")
+    link = env / "wynik.epub"
+    link.symlink_to(target.name)
+    _use_engines(monkeypatch, FakeEngine("Atrapa"))
+
+    def export(markdown: str, path: Path, *, source_dir: Path) -> Path:
+        # Zewnętrzny eksporter rozpoznaje format po nazwie i sam nie zapisuje atomowo.
+        assert path.suffix == ".epub"
+        path.write_bytes(b"EPUB")
+        return path
+
+    monkeypatch.setattr(
+        "pdf2md.cli.main.build_epub_exporter", lambda _: SimpleNamespace(export=export)
+    )
+    with target.open("rb") as previous:
+        result = _run("convert", str(pdf), "-e", "atrapa", "-o", str(link), "--json")
+        assert previous.read() == b"STARA"
+
+    assert result.exit_code == 0, result.stderr
+    assert link.is_symlink()
+    assert target.read_bytes() == b"EPUB"
+
+
+@POSIX_SYMLINKS
+@pytest.mark.parametrize("target_name", ["publikacja.md", "nowy/publikacja.md"])
+def test_convert_output_broken_symlink_creates_target(
+    env: Path, monkeypatch: pytest.MonkeyPatch, target_name: str
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    link = env / "wynik.md"
+    link.symlink_to(target_name)
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+
+    result = _run("convert", str(pdf), "-e", "atrapa", "-o", str(link), "--json")
+
+    assert result.exit_code == 0, result.stderr
+    assert _payload(result)["data"]["files"][0]["output"] == str(link)
+    assert link.is_symlink()
+    assert os.readlink(link) == target_name
+    assert (env / target_name).read_text(encoding="utf-8") == "# Tytuł\n\ntekst\n"
+
+
+@POSIX_SYMLINKS
+@pytest.mark.parametrize("dry_run", [False, True], ids=["convert", "dry-run"])
+def test_convert_same_output_through_file_symlink_is_usage_error(
+    env: Path, monkeypatch: pytest.MonkeyPatch, dry_run: bool
+) -> None:
+    first = _copy(TEXT_PDF, env / "a.pdf")
+    second = _copy(TEXT_PDF, env / "b.pdf")
+    out_dir = env / "out"
+    out_dir.mkdir()
+    (out_dir / "b.md").write_text("stary wynik", encoding="utf-8")
+    (out_dir / "a.md").symlink_to("b.md")
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    args = ["convert", str(first), str(second), "-e", "atrapa", "-o", str(out_dir), "--json"]
+    if dry_run:
+        args.append("--dry-run")
+
+    result = _run(*args)
+
+    _assert_output_collision(result, engine, first, second, out_dir / "b.md")
+    assert os.readlink(out_dir / "a.md") == "b.md"
+    assert (out_dir / "b.md").read_text(encoding="utf-8") == "stary wynik"
+    assert sorted(path.name for path in out_dir.iterdir()) == ["a.md", "b.md"]
+
+
+@POSIX_SYMLINKS
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+def test_convert_output_symlink_to_input_is_usage_error(
+    env: Path, monkeypatch: pytest.MonkeyPatch, batch: bool
+) -> None:
+    """Dowiązanie wyniku prowadzące do wejściowego PDF-a nie może go zniszczyć."""
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    original = pdf.read_bytes()
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    if batch:
+        other = _copy(TEXT_PDF, env / "b.pdf")
+        out_dir = env / "out"
+        out_dir.mkdir()
+        link = out_dir / "b.md"
+        link.symlink_to("../a.pdf")
+        args = ["convert", str(pdf), str(other), "-e", "atrapa", "-o", str(out_dir), "--json"]
+    else:
+        link = env / "wynik.md"
+        link.symlink_to("a.pdf")
+        args = ["convert", str(pdf), "-e", "atrapa", "-o", str(link), "--json"]
+
+    result = _run(*args)
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["error"]["code"] == "usage_error"
+    assert str(pdf) in payload["error"]["message"]
+    assert engine.calls == []
+    assert pdf.read_bytes() == original
+    assert link.is_symlink()
+    assert not list(env.rglob("a.md"))
+
+
+@POSIX_SYMLINKS
+@pytest.mark.parametrize("chain", [False, True], ids=["self", "chain"])
+def test_convert_output_symlink_loop_is_usage_error(
+    env: Path, monkeypatch: pytest.MonkeyPatch, chain: bool
+) -> None:
+    pdf = _copy(TEXT_PDF, env / "a.pdf")
+    link = env / "wynik.md"
+    if chain:
+        link.symlink_to("drugi.md")
+        (env / "drugi.md").symlink_to("wynik.md")
+    else:
+        link.symlink_to("wynik.md")
+    links = {path.name: os.readlink(path) for path in env.iterdir() if path.is_symlink()}
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+
+    result = _run("convert", str(pdf), "-e", "atrapa", "-o", str(link), "--json")
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["error"]["code"] == "usage_error"
+    assert str(link) in payload["error"]["message"]
+    assert engine.calls == []
+    assert {path.name: os.readlink(path) for path in env.iterdir() if path.is_symlink()} == links
+    assert sorted(path.name for path in env.iterdir()) == sorted(["a.pdf", *links])
+
+
 @pytest.mark.parametrize(
     ("system", "first_name", "second_name", "collides"),
     [

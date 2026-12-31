@@ -93,7 +93,13 @@ from pdf2md.core.retired_engines import (
     retired_engine_notice,
     retired_engine_replacement,
 )
-from pdf2md.core.staging import SAME_FILE_MESSAGE, StagedOutput, commit_output, same_file
+from pdf2md.core.staging import (
+    SAME_FILE_MESSAGE,
+    StagedOutput,
+    atomic_write_file,
+    commit_output,
+    same_file,
+)
 from pdf2md.detection.dependencies import check_all
 from pdf2md.detection.hardware import HardwareInfo, detect_hardware, is_compute_cap_too_old
 from pdf2md.detection.pdf_type import detect_pdf_type
@@ -366,15 +372,46 @@ def _resolve_output_paths(
     return {path: path.with_suffix(".md") for path in files}
 
 
-def _reject_output_collisions(output_paths: dict[Path, Path]) -> None:
+def _resolve_output_symlinks(output_paths: dict[Path, Path]) -> dict[Path, Path]:
+    """Rzeczywiste cele zapisu dla wyników podanych jako dowiązanie symboliczne.
+
+    Zwraca tylko wpisy, w których wynik jest dowiązaniem: zapis idzie do pliku, na który
+    ono wskazuje (także jeszcze nieistniejącego), a samo dowiązanie zostaje.
+    """
+    real_paths: dict[Path, Path] = {}
+    for source, target in output_paths.items():
+        if not os.path.islink(target):
+            continue
+        try:
+            real = Path(os.path.realpath(target, strict=True))
+        except FileNotFoundError:
+            # Zerwane dowiązanie: plik docelowy powstanie przy zapisie.
+            real = Path(os.path.realpath(target))
+        except OSError:
+            # Pętla dowiązań (albo cel nie do odczytania): nie ma pliku, który można zapisać.
+            raise CliUsageError(
+                f"Nie można ustalić pliku wynikowego: {target} to dowiązanie zapętlone albo "
+                "niedostępne. Podaj inną ścieżkę wyjściową.",
+                "usage_error",
+            ) from None
+        if real.exists() and not real.is_file():
+            raise CliUsageError(f"Dowiązanie {target} nie wskazuje zwykłego pliku.", "usage_error")
+        for candidate in output_paths:
+            if same_file(candidate, real):
+                raise CliUsageError(SAME_FILE_MESSAGE.format(path=candidate), "usage_error")
+        real_paths[source] = real
+    return real_paths
+
+
+def _reject_output_collisions(output_paths: dict[Path, Path], real_paths: dict[Path, Path]) -> None:
     """Dwa wejścia nie mogą trafić do jednego pliku wynikowego."""
     if len(output_paths) < 2:
         return
     system = platform.system()
     owners: dict[str, Path] = {}
     for source, target in output_paths.items():
-        # os.replace podmienia ostatni człon, więc rozwijamy dowiązania tylko w katalogu.
-        key = os.path.join(os.path.realpath(target.parent), target.name)
+        # Dla dowiązania porównujemy ten sam cel, który dostanie eksporter.
+        key = str(real_paths[source]) if source in real_paths else os.path.realpath(target)
         # Normalizowany jest tylko klucz porównania; ścieżki zostają dosłowne.
         if system == "Darwin":
             # macOS domyślnie utożsamia wielkość liter i postać Unicode (NFC/NFD).
@@ -953,14 +990,33 @@ def _print_comparison(
         out.print(f"[dim]Pominięto (niedostępne): {', '.join(unavailable)}[/]")
 
 
-def _export_result(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+def _export_result(
+    markdown: str,
+    output_path: Path,
+    epub_backend: str = "pandoc",
+    real_path: Path | None = None,
+) -> Path:
+    """Zapisuje wynik; ``real_path`` to cel dowiązania podanego jako ``output_path``.
+
+    Format wynika z podanej nazwy, zapis (atomowy, obok rzeczywistego pliku) idzie do
+    ``real_path``, a zwracana jest ścieżka podana przez użytkownika.
+    """
     if output_path.suffix.lower() == ".epub":
-        # Obrazy inline leżą obok wyniku — wskaż katalog źródłowy, żeby temp .md
-        # nie trafił do /tmp i względne referencje ![](obraz.png) się rozwiązały.
-        return build_epub_exporter(epub_backend).export(
-            markdown, output_path, source_dir=output_path.parent
-        )
-    return MarkdownExporter().export(markdown, output_path)
+        exporter = build_epub_exporter(epub_backend)
+        if real_path is None:
+            return exporter.export(markdown, output_path, source_dir=output_path.parent)
+
+        def write_epub(tmp: Path) -> None:
+            # Pandoc i Calibre wybierają format po rozszerzeniu i zapisują w miejscu.
+            epub = tmp.with_suffix(".epub")
+            exporter.export(markdown, epub, source_dir=output_path.parent)
+            if epub != tmp:
+                epub.replace(tmp)
+
+        atomic_write_file(real_path, write_epub)
+    else:
+        MarkdownExporter().export(markdown, real_path or output_path)
+    return output_path
 
 
 def _detect_os_label() -> str:
@@ -1278,7 +1334,8 @@ def convert(
         _validate_input_formats(input_files)
 
         output_paths = _resolve_output_paths(input_files, output, output_dir)
-        _reject_output_collisions(output_paths)
+        real_output_paths = _resolve_output_symlinks(output_paths)
+        _reject_output_collisions(output_paths, real_output_paths)
     except Exception as exc:
         # Ścieżka w komunikacie może zawierać klucz API. Klucze czytamy dopiero tutaj,
         # samym odczytem: bez logs/, bez tworzenia i bez walidacji configu.
@@ -1520,10 +1577,12 @@ def convert(
                         out.print(f"[cyan]Obrazy:[/] wyciągnięto {len(images)}")
                 # Jeden zestaw: obrazy silnika są publikowane tuż przed eksportem (EPUB czyta
                 # je z katalogu wyniku), a błąd eksportu wycofuje publikację.
-                exported_path = commit_output(
-                    staged,
-                    partial(_export_result, result.markdown, output_path, selected_epub_backend),
+                export = partial(
+                    _export_result, result.markdown, output_path, selected_epub_backend
                 )
+                if path in real_output_paths:
+                    export = partial(export, real_path=real_output_paths[path])
+                exported_path = commit_output(staged, export)
                 _record_history_safely(
                     input_path=path,
                     engine=selected_engine.name,

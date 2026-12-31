@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Dowiązania symboliczne w `convert` (#172).** `pdf2md convert` zachowuje dowiązanie i atomowo zastępuje wskazany plik lub tworzy go, jeśli nie istnieje. Gdy dwa wyniki wskazują ten sam plik albo dowiązanie prowadzi do pliku wejściowego lub tworzy pętlę, polecenie kończy się kodem 2 przed konwersją.
+
 - **Ostrzeżenia o nieodczytanych skanach (#183).** PyMuPDF4LLM bez OCR ostrzega także wtedy, gdy jedynym tekstem na skanie jest stopka lub numer strony u góry. Kolejka zachowuje ostrzeżenia po restarcie. API i MCP zwracają je w `warnings`, a aplikacja przeglądarkowa pokazuje je przy gotowym zadaniu. Stan `done` nadal oznacza, że można pobrać wynik.
 
 - **Walidacja profilu skanu (#170).** Poprawne `ocr.engine` nie ukrywa już błędnej nazwy w `ocr.primary`. Polecenia `scan` i `convert -e scan-pipeline` sprawdzają wszystkie trzy pola OCR (`engine`, `primary`, `secondary`). Przy nieznanej nazwie zwracają `invalid_profile` (kod 2), zanim uruchomią OCR lub nadpiszą `book.md`. Kolejność wyboru silnika pozostaje bez zmian.

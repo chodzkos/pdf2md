@@ -13,7 +13,7 @@ metadata:
 
 # pdf2md
 
-Konwersja dokumentów (PDF, PNG, JPEG, TIFF) do Markdown, EPUB, ZIP z obrazami albo PDF
+Konwersja dokumentów (PDF, PNG, JPEG, TIFF) do Markdown, EPUB (bez ilustracji), ZIP albo PDF
 z warstwą tekstu. Praca idzie przez serwer MCP `pdf2md` i kolejkę usługi `pdf2md serve`
 na tym samym komputerze. Narzędzia: `mcp_pdf2md_inspect`, `mcp_pdf2md_list_engines`,
 `mcp_pdf2md_convert_start`, `mcp_pdf2md_job_status`, `mcp_pdf2md_job_result`,
@@ -60,7 +60,8 @@ Markdownu; limit operatora może go wyłączyć całkowicie. Nie obchodź tego o
 | Użytkownik nazwał silnik | klucz z `mcp_pdf2md_list_engines`, tylko gdy `allowed` i `available` są `true` |
 | Brak OCR w `auto` | pokaż tylko dozwolone i dostępne silniki z `ocr: true`; nie wybieraj sam |
 | PDF z warstwą tekstu (przeszukiwalny) | `format="pdf"`, wejście PDF, opcjonalnie `lang`, bez `engine` |
-| Książka do czytnika | `format="epub"` (bez ilustracji); `format="zip"` daje Markdown z obrazami |
+| Książka do czytnika | `format="epub"` (bez ilustracji) |
+| Markdown z obrazami | `format="zip"`: Markdown i obrazy, jeśli silnik je zapisał; bez gwarancji ilustracji |
 
 Język OCR: `lang="pol+eng"` (domyślny usługi) albo podany przez użytkownika.
 
@@ -117,5 +118,10 @@ Zanim zgłosisz sukces, sprawdź:
 2. Plik `path` istnieje i `size_bytes` jest większe od zera.
 3. Mały wynik wielostronicowego skanu może świadczyć o brakach OCR. Zgłoś wątpliwość,
    nie obiecuj poprawności tekstu na podstawie samego stanu zadania.
-4. W odpowiedzi podaj silnik (gdy `engine` nie jest pusty) i ścieżkę wyniku.
+4. Gdy użytkownik wymaga obrazów, sprawdź lokalnie po nazwach plików w ZIP, czy są w nim
+   oczekiwane ilustracje, a gdy znasz ich liczbę — czy są wszystkie. Stan `done`, rozmiar
+   i poprawność archiwum nie wystarczają: ZIP może zawierać sam Markdown. Zgłoś braki albo
+   to, że nie da się tego sprawdzić; nie obiecuj sukcesu. Nie przekazuj przy tym treści
+   modelowi i nie otwieraj odnośników.
+5. W odpowiedzi podaj silnik (gdy `engine` nie jest pusty) i ścieżkę wyniku.
    Nie wklejaj całego dokumentu do rozmowy.

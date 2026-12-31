@@ -6,6 +6,7 @@ Bez sieci, usług i prawdziwego zegara: czas, środowisko i odpowiedź ComfyUI s
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 import urllib.request
@@ -287,6 +288,13 @@ def test_skill_ma_naglowek_zgodny_z_hermesem() -> None:
     assert {"version", "author", "license", "platforms"} <= fields.keys()
     assert fields["metadata"]["hermes"]["tags"]
     assert body.strip()
+
+
+def test_skill_kaze_sprawdzic_ilustracje_w_zip_i_zglosic_braki() -> None:
+    skill = (DEPLOY / "hermes" / "pdf2md" / "SKILL.md").read_text(encoding="utf-8")
+    section = skill.split("\n## Weryfikacja\n", 1)[1].split("\n## ", 1)[0].lower()
+    [point] = [p for p in re.split(r"\n\d+\. ", section) if "zip" in p]
+    assert all(word in point for word in ("sprawdź", "ilustracj", "zgłoś", "brak"))
 
 
 SERVER_DOC = ROOT / "docs" / "SERVER.md"

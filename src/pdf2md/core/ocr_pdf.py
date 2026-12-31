@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
-import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +27,7 @@ from typing import Any
 
 from chodzkos_detection import check_tesseract
 
-from pdf2md.core.staging import atomic_write_file
+from pdf2md.core.staging import SAME_FILE_MESSAGE, atomic_write_file, same_file
 
 #: Domyślne języki OCR (format Tesseracta).
 DEFAULT_LANG = "pol+eng"
@@ -39,11 +38,6 @@ POLISH_PACK_HINT = "sudo apt install tesseract-ocr-pol"
 
 # Nazwa danych języka Tesseracta: `pol`, `chi_sim`, `script/Latin`, `Fraktur_GT`.
 _LANG_NAME = re.compile(r"[A-Za-z0-9_]+(/[A-Za-z0-9_]+)?")
-
-_SAME_FILE = (
-    "Wyjście wskazuje ten sam plik co wejście ({path}) — także przez inny zapis ścieżki albo "
-    "dowiązanie. Podaj inną ścieżkę w -o; wejście nie zostało zmienione."
-)
 
 
 class OcrPdfError(Exception):
@@ -91,17 +85,6 @@ def parse_languages(lang: str) -> list[str]:
     return list(dict.fromkeys(parts))
 
 
-def _same_file(source: Path, target: Path) -> bool:
-    """Czy ``target`` to ten sam plik co ``source`` (ścieżka, dowiązanie symboliczne, twarde)."""
-    try:
-        if os.path.samefile(source, target):
-            return True
-    except OSError:
-        pass  # cel jeszcze nie istnieje — zostaje porównanie ścieżek
-    resolved_source, resolved_target = source.resolve(), target.resolve()
-    return os.path.normcase(resolved_source) == os.path.normcase(resolved_target)
-
-
 def _check_paths(source: Path, target: Path) -> None:
     if not source.is_file():
         message = (
@@ -110,8 +93,8 @@ def _check_paths(source: Path, target: Path) -> None:
             else f"Plik nie istnieje: {source}"
         )
         raise OcrPdfError("file_not_found", message, usage=True)
-    if _same_file(source, target):
-        raise OcrPdfError("same_file", _SAME_FILE.format(path=source), usage=True)
+    if same_file(source, target):
+        raise OcrPdfError("same_file", SAME_FILE_MESSAGE.format(path=source), usage=True)
     if target.is_dir():
         raise OcrPdfError(
             "output_is_directory",
@@ -268,8 +251,8 @@ def run_ocr_pdf(
                 "Plik wyjściowy nie został zmieniony.",
             )
         # Ostatnie sprawdzenie tuż przed podmianą: cel mógł w trakcie OCR stać się wejściem.
-        if _same_file(source, target):
-            raise OcrPdfError("same_file", _SAME_FILE.format(path=source), usage=True)
+        if same_file(source, target):
+            raise OcrPdfError("same_file", SAME_FILE_MESSAGE.format(path=source), usage=True)
 
     try:
         atomic_write_file(target, write)

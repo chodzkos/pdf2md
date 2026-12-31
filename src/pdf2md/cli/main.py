@@ -93,7 +93,7 @@ from pdf2md.core.retired_engines import (
     retired_engine_notice,
     retired_engine_replacement,
 )
-from pdf2md.core.staging import StagedOutput, commit_output
+from pdf2md.core.staging import SAME_FILE_MESSAGE, StagedOutput, commit_output, same_file
 from pdf2md.detection.dependencies import check_all
 from pdf2md.detection.hardware import HardwareInfo, detect_hardware, is_compute_cap_too_old
 from pdf2md.detection.pdf_type import detect_pdf_type
@@ -2004,6 +2004,10 @@ def forms(file: str, output_format: str, output: str | None) -> None:
         raise click.ClickException(f"Plik nie istnieje: {file}")
     if path.suffix.lower() != ".pdf":
         raise click.ClickException("Komenda forms obsługuje tylko pliki PDF.")
+    # Przed odczytem i jakimkolwiek zapisem — także gdy PDF nie ma pól (#162).
+    out_path = Path(output) if output else None
+    if out_path is not None and same_file(path, out_path):
+        raise CliUsageError(SAME_FILE_MESSAGE.format(path=path), "same_file")
 
     try:
         fields = extract_form_fields(path)
@@ -2015,9 +2019,11 @@ def forms(file: str, output_format: str, output: str | None) -> None:
         return
 
     rendered = render_form_fields(fields, output_format)
-    if output:
-        out_path = Path(output)
+    if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
+        # Dopiero po mkdir ścieżka typu nowy/../alias może prowadzić do twardego dowiązania.
+        if same_file(path, out_path):
+            raise CliUsageError(SAME_FILE_MESSAGE.format(path=path), "same_file")
         out_path.write_text(rendered, encoding="utf-8")
         console.print(f"[green]Zapisano:[/] {out_path} ({len(fields)} pól)")
     else:

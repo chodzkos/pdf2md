@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -132,13 +133,75 @@ def test_forms_cli_json_to_stdout(cli_env: Path) -> None:
 def test_forms_cli_writes_output_file(cli_env: Path) -> None:
     pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan"), ("nazwisko", "Kowalski")])
     out = cli_env / "out.csv"
+    before = pdf.read_bytes()
 
     result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "csv", "--output", str(out)])
 
     assert result.exit_code == 0, result.output
+    assert "Zapisano" in result.output
     rows = out.read_text(encoding="utf-8").splitlines()
     assert rows[0] == "name,value,type"
     assert "imie,Jan,text" in rows
+    assert pdf.read_bytes() == before
+
+
+def _colliding_args(kind: str, pdf: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """Argumenty (wejście, -o) wskazujące ten sam plik na różne sposoby (#162)."""
+    if kind == "same_path":
+        return str(pdf), str(pdf)
+    if kind == "dot_relative":
+        monkeypatch.chdir(pdf.parent)
+        return pdf.name, f"./{pdf.name}"
+    if kind == "symlinked_dir":
+        link = pdf.parent.parent / "link"
+        try:
+            link.symlink_to(pdf.parent, target_is_directory=True)
+        except (OSError, NotImplementedError):  # Windows bez uprawnień do dowiązań
+            pytest.skip("brak uprawnień lub obsługi dowiązań symbolicznych")
+        return str(pdf), str(link / pdf.name)
+    twin = pdf.parent / "twin.pdf"
+    try:
+        os.link(pdf, twin)
+    except (OSError, NotImplementedError):
+        pytest.skip("brak uprawnień lub obsługi twardych dowiązań")
+    if kind == "hardlink_after_mkdir":
+        return str(pdf), str(pdf.parent / "new" / ".." / twin.name)
+    return str(pdf), str(twin)
+
+
+@pytest.mark.parametrize(
+    "kind", ["same_path", "dot_relative", "symlinked_dir", "hardlink", "hardlink_after_mkdir"]
+)
+@pytest.mark.parametrize("output_format", ["md", "json", "csv"])
+def test_forms_cli_refuses_output_that_is_the_input(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch, kind: str, output_format: str
+) -> None:
+    docs = cli_env / "docs"
+    docs.mkdir()
+    pdf = _write_form_pdf(docs / "s.pdf", [("imie", "Jan")])
+    before = pdf.read_bytes()
+    source, target = _colliding_args(kind, pdf, monkeypatch)
+
+    result = CliRunner().invoke(cli, ["forms", source, "--format", output_format, "-o", target])
+
+    assert result.exit_code == 2, result.output
+    assert "Error:" in result.stderr
+    assert "ten sam plik co wejście" in result.stderr
+    assert "nie zostało zmienione" in result.stderr
+    assert "Zapisano" not in result.output
+    assert pdf.read_bytes() == before
+
+
+def test_forms_cli_refuses_same_file_even_without_fields(cli_env: Path) -> None:
+    pdf = _plain_pdf(cli_env / "plain.pdf")
+    before = pdf.read_bytes()
+
+    result = CliRunner().invoke(cli, ["forms", str(pdf), "-o", str(pdf)])
+
+    assert result.exit_code == 2, result.output
+    assert "ten sam plik co wejście" in result.stderr
+    assert "Brak pól formularza" not in result.output
+    assert pdf.read_bytes() == before
 
 
 def test_forms_cli_no_fields_exits_cleanly(cli_env: Path) -> None:

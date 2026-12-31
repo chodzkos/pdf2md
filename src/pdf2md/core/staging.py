@@ -12,6 +12,8 @@
   publikację (poprzednie obrazy wracają, nowe znikają). To wycofanie w obrębie działającego
   procesu, nie transakcja systemu plików: nagłe przerwanie procesu (np. zanik zasilania)
   może zostawić zestaw częściowy i katalog ``.pdf2md_stage_*``.
+* ``same_file`` + ``SAME_FILE_MESSAGE`` — wspólne dla komend (``ocr-pdf``, ``forms``)
+  rozpoznanie wyjścia wskazującego plik wejściowy i komunikat odmowy.
 """
 
 from __future__ import annotations
@@ -33,7 +35,24 @@ STAGE_PREFIX = ".pdf2md_stage_"
 #: Podkatalog katalogu tymczasowego na poprzednie wersje podmienianych plików.
 _BACKUP_DIR = ".pdf2md_backup"
 
+#: Komunikat odmowy zapisu wyniku na pliku wejściowym (``{path}`` — ścieżka wejścia).
+SAME_FILE_MESSAGE = (
+    "Wyjście wskazuje ten sam plik co wejście ({path}) — także przez inny zapis ścieżki albo "
+    "dowiązanie. Podaj inną ścieżkę w -o; wejście nie zostało zmienione."
+)
+
 _T = TypeVar("_T")
+
+
+def same_file(source: Path, target: Path) -> bool:
+    """Czy ``target`` to ten sam plik co ``source`` (ścieżka, dowiązanie symboliczne, twarde)."""
+    try:
+        if os.path.samefile(source, target):
+            return True
+    except OSError:
+        pass  # cel jeszcze nie istnieje — zostaje porównanie ścieżek
+    resolved_source, resolved_target = source.resolve(), target.resolve()
+    return os.path.normcase(resolved_source) == os.path.normcase(resolved_target)
 
 
 def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -> Path:

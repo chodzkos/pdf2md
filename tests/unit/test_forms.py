@@ -228,3 +228,57 @@ def test_forms_cli_missing_file(cli_env: Path) -> None:
 
     assert result.exit_code != 0
     assert "Plik nie istnieje" in result.output
+
+
+def test_forms_cli_failed_write_preserves_existing_file(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forced write failure leaves the previous output byte-for-byte intact (#180)."""
+    from pdf2md.core import staging
+
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    out = cli_env / "wynik.json"
+    previous = b"poprzedni eksport\n"
+    out.write_bytes(previous)
+
+    real_replace = staging.os.replace
+
+    def fail_replace(src: object, dst: object) -> None:
+        raise OSError(27, "File too large")
+
+    monkeypatch.setattr(staging.os, "replace", fail_replace)
+    try:
+        result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "json", "-o", str(out)])
+    finally:
+        monkeypatch.setattr(staging.os, "replace", real_replace)
+
+    assert result.exit_code == 1, result.output
+    assert "Nie udało się zapisać wyniku" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert out.read_bytes() == previous
+    assert not list(cli_env.glob(f"{staging.STAGE_PREFIX}*"))
+
+
+def test_forms_cli_unwritable_directory_preserves_error_exit(
+    cli_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Lack of directory write permission reports a clean error with exit code 1 (#180)."""
+    from pdf2md.core import staging
+
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    out_dir = cli_env / "ro"
+    out_dir.mkdir()
+    out = out_dir / "wynik.json"
+    previous = b"poprzedni eksport\n"
+    out.write_bytes(previous)
+
+    def fail_mkdtemp(*_args: object, **_kwargs: object) -> str:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(staging.tempfile, "mkdtemp", fail_mkdtemp)
+    result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "json", "-o", str(out)])
+
+    assert result.exit_code == 1, result.output
+    assert "Nie udało się zapisać wyniku" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert out.read_bytes() == previous

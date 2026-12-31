@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from pdf2md.service import Job, JobState, JobStore
+from pdf2md.service import Job, JobState, JobStore, WorkerLease
 
 
 def test_enqueue_zwraca_zadanie_w_stanie_oczekujacym(tmp_path: Path) -> None:
@@ -185,3 +185,60 @@ def test_enqueue_kotwiczy_sciezke_wzgledna_w_katalogu_klienta(
     assert job.input_path == expected
     assert JobStore(db).get(job.id) == job  # w bazie leży ścieżka bezwzględna, nie „raport.pdf”
     assert JobStore(db).list()[0].input_path == expected
+
+
+# ── ostrzeżenia konwersji (#183) ──────────────────────────────────────────────────────────
+
+
+def test_ostrzezenia_sa_zapisywane_ze_stanem_done_i_zostaja_po_ponownym_otwarciu(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "jobs.sqlite3"
+    store = JobStore(db)
+    quiet, warned = store.enqueue("a.pdf"), store.enqueue("b.pdf")
+    pages = ", ".join(map(str, range(1, 5001)))
+    texts = (f"image_pages_without_text: strony: {pages}", "drugie ostrzeżenie — zażółć")
+    assert quiet.warnings == () and store.get(warned.id) == warned
+
+    with WorkerLease(store.db_path) as lease:
+        for job, warnings in ((quiet, ()), (warned, list(texts))):
+            assert store.claim(lease, job.id) is not None
+            done = store.finish(lease, job.id, JobState.DONE, warnings=warnings)
+            assert done.state is JobState.DONE and done.warnings == tuple(warnings)
+
+    reopened = JobStore(db)
+    assert [job.warnings for job in reopened.list()] == [(), texts]
+    assert reopened.get(warned.id) == store.get(warned.id)
+
+
+def test_baza_sprzed_ostrzezen_dostaje_kolumne_a_stare_zadania_pusta_liste(
+    tmp_path: Path,
+) -> None:
+    db = tmp_path / "jobs.sqlite3"
+    store = JobStore(db)
+    queued, done = store.enqueue("a.pdf", {"engine": "docling"}), store.enqueue("b.pdf")
+    with WorkerLease(store.db_path) as lease:
+        store.cancel(queued.id)
+        assert store.claim(lease, done.id) is not None
+        store.finish(lease, done.id, JobState.DONE, output_paths=[tmp_path / "b.md"])
+    before = store.list()
+    with closing(sqlite3.connect(db)) as conn:  # schemat sprzed #183
+        conn.execute("ALTER TABLE jobs DROP COLUMN warnings")
+        conn.commit()
+        old_rows = conn.execute("SELECT * FROM jobs ORDER BY seq").fetchall()
+
+    migrated = JobStore(db)
+
+    with closing(sqlite3.connect(db)) as conn:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(jobs)")]
+        rows = conn.execute("SELECT * FROM jobs ORDER BY seq").fetchall()
+    assert columns[-1] == "warnings"
+    assert [row[:-1] for row in rows] == old_rows  # stare dane bez zmian
+    assert migrated.list() == before and [job.warnings for job in before] == [(), ()]
+    assert [job.output_paths for job in migrated.list()] == [(), (tmp_path / "b.md",)]
+    # Po migracji baza przyjmuje nowe zadania i ostrzeżenia.
+    fresh = migrated.enqueue("c.pdf")
+    with WorkerLease(migrated.db_path) as lease:
+        assert migrated.claim(lease, fresh.id) is not None
+        migrated.finish(lease, fresh.id, JobState.DONE, warnings=["nowe"])
+    assert [job.warnings for job in JobStore(db).list()] == [(), (), ("nowe",)]

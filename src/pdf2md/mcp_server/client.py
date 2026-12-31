@@ -52,6 +52,7 @@ from pdf2md.core.config import Settings
 from pdf2md.core.input_types import SIGNATURE_BYTES, sniff_suffix
 from pdf2md.server.auto import AUTO, AUTO_ENGINES, select_auto_engine
 from pdf2md.service.jobs import TERMINAL_STATES, JobState
+from pdf2md.service.safe_warnings import safe_warnings
 from pdf2md.utils.subprocess_flags import NO_WINDOW_FLAGS
 
 __all__ = ["FORMATS", "ClientConfig", "McpError", "PdfApi"]
@@ -451,6 +452,7 @@ def _job_view(data: object) -> dict[str, Any]:
         "started_at": _clip(data.get("started_at")),
         "finished_at": _clip(data.get("finished_at")),
         "results": [fmt for fmt in results if fmt in FORMATS] if isinstance(results, list) else [],
+        "warnings": safe_warnings(data.get("warnings")),
     }
 
 
@@ -780,6 +782,9 @@ class PdfApi:
                 got = _MEDIA_FORMATS.get(media)
                 if got is None or (fmt is not None and got != fmt):
                     raise McpError(_BAD_RESPONSE)
+                # Dopiero 200 z /result gwarantuje, że wykonawca zapisał już ostrzeżenia.
+                # Wcześniejszy odczyt mógłby jeszcze zwrócić stan „running” i pustą listę.
+                warnings = (await self._job("GET", job_id, ""))["warnings"]
                 writer.start(f".{got}")
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
@@ -803,4 +808,5 @@ class PdfApi:
             "preview": preview.text,
             "preview_limit": limit,
             "truncated": preview.truncated,
+            "warnings": warnings,
         }

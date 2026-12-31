@@ -618,6 +618,22 @@ def test_lista_pobiera_30_najnowszych_a_tempo_odswiezania_wynika_z_health() -> N
     assert out["few"] == {"hidden": True, "cards": 2}
 
 
+def test_ostrzezenia_zakonczonego_zadania_sa_pokazywane_jako_tekst() -> None:
+    out = _app_run("warnings")
+    first, markup = out["texts"]
+
+    def shown(*texts: str) -> list[dict[str, Any]]:
+        items = [{"tag": "li", "text": text, "children": 0} for text in texts]
+        return [{"tag": "ul", "items": items}]
+
+    # Zadanie w toku, brak pola (starsza usługa) i pusta lista: bez listy ostrzeżeń.
+    assert out["cards"] == [[], [], [], shown(first, markup)]
+    # Znaczniki i Markdown z ostrzeżenia zostają zwykłym tekstem — bez elementów potomnych.
+    assert "<img" in markup and "javascript:" in markup
+    assert out["finished"] == shown(first)  # po zakończeniu zadania karta pokazuje ostrzeżenie
+    assert out["service"].startswith("Usługa działa")
+
+
 def test_spoznione_401_wysylki_po_zmianie_tokenu_ponawia_ja_bez_ponownego_pytania() -> None:
     out = _app_run("token")  # scenariusz nie czeka na obsługę wysyłki, więc nie zawisa
     # 401 bez tokenu otwiera okno; o nowy token prosi potem odświeżenie, nie wysyłka.

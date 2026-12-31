@@ -45,7 +45,8 @@ systemu. Nie ma kroku budowania ani zależności: to kilka plików statycznych z
 - **Zadania:** najwyżej 30 najnowszych (`GET /api/jobs?limit=30`), najnowsze na górze, ze
   stanem i postępem. Lista odświeża się co 2 s, gdy `/api/health` zgłasza zadania w kolejce
   lub w toku — także starsze, spoza listy — a inaczej co 15 s; w tle wcale.
-  Możesz anulować zadanie, wyświetlić podgląd Markdownu i pobrać wynik w każdym dostępnym formacie.
+  Przy gotowym zadaniu widać też ostrzeżenia silnika. Możesz anulować zadanie w toku,
+  wyświetlić podgląd Markdownu i pobrać wynik w każdym dostępnym formacie.
   Kolejka jest wspólna — widać zadania wszystkich klientów.
 - **Podgląd Markdown** jest uproszczony i bezpieczny: nagłówki, akapity, listy, cytaty, kod,
   tabele, pogrubienie i kursywa powstają jako elementy strony z samym tekstem. Nie ma
@@ -129,6 +130,13 @@ Opcje w adresie żądania:
 | `GET /api/jobs/{id}` | [Stan](SERVICE.md#stany-zadania), postęp od 0 do 1, ewentualny błąd lub oczekiwanie na zasoby i gotowe formaty `results` |
 | `POST /api/jobs/{id}/cancel` | Anulowanie w kolejce lub prośba o przerwanie trwającej pracy. Jeśli silnik zdąży skończyć, wynik pozostaje dostępny. |
 | `GET /api/jobs/{id}/result` | Załącznik w zamówionym formacie, zawsze pod nazwą `document.<format>`. `?format=md` wybiera Markdown z `results`, nie uruchamia nowej konwersji. Działa też dla zadań dodanych do tej samej kolejki poza API. |
+
+`GET /api/jobs/{id}` i każdy element listy `GET /api/jobs` zawierają `warnings` — listę
+komunikatów tekstowych (`[]`, gdy nie ma ostrzeżeń). Sprawdź ją także przy `state: "done"`
+i `error: null`. Na przykład `image_pages_without_text` podaje numery stron (od 1),
+z których PyMuPDF4LLM bez OCR nie odczytał tekstu z obrazów. Dotyczy to też skanów
+z samą stopką lub numerem u góry. Ostrzeżenia nie zmieniają kodu HTTP ani treści pliku.
+Zamiast nieznanych komunikatów silnika klient dostaje ogólny opis, bez ścieżek i sekretów.
 
 Błędy: `400` — niedozwolony Host, opcja, silnik, niedostępny format albo brak silnika dla
 `engine=auto`; `401` — brak

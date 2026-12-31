@@ -51,7 +51,7 @@ from pdf2md.service import JobStore
 store = JobStore("/var/lib/pdf2md/jobs.sqlite3")
 job = store.enqueue("/dane/raport.pdf", {"engine": "docling", "lang": "pol+eng"})
 
-store.get(job.id)  # bieżący stan: state, progress, output_paths, error, wait_reason
+store.get(job.id)  # bieżący stan: state, progress, output_paths, warnings, error, wait_reason
 store.list()  # wszystkie zadania w kolejności dodania
 store.cancel(job.id)  # anulowanie
 ```
@@ -181,6 +181,12 @@ Wykonuje zadanie tym samym `Converter`, którego używają CLI i GUI.
   się błędem.
 - **Postęp:** silniki nie raportują stron, więc zadanie pokazuje 0.05 po starcie i 1.0 po zakończeniu.
   Własne wykonanie może raportować dokładniej przez `ctx.report_progress()`.
+- **Ostrzeżenia:** wykonawca zapisuje `warnings` w SQLite razem ze stanem `done` i ścieżkami
+  wyników. Odczytasz je także po restarcie w `Job.warnings`. Przykład: `image_pages_without_text`
+  wskazuje strony z obrazami, których tekstu nie odczytano bez OCR. Plik jest dostępny,
+  ale może w nim brakować treści. Własny `runner` zgłasza ostrzeżenia przez
+  `ctx.add_warnings(komunikaty)`. Szczegóły pozostają w bazie operatora; API i MCP
+  przekazują tylko znane komunikaty, a pozostałe zastępują jednym ogólnym ostrzeżeniem.
 - Historia konwersji użytkownika (GUI/CLI) nie jest uzupełniana.
 
 Zamiast `ConversionRunner` można podać dowolną funkcję `runner(job, ctx)`, która zwraca ścieżki
@@ -197,5 +203,6 @@ sprzątanie katalogu wyników należy do operatora.
 
 ## Baza z wcześniejszej wersji
 
-Bazę utworzoną pierwszą wersją kolejki (bez anulowania i wykonawcy) `JobStore` uzupełnia przy otwarciu
-o brakujące kolumny. Zadania i ich kolejność zostają bez zmian.
+Przy otwarciu starszej bazy `JobStore` dodaje brakujące kolumny, w tym `warnings`.
+Zadania i ich kolejność zostają bez zmian. Dawne zadania mają pustą listę ostrzeżeń (`[]`);
+usługa nie wykonuje konwersji ponownie.

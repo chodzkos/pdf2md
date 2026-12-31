@@ -112,17 +112,24 @@ def _selected_pages(pages: Any, count: int) -> range | list[int]:
 
 
 def _image_pages_without_text(doc: Any, options: dict[str, object]) -> list[int]:
-    """Numery (od 1) wybranych stron PDF-u, które mają obraz, a nie mają żadnego tekstu.
+    """Numery (od 1) wybranych stron PDF-u, których treść jest tylko w obrazie.
 
-    Bez OCR taka strona (skan) nie daje treści. Strona bez tekstu i bez obrazu jest po prostu
-    pusta i tu nie trafia. Czyta tylko ramki obrazów i tekst — dokumentu nie zmienia.
+    To strona z obrazem bez żadnego tekstu albo skan, którego cały tekst to stopka lub sam
+    numer strony u góry (``is_scan_page_with_only_footer_or_page_number``). Bez OCR taka
+    strona nie daje treści. Strona bez tekstu i bez obrazu jest po prostu pusta, a strona
+    z innym tekstem (np. tytułem albo podpisem na ilustracji) ma treść — obie tu nie trafiają.
+    Czyta tylko ramki obrazów i tekst — dokumentu nie zmienia.
     """
     if not getattr(doc, "is_pdf", False):
         return []
     found: list[int] = []
     for number in _selected_pages(options.get("pages"), int(doc.page_count)):
         page = doc.load_page(number)
-        if not page.get_text("text").strip() and page.get_image_info():
+        if not page.get_text("text").strip():
+            unread = bool(page.get_image_info())
+        else:
+            unread = is_scan_page_with_only_footer_or_page_number(page)
+        if unread:
             found.append(number + 1)
     return found
 

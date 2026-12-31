@@ -212,6 +212,14 @@ function jobCard(job) {
   }
   const note = job.cancel_requested && job.state === "running" ? "Trwa anulowanie…" : job.error ?? job.wait_reason;
   if (note) card.append(el("p", { className: "job-note", textContent: note }));
+  // Ostrzeżenia konwersji (np. strony nieodczytane bez OCR); starsza usługa nie ma tego pola.
+  const warnings = job.state === "done" && Array.isArray(job.warnings)
+    ? job.warnings.filter((text) => typeof text === "string" && text)
+    : [];
+  if (warnings.length) {
+    card.append(el("ul", { className: "job-warnings" },
+      ...warnings.map((text) => el("li", { textContent: text }))));
+  }
 
   const actions = el("div", { className: "actions" });
   const results = job.results.filter((format) => FORMATS[format]);

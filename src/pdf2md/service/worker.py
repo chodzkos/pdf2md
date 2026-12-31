@@ -37,7 +37,9 @@ po ``gate_retry_seconds``.
 
 Wykonanie zadania to dowolna funkcja ``runner(job, ctx) -> ścieżki wyników``
 (:class:`JobRunner`). Zwrócenie wyniku = ``DONE``, wyjątek = ``FAILED`` z opisem,
-:class:`JobCancelled` = ``CANCELLED``. Prawdziwą konwersję realizuje
+:class:`JobCancelled` = ``CANCELLED``. Ostrzeżenia konwersji wykonanie zgłasza przez
+``ctx.add_warnings(...)``; trafiają do ``Job.warnings`` razem ze stanem ``DONE``.
+Prawdziwą konwersję realizuje
 :class:`pdf2md.service.ConversionRunner`.
 """
 
@@ -68,12 +70,27 @@ class JobCancelled(Exception):  # noqa: N818 — sygnał sterujący (anulowanie)
 
 
 class JobContext:
-    """Łącznik wykonania zadania z kolejką: anulowanie i postęp."""
+    """Łącznik wykonania zadania z kolejką: anulowanie, postęp i ostrzeżenia konwersji."""
 
     def __init__(self, store: JobStore, lease: WorkerLease, job_id: str) -> None:
         self._store = store
         self._lease = lease
         self.job_id = job_id
+        self._warnings: dict[str, None] = {}
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        """Ostrzeżenia zgłoszone dotąd przez wykonanie, w kolejności zgłoszenia."""
+        return tuple(self._warnings)
+
+    def add_warnings(self, warnings: Iterable[str]) -> None:
+        """Dopisuje ostrzeżenia konwersji (bez powtórzeń).
+
+        Wykonawca zapisuje je w zadaniu razem ze stanem ``DONE``; przy błędzie albo
+        anulowaniu przepadają.
+        """
+        for text in warnings:
+            self._warnings[text] = None
 
     def should_cancel(self) -> bool:
         """Czy poproszono o anulowanie tego zadania (odczyt z bazy przy każdym wywołaniu)."""
@@ -295,7 +312,9 @@ class Worker:
             # Zatrzymanie procesu (Ctrl+C, SystemExit) w trakcie zadania: nie zostawiamy „w toku”.
             self.store.finish(self._lease, job.id, JobState.INTERRUPTED, error=_STOPPED_ERROR)
             raise
-        return self.store.finish(self._lease, job.id, JobState.DONE, output_paths=outputs)
+        return self.store.finish(
+            self._lease, job.id, JobState.DONE, output_paths=outputs, warnings=ctx.warnings
+        )
 
     def _cleanup_if_due(self) -> None:
         if self._retention is None:

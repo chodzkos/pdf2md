@@ -285,6 +285,7 @@ class ConversionRunner:
         except Exception as exc:
             self._remove_if_empty(out_dir)
             raise RuntimeError(redact_text(str(exc)) or type(exc).__name__) from exc
+        ctx.add_warnings(result.warnings)
         extras = sorted(path for path in out_dir.rglob("*") if path.is_file() and path != output)
         return [output, *extras]
 

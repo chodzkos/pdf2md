@@ -19,7 +19,9 @@ Zasady bezpieczeństwa:
   inny parametr odrzuca żądanie. Bez hasła PDF, LLM i ``scan-pipeline``. ``engine=auto``
   dobiera lokalny silnik po odebraniu pliku (zob. ``auto.py``).
 - **Odpowiedzi** nie zawierają ścieżek serwera ani tekstu błędu silnika czy bramki — tylko
-  stały opis; szczegóły zostają w bazie zadań. Wydawany jest wyłącznie główny wynik zadania
+  stały opis; szczegóły zostają w bazie zadań. Ostrzeżenia konwersji (``warnings``) przechodzą
+  tylko w postaci znanych szablonów z numerami stron (``service/safe_warnings.py``); każde
+  inne zastępuje stały opis. Wydawany jest wyłącznie główny wynik zadania
   (pierwsza zapisana ścieżka, z rozszerzeniem zamówionego formatu) oraz — dla ``epub``
   i ``zip`` — Markdown o tym samym rdzeniu nazwy; tylko zwykłe pliki bezpośrednio
   w katalogu zadania. Klient zawsze dostaje nazwę ``document.<format>``.
@@ -62,6 +64,7 @@ from pdf2md.server.pwa import STATIC_FILES, add_static_routes
 from pdf2md.server.results import FORMATS, ResultRunner, available_formats, job_format
 from pdf2md.service import CommandGate, ConversionRunner, Job, JobState, JobStore, Worker
 from pdf2md.service.jobs import MAX_LIST_LIMIT
+from pdf2md.service.safe_warnings import safe_warnings
 
 __all__ = ["TOKEN_ENV", "create_app", "default_allowed_hosts", "openapi_schema", "serve"]
 
@@ -138,6 +141,7 @@ class JobView(BaseModel):
     started_at: str | None
     finished_at: str | None
     results: list[str]  # formaty gotowe do pobrania; zamówiony pierwszy
+    warnings: list[str]  # ostrzeżenia konwersji; tylko znane szablony, reszta jako stały opis
 
 
 class EngineView(BaseModel):
@@ -353,6 +357,7 @@ def create_app(
             started_at=job.started_at,
             finished_at=job.finished_at,
             results=list(result_files(job)),
+            warnings=safe_warnings(job.warnings),
         )
 
     def require(job: Job | None) -> Job:

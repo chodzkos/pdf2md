@@ -89,6 +89,8 @@ class Job:
     ``wait_reason`` — dlaczego zadanie nadal czeka w kolejce (odmowa bramki zasobów).
     ``is_upload`` — plik wejściowy przyjęła usługa (API HTTP) i to ona go usuwa; dla zadań
     dodanych inaczej (wartość domyślna) plik wejściowy należy do dodającego.
+    ``warnings`` — ostrzeżenia konwersji zapisane razem ze stanem ``DONE`` (np. strony
+    nieodczytane bez OCR); surowy tekst silnika, dla klienta usługi filtruje go API.
     """
 
     id: str
@@ -104,6 +106,7 @@ class Job:
     started_at: str | None = None
     finished_at: str | None = None
     is_upload: bool = False
+    warnings: tuple[str, ...] = ()
 
 
 _SCHEMA = """
@@ -121,7 +124,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     wait_reason      TEXT,
     started_at       TEXT,
     finished_at      TEXT,
-    is_upload        INTEGER NOT NULL DEFAULT 0
+    is_upload        INTEGER NOT NULL DEFAULT 0,
+    warnings         TEXT    NOT NULL DEFAULT '[]'
 )
 """
 #: Indeks stanu: liczenie i filtrowanie zadań w kolejce i w toku bez czytania całej historii.
@@ -133,10 +137,11 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("started_at", "TEXT"),
     ("finished_at", "TEXT"),
     ("is_upload", "INTEGER NOT NULL DEFAULT 0"),
+    ("warnings", "TEXT NOT NULL DEFAULT '[]'"),
 )
 _COLUMNS = (
     "id, input_path, options, state, progress, output_paths, error, created_at, "
-    "cancel_requested, wait_reason, started_at, finished_at, is_upload"
+    "cancel_requested, wait_reason, started_at, finished_at, is_upload, warnings"
 )
 _BUSY_TIMEOUT_SECONDS = 30.0
 
@@ -160,6 +165,7 @@ def _job_from_row(row: tuple[Any, ...]) -> Job:
         started_at,
         finished_at,
         is_upload,
+        warnings,
     ) = row
     return Job(
         id=job_id,
@@ -175,6 +181,7 @@ def _job_from_row(row: tuple[Any, ...]) -> Job:
         started_at=started_at,
         finished_at=finished_at,
         is_upload=bool(is_upload),
+        warnings=tuple(json.loads(warnings)),
     )
 
 
@@ -301,12 +308,13 @@ class JobStore:
             None,
             None,
             int(bool(is_upload)),
+            "[]",
         )
         with self._write() as conn:
             if before_insert is not None:
                 before_insert()
             conn.execute(
-                f"INSERT INTO jobs ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                f"INSERT INTO jobs ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 row,
             )
         return _job_from_row(row)
@@ -492,10 +500,12 @@ class JobStore:
         *,
         output_paths: Iterable[str | Path] = (),
         error: str | None = None,
+        warnings: Iterable[str] = (),
     ) -> Job:
         """``RUNNING`` → stan końcowy, razem ze ścieżkami wyników albo opisem błędu.
 
-        ``DONE`` ustawia postęp na 1.0. Zgłasza ``ValueError`` dla stanu niekońcowego
+        ``DONE`` ustawia postęp na 1.0. ``warnings`` to ostrzeżenia konwersji zapisywane
+        w tej samej transakcji. Zgłasza ``ValueError`` dla stanu niekońcowego
         i ``RuntimeError``, gdy zadanie nie jest w toku.
         """
         self._require(lease)
@@ -503,15 +513,17 @@ class JobStore:
         if state not in TERMINAL_STATES:
             raise ValueError(f"Stan '{state.value}' nie jest stanem końcowym.")
         paths_json = json.dumps([str(path) for path in output_paths], ensure_ascii=False)
+        warnings_json = json.dumps(list(warnings))
         with self._write() as conn:
             cursor = conn.execute(
-                "UPDATE jobs SET state = ?, output_paths = ?, error = ?, finished_at = ?, "
-                "progress = CASE WHEN ? THEN 1.0 ELSE progress END "
+                "UPDATE jobs SET state = ?, output_paths = ?, error = ?, warnings = ?, "
+                "finished_at = ?, progress = CASE WHEN ? THEN 1.0 ELSE progress END "
                 "WHERE id = ? AND state = ?",
                 (
                     state.value,
                     paths_json,
                     _clip(error),
+                    warnings_json,
                     _now(),
                     state is JobState.DONE,
                     job_id,

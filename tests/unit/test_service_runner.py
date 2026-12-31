@@ -82,6 +82,26 @@ def test_konwersja_zapisuje_wynik_w_katalogu_zadania(tmp_path: Path) -> None:
     assert (tmp_path / "raport.pdf").read_bytes() == b"%PDF-1.4 atrapa"  # wejście nietknięte
 
 
+def test_ostrzezenia_silnika_trafiaja_do_zakonczonego_zadania(tmp_path: Path) -> None:
+    class Warned(FakeEngine):
+        def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:
+            result = super().convert(pdf_path, **kwargs)
+            result.warnings.extend(["kod: strony: 2", "drugie ostrzeżenie"])
+            return result
+
+    job, _ = _run(tmp_path, [Warned()], {"engine": "pymupdf4llm"})  # _run czyta bazę ponownie
+
+    assert job.state is JobState.DONE and job.error is None
+    assert job.warnings == ("kod: strony: 2", "drugie ostrzeżenie")
+    assert job.output_paths == (tmp_path / "wyniki" / job.id / "raport.md",)
+
+
+def test_zadanie_bez_ostrzezen_silnika_ma_pusta_liste(tmp_path: Path) -> None:
+    job, _ = _run(tmp_path, [FakeEngine()], {"engine": "pymupdf4llm"})
+
+    assert job.state is JobState.DONE and job.warnings == ()
+
+
 def test_pliki_towarzyszace_z_katalogu_zadania_trafiaja_do_wynikow(tmp_path: Path) -> None:
     class WithImages(FakeEngine):
         def convert(self, pdf_path: str, **kwargs: object) -> ConversionResult:

@@ -50,17 +50,29 @@ def real_logging(
 
 
 def _pdf(path: Path, kinds: str) -> Path:
-    """Strony wg liter: ``t`` — tekst, ``i`` — sam obraz na całą stronę, ``b`` — pusta."""
+    """Strony wg liter: ``t`` — tekst, ``i`` — sam obraz na całą stronę, ``b`` — pusta.
+
+    Obraz na całą stronę z dopisanym tekstem: ``f`` — numer strony w stopce, ``n`` — numer
+    strony u góry, ``h`` — tytuł u góry, ``x`` — zwykły tekst na ilustracji.
+    """
     pymupdf: Any = pytest.importorskip("pymupdf")
     doc = pymupdf.open()
     for number, kind in enumerate(kinds, 1):
         page = doc.new_page(width=595, height=842)
         if kind == "t":
             page.insert_text((72, 100), f"Tekst strony numer {number}.", fontsize=12)
-        elif kind == "i":
+        elif kind != "b":
             pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 170), False)
             pixmap.clear_with(180)
             page.insert_image(page.rect, pixmap=pixmap)
+            if kind == "f":
+                page.insert_text((290, 820), str(number), fontsize=9)
+            elif kind == "n":
+                page.insert_text((290, 40), str(number), fontsize=9)
+            elif kind == "h":
+                page.insert_text((72, 40), "Rozdzial drugi", fontsize=14)
+            elif kind == "x":
+                page.insert_text((72, 300), "Podpis pod ilustracją: widok z okna.", fontsize=12)
     doc.save(str(path))
     doc.close()
     return path
@@ -94,6 +106,27 @@ def test_cli_convert_does_not_warn_about_blank_page(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     warnings, stderr = _convert(tmp_path, monkeypatch, "tbt")
+    assert warnings == []
+    assert IMAGE_PAGES not in stderr
+
+
+@pytest.mark.parametrize("kind", ["f", "n"], ids=["stopka", "numer-u-gory"])
+def test_cli_convert_warns_about_scan_page_with_only_page_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """#183: sam numer strony na skanie to nie treść — strona nadal jest nieodczytana."""
+    warnings, stderr = _convert(tmp_path, monkeypatch, f"t{kind}t")
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"{IMAGE_PAGES}:") and "strony: 2)" in warnings[0]
+    assert warnings[0] in stderr
+
+
+@pytest.mark.parametrize("kind", ["h", "x"], ids=["tytul", "tekst-na-ilustracji"])
+def test_cli_convert_does_not_warn_about_image_page_with_other_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Tytuł albo zwykły tekst na ilustracji to treść strony — bez ostrzeżenia, jak dotąd."""
+    warnings, stderr = _convert(tmp_path, monkeypatch, f"t{kind}t")
     assert warnings == []
     assert IMAGE_PAGES not in stderr
 

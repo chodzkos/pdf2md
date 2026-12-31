@@ -240,6 +240,13 @@
               }
             ],
             "title": "Wait Reason"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
           }
         },
         "required": [
@@ -255,7 +262,8 @@
           "created_at",
           "started_at",
           "finished_at",
-          "results"
+          "results",
+          "warnings"
         ],
         "title": "JobView",
         "type": "object"

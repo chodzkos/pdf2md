@@ -1255,6 +1255,8 @@ def convert(
         # JSON redaguje JsonAwareGroup (oba kanały); w trybie tekstowym zgłaszamy kopię
         # z zamaskowanym komunikatem — ClickException.message jest finalne.
         if not json_mode and isinstance(exc, CliError):
+            if password:
+                register_secrets(ctx, [password])
             raise type(exc)(redact_message(exc.message), exc.code) from None
         raise
 

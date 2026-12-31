@@ -861,6 +861,34 @@ def test_convert_same_output_name_is_usage_error(
         assert not out_dir.exists()
 
 
+def test_convert_collision_redacts_password_in_text_mode(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hasło z --password wklejone w nazwy plików nie trafia do tekstowego błędu kolizji."""
+    name = f"raport-{SECRET_PASSWORD}.pdf"
+    first, second = _same_name_inputs(env, first_name=name, second_name=name)
+    out_dir = env / "out"
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    # Prawdziwe logowanie: kolizja nie może zostawić logs/ w katalogu roboczym.
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", real_setup_logging)
+    monkeypatch.chdir(env)
+    before = set(env.rglob("*"))
+
+    options = ("-e", "atrapa", "-o", str(out_dir), "--password", SECRET_PASSWORD)
+    result = _run("convert", str(first), str(second), *options)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""  # tryb tekstowy: błąd na stderr, bez JSON na stdout
+    target = out_dir / "raport-***.md"
+    expected = f"Pliki {first} i {second} mają ten sam plik wynikowy: {target}"
+    assert expected.replace(SECRET_PASSWORD, "***") in result.stderr
+    assert SECRET_PASSWORD not in result.output
+    assert set(env.rglob("*")) == before  # żadnego zapisu: ani out/, ani logs/, ani configu
+    assert not history.history_db_path().exists()
+    assert engine.calls == []
+
+
 def test_convert_same_stem_without_output_option_is_usage_error(
     env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

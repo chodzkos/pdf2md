@@ -668,6 +668,8 @@ class Settings(BaseSettings):
     def validate_mcp_output_dir(cls, value: str) -> str:
         """Pusty albo ścieżka bezwzględna (katalog roboczy procesu MCP jest przypadkowy)."""
         normalized = value.strip()
+        if "\0" in normalized:
+            raise ValueError("mcp_output_dir nie może zawierać znaku NUL")
         try:
             absolute = Path(normalized).expanduser().is_absolute()
         except RuntimeError:  # nieznany katalog domowy po „~”

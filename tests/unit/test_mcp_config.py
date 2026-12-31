@@ -228,6 +228,7 @@ def test_zla_zmienna_zatrzymuje_tylko_mcp(
         pytest.param("mcp_timeout", '"szybko"', id="timeout-typ"),
         pytest.param("mcp_preview_chars", '"duzo"', id="preview-typ"),
         pytest.param("mcp_output_dir", "31337", id="output-dir-typ"),
+        pytest.param("mcp_output_dir", r'"/wyniki\u0000test"', id="output-dir-nul"),
         pytest.param("pdf2md_api_url", '"nie-adres"', id="api-url"),
         pytest.param("pdf2md_api_token", "31337", id="api-token-typ"),
     ],

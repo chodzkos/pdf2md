@@ -31,6 +31,7 @@ from typing import IO, Any
 import click
 
 from pdf2md import __version__
+from pdf2md.core.config import peek_api_keys
 from pdf2md.core.redaction import active_secrets, redact_text, secret_scope
 
 #: Wersja schematu koperty i danych komend. Zmiana niekompatybilna = podbicie.
@@ -585,6 +586,11 @@ class JsonAwareGroup(click.Group):
                 click.echo("Aborted!", err=True)
                 raise fail(EXIT_FAILED, error_dict("interrupted", "Przerwano.")) from exc
             except click.ClickException as exc:
+                if command == "convert" and isinstance(exc, click.UsageError):
+                    # Click odrzuca opcję (np. --llm), zanim convert zarejestruje klucze
+                    # API, a komunikat cytuje podaną wartość. Rejestrujemy je dopiero tu:
+                    # sam odczyt, bez inicjalizacji i zapisów, poza ścieżką sukcesu.
+                    register_secrets(ctx, peek_api_keys())
                 shown = exc.format_message()
                 redacted = _redact_text(shown, secrets)
                 if redacted == shown:

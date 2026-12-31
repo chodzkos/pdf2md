@@ -7,6 +7,7 @@ import fnmatch
 import glob
 import importlib
 import importlib.metadata
+import ntpath
 import os
 import platform
 import shlex
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from collections.abc import Sequence
 from datetime import timedelta
 from functools import partial
@@ -58,7 +60,7 @@ from pdf2md.core.config import (
     Settings,
     get_settings,
     mineru_tier_from_backend,
-    save_settings,
+    update_settings,
 )
 from pdf2md.core.converter import (
     EMPTY_OUTPUT_CODE,
@@ -331,6 +333,31 @@ def _resolve_output_paths(
         return {path: out / f"{path.stem}.md" for path in files}
 
     return {path: path.with_suffix(".md") for path in files}
+
+
+def _reject_output_collisions(output_paths: dict[Path, Path]) -> None:
+    """Dwa wejścia nie mogą trafić do jednego pliku wynikowego."""
+    if len(output_paths) < 2:
+        return
+    system = platform.system()
+    owners: dict[str, Path] = {}
+    for source, target in output_paths.items():
+        # os.replace podmienia ostatni człon, więc rozwijamy dowiązania tylko w katalogu.
+        key = os.path.join(os.path.realpath(target.parent), target.name)
+        # Normalizowany jest tylko klucz porównania; ścieżki zostają dosłowne.
+        if system == "Darwin":
+            # macOS domyślnie utożsamia wielkość liter i postać Unicode (NFC/NFD).
+            key = unicodedata.normalize("NFD", key).casefold()
+        elif system == "Windows":
+            # Reguły Windows, nie casefold: „ß” i „ss” to tam różne nazwy.
+            key = ntpath.normcase(key)
+        if key in owners:
+            raise CliUsageError(
+                f"Pliki {owners[key]} i {source} mają ten sam plik wynikowy: {target}. "
+                "Zmień nazwę jednego z plików albo wybierz osobne katalogi wyjściowe.",
+                "usage_error",
+            )
+        owners[key] = source
 
 
 def _reject_retired_engine(engine_name: str) -> None:
@@ -1117,25 +1144,24 @@ class _CliGroup(JsonAwareGroup):
 def cli(ctx: click.Context) -> None:
     """Konwerter PDF do Markdown z obsługą wielu silników i modeli LLM."""
     ctx.ensure_object(dict)
+    # `convert` inicjalizuje się sam, dopiero po sprawdzeniu wejść i kolizji wyników:
+    # błąd użycia nie może zostawić katalogu logs/ ani domyślnego configu.
+    if ctx.invoked_subcommand != "convert":
+        _initialize_cli(ctx, ctx.invoked_subcommand)
+
+
+def _initialize_cli(ctx: click.Context, command: str | None) -> Settings:
+    """Logowanie, config i rejestry; ustawienia trafiają do wspólnego ``ctx.obj``."""
     try:
-        settings = _startup(verbose=False, command=ctx.invoked_subcommand)
+        settings = _startup(verbose=False, command=command)
     except ValidationError as exc:
         # Bez śladu wyjątku: tekst ValidationError zawiera `input_value`, czyli np. adres
         # local_llm_url z danymi logowania — pokazujemy tylko pole i powód.
         raise CliError(_invalid_config_message(exc), "invalid_config") from None
     ctx.obj["settings"] = settings
     # Klucze API nigdy nie mogą trafić do komunikatów dokumentu `--json` (np. z wyjątku SDK).
-    register_secrets(
-        ctx,
-        [
-            settings.anthropic_api_key,
-            settings.openai_api_key,
-            settings.gemini_api_key,
-            settings.local_llm_api_key,
-            settings.pdf2md_api_token,
-            settings.effective_api_token,
-        ],
-    )
+    register_secrets(ctx, config_module.api_key_values(settings))
+    return settings
 
 
 @cli.command()
@@ -1210,9 +1236,34 @@ def convert(
     (w tym pusty wynik: empty_output), 2 — błąd użycia.
     """
     out = _human_console(json_mode)
+    try:
+        input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
+        if not input_files:
+            raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
+
+        missing = [str(path) for path in input_files if not _input_exists(path)]
+        if missing:
+            raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
+        _validate_input_formats(input_files)
+
+        output_paths = _resolve_output_paths(input_files, output, output_dir)
+        _reject_output_collisions(output_paths)
+    except Exception as exc:
+        # Ścieżka w komunikacie może zawierać klucz API. Klucze czytamy dopiero tutaj,
+        # samym odczytem: bez logs/, bez tworzenia i bez walidacji configu.
+        register_secrets(ctx, config_module.peek_api_keys())
+        # JSON redaguje JsonAwareGroup (oba kanały); w trybie tekstowym zgłaszamy kopię
+        # z zamaskowanym komunikatem — ClickException.message jest finalne.
+        if not json_mode and isinstance(exc, CliError):
+            if password:
+                register_secrets(ctx, [password])
+            raise type(exc)(redact_message(exc.message), exc.code) from None
+        raise
+
+    # Dopiero teraz pierwsze zapisy: logs/ i domyślny config.
+    settings = _initialize_cli(ctx, "convert")
     if verbose:
         setup_logging(verbose=True)
-    settings: Settings = ctx.obj["settings"]
     conversion_profile = _load_conversion_profile(profile_name) if profile_name else None
     engine_name = engine or _profile_value(conversion_profile, "engine") or settings.default_engine
     selected_engine = _select_engine(engine_name)
@@ -1234,16 +1285,6 @@ def convert(
     llm_model = llm_model or _profile_value(conversion_profile, "llm_model")
     llm_mode = llm_mode or _profile_value(conversion_profile, "llm_mode") or "none"
     selected_epub_backend = epub_backend or settings.epub_backend
-    input_files = _expand_files(files, recursive=ctx.obj.get("recursive_glob", False))
-    if not input_files:
-        raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
-
-    missing = [str(path) for path in input_files if not _input_exists(path)]
-    if missing:
-        raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
-    _validate_input_formats(input_files)
-
-    output_paths = _resolve_output_paths(input_files, output, output_dir)
 
     # Dostępność i dostawca korekty liczone dla TEGO wywołania (profil + jawne flagi).
     scan_profile = cast("dict[str, object] | None", scan_kwargs.get("profile"))
@@ -2666,24 +2707,30 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
         valid = ", ".join(sorted(public_fields))
         raise click.ClickException(f"Nieznany klucz: {key}. Dostępne: {valid}")
 
-    data = settings.model_dump()
-    data[field_name] = _coerce_config_value(field_name, value, settings)
+    shown = _coerce_config_value(field_name, value, settings)
+    # Zapis zmienia tylko to pole na bazie config.toml (bez wartości ze środowiska i `.env`).
     # Walidacja pydantic (field_validatory: theme, *_device, epub_backend…) — zamiast surowego
     # ValidationError podnosimy czytelny ClickException z pierwszym komunikatem; plik nietknięty.
     try:
-        updated = Settings(**data)
+        update_settings({field_name: shown})
     except ValidationError as exc:
         first = exc.errors()[0]
         loc = first.get("loc")
         field = str(loc[0]) if loc else field_name
         raise click.ClickException(f"Nieprawidłowa wartość dla {field}: {first['msg']}") from exc
-    save_settings(updated)
-    shown = data[field_name]
     if _is_secret_key(field_name):
         # Sekret nie trafia na ekran ani w całości, ani jako maska z fragmentami (historia
         # terminala, logi CI) — wystarczy potwierdzenie, że został zapisany albo wyczyszczony.
         shown = "(ustawiony — wartość ukryta)" if str(shown).strip() else "(wyczyszczony)"
     console.print(f"[green]Zapisano:[/] {field_name} = {shown}")
+    env_var = settings.env_sources.get(field_name)
+    if env_var is not None:
+        # Nazwa zmiennej z chwili odczytu ustawień; bez wartości, bo zmienna może zawierać sekret.
+        err_console.print(
+            f"[yellow]Uwaga:[/] {field_name} zapisano w config.toml, ale przesłania go zmienna "
+            f"środowiskowa {env_var} (albo .env w trybie dev). Dopóki jest ustawiona, "
+            "pdf2md używa jej wartości."
+        )
 
 
 @config_group.command("edit")

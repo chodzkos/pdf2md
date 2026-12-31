@@ -17,6 +17,7 @@ from typing import Any
 import pypdf
 import pytest
 from click.testing import CliRunner, Result
+from PIL import Image
 
 from pdf2md.cli.main import cli
 from pdf2md.core import config, history
@@ -24,6 +25,7 @@ from pdf2md.core.converter import ConversionError
 from pdf2md.core.registry import engine_registry
 from pdf2md.detection.hardware import HardwareInfo
 from pdf2md.engines.base import ConversionEngine, ConversionResult
+from pdf2md.utils.logging import setup_logging as real_setup_logging
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 SCAN_PDF = FIXTURES / "test_scan.pdf"
@@ -812,6 +814,216 @@ def test_convert_batch_all_ok_exit_0(env: Path) -> None:
     assert payload["data"]["summary"]["failed"] == 0
 
 
+def _same_name_inputs(
+    env: Path, first_name: str = "r.pdf", second_name: str = "r.pdf"
+) -> tuple[Path, Path]:
+    (env / "x").mkdir()
+    (env / "y").mkdir()
+    return _copy(TEXT_PDF, env / "x" / first_name), _copy(TEXT_PDF, env / "y" / second_name)
+
+
+def _assert_output_collision(result: Result, engine: FakeEngine, *paths: Path | str) -> None:
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["error"]["code"] == "usage_error"
+    assert payload["data"] is None
+    for path in paths:
+        assert str(path) in payload["error"]["message"]
+    assert engine.calls == []
+
+
+@pytest.mark.parametrize("option", ["--output-dir", "-o"])
+@pytest.mark.parametrize("mode", ["fresh", "existing", "dry-run"])
+def test_convert_same_output_name_is_usage_error(
+    env: Path, monkeypatch: pytest.MonkeyPatch, option: str, mode: str
+) -> None:
+    first, second = _same_name_inputs(env)
+    # Plik bez kolizji na początku listy też nie może zostać skonwertowany.
+    other = _copy(TEXT_PDF, env / "a.pdf")
+    out_dir = env / "out"
+    if mode == "existing":
+        out_dir.mkdir()
+        (out_dir / "r.md").write_text("stary wynik", encoding="utf-8")
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    inputs = [str(other), str(first), str(second)]
+    args = ["convert", *inputs, "-e", "atrapa", option, str(out_dir), "--json"]
+    if mode == "dry-run":
+        args.append("--dry-run")
+
+    result = _run(*args)
+
+    _assert_output_collision(result, engine, first, second, out_dir / "r.md")
+    if mode == "existing":
+        assert [path.name for path in out_dir.iterdir()] == ["r.md"]
+        assert (out_dir / "r.md").read_text(encoding="utf-8") == "stary wynik"
+    else:
+        assert not out_dir.exists()
+
+
+def test_convert_collision_redacts_password_in_text_mode(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hasło z --password wklejone w nazwy plików nie trafia do tekstowego błędu kolizji."""
+    name = f"raport-{SECRET_PASSWORD}.pdf"
+    first, second = _same_name_inputs(env, first_name=name, second_name=name)
+    out_dir = env / "out"
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    # Prawdziwe logowanie: kolizja nie może zostawić logs/ w katalogu roboczym.
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", real_setup_logging)
+    monkeypatch.chdir(env)
+    before = set(env.rglob("*"))
+
+    options = ("-e", "atrapa", "-o", str(out_dir), "--password", SECRET_PASSWORD)
+    result = _run("convert", str(first), str(second), *options)
+
+    assert result.exit_code == 2
+    assert result.stdout == ""  # tryb tekstowy: błąd na stderr, bez JSON na stdout
+    target = out_dir / "raport-***.md"
+    expected = f"Pliki {first} i {second} mają ten sam plik wynikowy: {target}"
+    assert expected.replace(SECRET_PASSWORD, "***") in result.stderr
+    assert SECRET_PASSWORD not in result.output
+    assert set(env.rglob("*")) == before  # żadnego zapisu: ani out/, ani logs/, ani configu
+    assert not history.history_db_path().exists()
+    assert engine.calls == []
+
+
+def test_convert_same_stem_without_output_option_is_usage_error(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Ścieżka względna i bezwzględna wskazują ten sam plik wynikowy skan.md.
+    docs = env / "docs"
+    docs.mkdir()
+    _copy(SCAN_PDF, docs / "skan.pdf")
+    image = docs / "skan.jpg"
+    Image.new("RGB", (64, 64), "white").save(image)
+    old = docs / "skan.md"
+    old.write_text("stary wynik", encoding="utf-8")
+    engine = FakeEngine("Atrapa", ocr=True)
+    _use_engines(monkeypatch, engine)
+    # Prawdziwe logowanie: kolizja nie może zostawić logs/ w katalogu roboczym.
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", real_setup_logging)
+    monkeypatch.chdir(docs)
+
+    result = _run("convert", "skan.pdf", str(image), "-e", "atrapa", "--json")
+
+    _assert_output_collision(result, engine, "skan.pdf", image, image.with_suffix(".md"))
+    assert old.read_text(encoding="utf-8") == "stary wynik"
+    # Żadnego zapisu: ani logs/ obok plików, ani domyślnego configu, ani bazy historii.
+    assert sorted(path.name for path in docs.iterdir()) == ["skan.jpg", "skan.md", "skan.pdf"]
+    assert sorted(path.name for path in env.iterdir()) == ["docs"]
+    assert not history.history_db_path().exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Tworzenie dowiązań w Windows wymaga uprawnień")
+def test_convert_same_output_through_directory_symlink(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (env / "x").mkdir()
+    (env / "alias").symlink_to(env / "x", target_is_directory=True)
+    pdf = _copy(TEXT_PDF, env / "x" / "r.pdf")
+    image = env / "alias" / "r.jpg"
+    Image.new("RGB", (64, 64), "white").save(image)
+    engine = FakeEngine("Atrapa", ocr=True)
+    _use_engines(monkeypatch, engine)
+
+    result = _run("convert", str(pdf), str(image), "-e", "atrapa", "--json")
+
+    _assert_output_collision(result, engine, pdf, image, image.with_suffix(".md"))
+    assert sorted(path.name for path in (env / "x").iterdir()) == ["r.jpg", "r.pdf"]
+
+
+@pytest.mark.parametrize(
+    ("system", "first_name", "second_name", "collides"),
+    [
+        ("Windows", "r.pdf", "R.PDF", True),
+        ("Darwin", "r.pdf", "R.PDF", True),
+        ("Linux", "r.pdf", "R.PDF", False),
+        # Windows nie utożsamia „ß” z „ss” (inaczej niż str.casefold) — to dwa osobne pliki.
+        ("Windows", "Straße.pdf", "Strasse.pdf", False),
+    ],
+    ids=["windows-case", "darwin-case", "linux-case", "windows-sharp-s"],
+)
+def test_convert_output_name_case_follows_system(
+    env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    first_name: str,
+    second_name: str,
+    collides: bool,
+) -> None:
+    first, second = _same_name_inputs(env, first_name=first_name, second_name=second_name)
+    out_dir = env / "out"
+    outputs = [out_dir / Path(name).with_suffix(".md") for name in (first_name, second_name)]
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    monkeypatch.setattr("pdf2md.cli.main.platform.system", lambda: system)
+    monkeypatch.setattr(
+        "pdf2md.cli.main.detect_pdf_type", lambda path: {"type": "native", "pages": 1}
+    )
+
+    # Dry-run: bez zapisu, więc wynik nie zależy od systemu plików maszyny testowej.
+    options = ("-e", "atrapa", "-o", str(out_dir), "--dry-run", "--json")
+    result = _run("convert", str(first), str(second), *options)
+
+    if collides:
+        _assert_output_collision(result, engine, first, second, outputs[1])
+    else:
+        assert result.exit_code == 0, result.stderr
+        files = _payload(result)["data"]["files"]
+        assert [entry["output"] for entry in files] == [str(path) for path in outputs]
+    assert not out_dir.exists()
+
+
+def test_convert_output_name_unicode_form_collides_on_darwin(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # „café” z literą złożoną (NFC) i z osobnym akcentem (NFD): na macOS to ten sam plik.
+    composed, decomposed = "café.pdf", "cafe\u0301.pdf"
+    first, second = _same_name_inputs(env, first_name=composed, second_name=decomposed)
+    out_dir = env / "out"
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+    monkeypatch.setattr("pdf2md.cli.main.platform.system", lambda: "Darwin")
+
+    # Bez --dry-run: kolizja musi zostać wykryta przed konwersją i przed jakimkolwiek zapisem.
+    result = _run("convert", str(first), str(second), "-e", "atrapa", "-o", str(out_dir), "--json")
+
+    _assert_output_collision(result, engine, first, second)
+    assert not out_dir.exists()
+    assert not list(env.rglob("*.md"))
+
+
+def test_convert_same_name_in_different_directories_still_converts(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _same_name_inputs(env)
+    other = _copy(TEXT_PDF, env / "y" / "s.pdf")
+    out_dir = env / "out"
+    engine = FakeEngine("Atrapa")
+    _use_engines(monkeypatch, engine)
+
+    # Wyniki obok plików źródłowych: x/r.md i y/r.md nie kolidują.
+    beside = _run("convert", str(first), str(second), "-e", "atrapa", "--json")
+    # Wspólny katalog, różne nazwy.
+    shared = _run("convert", str(first), str(other), "-e", "atrapa", "-o", str(out_dir), "--json")
+    # Ponowienie pojedynczego pliku nadpisuje jego własny wynik.
+    (out_dir / "r.md").write_text("stary wynik", encoding="utf-8")
+    retry = _run("convert", str(first), "-e", "atrapa", "-o", str(out_dir), "--json")
+
+    for result, total in ((beside, 2), (shared, 2), (retry, 1)):
+        assert result.exit_code == 0
+        assert _payload(result)["data"]["summary"]["ok"] == total
+    retried = (out_dir / "r.md").read_text(encoding="utf-8")
+    assert "stary wynik" not in retried
+    assert "tekst" in retried
+    assert first.with_suffix(".md").is_file()
+    assert second.with_suffix(".md").is_file()
+    assert sorted(path.name for path in out_dir.iterdir()) == ["r.md", "s.md"]
+    assert len(engine.calls) == 5
+
+
 @pytest.mark.parametrize(
     ("exception", "code"),
     [
@@ -1213,6 +1425,70 @@ def test_json_never_leaks_password_or_api_keys(env: Path, monkeypatch: pytest.Mo
     assert message == "auth failed: password=*** key=***"
     assert SECRET_PASSWORD not in result.stdout
     assert SECRET_API_KEY not in result.stdout
+
+
+@pytest.mark.parametrize("source", ["env", "config"])
+@pytest.mark.parametrize("name", ["anthropic_api_key", "pdf2md_api_token"])
+def test_convert_missing_file_name_does_not_leak_api_key(
+    env: Path, monkeypatch: pytest.MonkeyPatch, source: str, name: str
+) -> None:
+    """Klucz API albo token usługi wklejony w nazwę brakującego pliku nie trafia na stdout ani stderr."""
+    config_file = env / "config" / "config.toml"
+    if source == "env":
+        monkeypatch.setenv(name.upper(), SECRET_API_KEY)
+    else:
+        monkeypatch.delenv(name.upper(), raising=False)
+        config_file.parent.mkdir()
+        section = "mcp" if name == "pdf2md_api_token" else "api_keys"
+        config_file.write_text(f'[{section}]\n{name} = "{SECRET_API_KEY}"\n', encoding="utf-8")
+    before = config_file.read_bytes() if source == "config" else None
+    # Prawdziwe logowanie: błąd użycia nie może zostawić logs/ ani domyślnego configu.
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", real_setup_logging)
+    monkeypatch.chdir(env)
+
+    result = _run("convert", f"raport-{SECRET_API_KEY}.pdf", "-e", "textlayer", "--json")
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "file_not_found"
+    assert "raport-***.pdf" in payload["error"]["message"]
+    assert "raport-***.pdf" in result.stderr
+    assert SECRET_API_KEY not in result.stdout
+    assert SECRET_API_KEY not in result.stderr
+    if source == "env":
+        assert list(env.iterdir()) == []
+    else:
+        assert [path.name for path in env.iterdir()] == ["config"]
+        assert [path.name for path in config_file.parent.iterdir()] == ["config.toml"]
+        assert config_file.read_bytes() == before
+    assert not history.history_db_path().exists()
+
+
+def test_convert_invalid_llm_does_not_leak_api_key(
+    env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Klucz API podany jako niedozwolona wartość --llm nie trafia na stdout ani stderr."""
+    fake_key = "fake-key-153-test-xyz"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", fake_key)
+    # Prawdziwe logowanie: błąd użycia nie może zostawić logs/ ani domyślnego configu.
+    monkeypatch.setattr("pdf2md.cli.main.setup_logging", real_setup_logging)
+    monkeypatch.chdir(env)
+
+    result = _run("convert", "x.pdf", "--llm", fake_key, "--json")
+
+    assert result.exit_code == 2
+    payload = _payload(result)
+    assert payload["command"] == "convert"
+    assert payload["data"] is None
+    assert payload["error"]["code"] == "usage_error"
+    assert "--llm" in payload["error"]["message"]
+    assert "***" in payload["error"]["message"]
+    assert fake_key not in result.stdout
+    assert fake_key not in result.stderr
+    assert list(env.iterdir()) == []
+    assert not history.history_db_path().exists()
 
 
 @pytest.mark.parametrize(

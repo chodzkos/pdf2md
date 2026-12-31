@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.metadata
 import json
 import urllib.request
+from typing import Any
 
 from chodzkos_gui_kit.qt.dialogs import pick_dir
 from pydantic import ValidationError
@@ -25,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from pdf2md.core.config import Settings, get_settings, save_settings
+from pdf2md.core.config import Settings, get_settings, update_settings
 from pdf2md.core.registry import engine_registry
 from pdf2md.core.retired_engines import retired_engine_name
 from pdf2md.detection.hardware import cuda_usable
@@ -213,24 +214,32 @@ class SettingsDialog(QDialog):
             if value.lower() == target:
                 self._default_engine.setCurrentIndex(idx)
                 break
+        # Stan pól tuż po wczytaniu: zapis obejmuje tylko pola, które użytkownik potem zmienił.
+        # Porównujemy odczyt z widżetów (po strip i po dopasowaniu combo), nie wartości ustawień.
+        self._loaded_values = self._field_values()
+
+    def _field_values(self) -> dict[str, Any]:
+        values: dict[str, Any] = {
+            "anthropic_api_key": self._anthropic_key.text().strip(),
+            "openai_api_key": self._openai_key.text().strip(),
+            "gemini_api_key": self._gemini_key.text().strip(),
+            "default_engine": str(self._default_engine.currentData()),
+            "default_output_dir": self._default_output_dir.text().strip(),
+            "default_language": self._default_language.text().strip() or "pol+eng",
+            "docling_device": str(self._docling_device.currentData()),
+            "ollama_url": self._ollama_url.text().strip() or "http://localhost:11434",
+        }
+        # Puste pole modelu = „bez zmiany": klucza nie ma w wyniku, więc zapis go pomija,
+        # a podgląd dziedziczy bieżący model. Bez fallbacku z self._settings — po „Zastosuj"
+        # zawiera on wartość ze środowiska, która trafiłaby do config.toml.
+        ollama_model = self._ollama_model.currentText().strip()
+        if ollama_model:
+            values["ollama_model"] = ollama_model
+        return values
 
     def _settings_from_fields(self) -> Settings:
-        data = self._settings.model_dump()
-        data.update(
-            {
-                "anthropic_api_key": self._anthropic_key.text().strip(),
-                "openai_api_key": self._openai_key.text().strip(),
-                "gemini_api_key": self._gemini_key.text().strip(),
-                "default_engine": str(self._default_engine.currentData()),
-                "default_output_dir": self._default_output_dir.text().strip(),
-                "default_language": self._default_language.text().strip() or "pol+eng",
-                "docling_device": str(self._docling_device.currentData()),
-                "ollama_url": self._ollama_url.text().strip() or "http://localhost:11434",
-                "ollama_model": self._ollama_model.currentText().strip()
-                or self._settings.ollama_model,
-            }
-        )
-        return Settings(**data)
+        """Podgląd ustawień z pól okna (bez zapisu i bez ponownego czytania środowiska)."""
+        return self._settings.model_copy(update=self._field_values())
 
     def _set_combo_value(self, combo: QComboBox, value: str) -> None:
         index = combo.findData(value)
@@ -241,14 +250,21 @@ class SettingsDialog(QDialog):
         return cuda_usable()
 
     def _commit_settings(self) -> bool:
-        """Buduje i zapisuje Settings; przy ValidationError pokazuje komunikat i zwraca False.
+        """Zapisuje pola zmienione w oknie; przy ValidationError pokazuje komunikat, zwraca False.
+
+        Pola nietknięte przez użytkownika zostają w config.toml bez zmian — także wtedy, gdy
+        okno pokazuje w nich wartość ze zmiennej środowiskowej.
 
         Pułapka na przyszłość: dziś combos ograniczają wejście, ale gdyby pojawiło się pole
         walidowane spoza dozwolonego zbioru, użytkownik dostanie czytelny komunikat zamiast
         niewyłapanego wyjątku (i okno nie zamknie się z niezapisanymi danymi).
         """
+        values = self._field_values()
+        changes = {
+            name: value for name, value in values.items() if value != self._loaded_values.get(name)
+        }
         try:
-            self._settings = self._settings_from_fields()
+            update_settings(changes)
         except ValidationError as exc:
             first = exc.errors()[0]
             loc = first.get("loc")
@@ -260,7 +276,8 @@ class SettingsDialog(QDialog):
                 f"Nieprawidłowa wartość dla „{field}”: {first['msg']}",
             ).exec()
             return False
-        save_settings(self._settings)
+        self._settings = get_settings()
+        self._loaded_values = values
         self.saved = True
         return True
 
@@ -311,12 +328,15 @@ class SettingsDialog(QDialog):
         ).exec()
 
     def _populate_ollama_models(self, models: list[str]) -> None:
-        """Wypełnia dropdown modelami, zachowując bieżąco wybrany model."""
-        current = self._ollama_model.currentText().strip()
+        """Wypełnia dropdown modelami, zachowując bieżący tekst pola (także pusty i spoza listy)."""
+        current = self._ollama_model.currentText()
         self._ollama_model.clear()
         self._ollama_model.addItems(models)
         if current:
             self._select_ollama_model(current)
+        else:
+            # addItems wybiera pierwszą pozycję — puste pole ma zostać puste.
+            self._ollama_model.setCurrentIndex(-1)
 
     def _select_ollama_model(self, model: str) -> None:
         """Preselekcjonuje model; dodaje go do listy, jeśli go nie ma (combo jest editable)."""
@@ -352,6 +372,4 @@ class SettingsDialog(QDialog):
                 "Nie udało się pobrać modeli z Ollamy. Sprawdź URL i czy serwer działa.",
             ).exec()
             return
-        # Po „Wykryj modele" zaznacz w combo model z configu, jeśli jest na liście.
         self._populate_ollama_models(models)
-        self._select_ollama_model(self._settings.ollama_model)

@@ -63,6 +63,9 @@ Najważniejsze flagi:
 
 - `--engine` / `-e` — silnik (bez opcji: `conversion.default_engine`).
 - `--output` / `-o`, `--output-dir` — plik `.md`/`.epub` albo katalog batcha.
+  Jeśli dwa wejścia wskazują ten sam wynik (np. `x/r.pdf` i `y/r.pdf` przy `-o out`),
+  `convert` wymienia oba pliki i kończy się kodem 2 przed pierwszą konwersją.
+  Ponowna konwersja pojedynczego pliku nadal zastępuje jego poprzedni wynik.
 - `--llm`, `--llm-model`, `--llm-mode` — post-processing LLM (patrz zakładka LLM). `--llm local`
   = własny serwer zgodny z OpenAI z sekcji `[local_llm]` configu.
 - `--lang` — język OCR (domyślnie `pol+eng`).

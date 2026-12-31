@@ -13,18 +13,20 @@ import re
 import shutil
 import tempfile
 import tomllib
+from collections.abc import Mapping
 from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from loguru import logger
-from pydantic import Field, field_validator
+from pydantic import Field, PrivateAttr, field_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
     DotEnvSettingsSource,
     EnvSettingsSource,
+    NoDecode,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
 )
@@ -273,6 +275,8 @@ _ENV_OVERRIDES = {
     "pdf2md_api_url": "mcp_url_override",
     "pdf2md_api_token": "mcp_token_override",
 }
+#: Wewnętrzne pole Settings: pole → nazwa zmiennej, która je przesłania (wypełnia _AdaptedSource).
+_ENV_SOURCES_FIELD = "env_sources"
 
 
 class _AdaptedSource(PydanticBaseSettingsSource):
@@ -282,6 +286,10 @@ class _AdaptedSource(PydanticBaseSettingsSource):
     zmiennej środowiskowej albo z `.env` trafiają wyłącznie do wewnętrznych pól
     `mcp_url_override` i `mcp_token_override`, więc `pdf2md_api_url` i `pdf2md_api_token`
     zostają wartościami z config.toml i tylko one są zapisywane.
+
+    Opakowanie jest też jedynym źródłem pola `env_sources` (pole → nazwa przesłaniającej je
+    zmiennej): wartość podaną z zewnątrz usuwa z każdego źródła, a dla środowiska i `.env`
+    wpisuje nazwy zmiennych, które faktycznie coś ustawiły.
     """
 
     def __init__(self, inner: PydanticBaseSettingsSource, origin: str) -> None:
@@ -301,11 +309,22 @@ class _AdaptedSource(PydanticBaseSettingsSource):
         return self._inner.get_field_value(field, field_name)
 
     def __call__(self) -> dict[str, Any]:
-        data = dict(resolve_mineru_alias(self._inner(), self._origin))
-        for public, internal in _ENV_OVERRIDES.items():
+        raw = self._inner()
+        data = dict(resolve_mineru_alias(raw, self._origin))
+        data.pop(_ENV_SOURCES_FIELD, None)  # pole wewnętrzne, nigdy z zewnątrz
+        for internal in _ENV_OVERRIDES.values():
             data.pop(internal, None)  # pole wewnętrzne, nie opcja konfiguracji
-            if isinstance(self._inner, EnvSettingsSource) and public in data:
-                data[internal] = data.pop(public)  # także z `.env`
+        if not isinstance(self._inner, EnvSettingsSource):  # EnvSettingsSource to także `.env`
+            return data
+        # W `.env` mogą być także zmienne innych aplikacji (extra="ignore").
+        names = {name: name.upper() for name in data.keys() & _public_fields()}
+        if "mineru_tier" in data and "mineru_tier" not in raw:
+            names["mineru_tier"] = MINERU_TIER_ALIAS.upper()  # wartość przyszła ze starej nazwy
+        for public, internal in _ENV_OVERRIDES.items():
+            if public in data:
+                data[internal] = data.pop(public)
+        if names:
+            data[_ENV_SOURCES_FIELD] = names
         return data
 
     def __repr__(self) -> str:
@@ -363,8 +382,9 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(
         # .env ładowane tylko w trybie dev — ścieżkę wybiera _resolve_env_file() i podaje
-        # jako _env_file przy tworzeniu Settings (produkcyjnie None → .env ignorowany).
-        env_file=".env",
+        # jako _env_file przy tworzeniu Settings (produkcyjnie None → .env ignorowany). Bez niej,
+        # także w `Settings(...)` wywołanym bezpośrednio, .env nie jest czytany.
+        env_file=None,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -474,6 +494,22 @@ class Settings(BaseSettings):
     mcp_preview_chars: int = 2000  # najwięcej znaków podglądu w job_result
     #: "" = systemowy katalog tymczasowy; każde pobranie dostaje własny prywatny podkatalog.
     mcp_output_dir: str = ""
+
+    #: Pole → nazwa zmiennej środowiskowej (albo wpisu `.env` w trybie dev), która w chwili
+    #: odczytu przesłaniała wartość z config.toml. Pole wewnętrzne: wypełnia je tylko opakowanie
+    #: źródeł (NoDecode: zmienna ENV_SOURCES nie jest nawet parsowana), nigdy nie jest zapisywane.
+    env_sources: Annotated[dict[str, str], NoDecode] = Field(
+        default_factory=dict, exclude=True, repr=False
+    )
+    #: Wartości pól przesłoniętych przez środowisko, z chwili odczytu. Przechodzą przez
+    #: `model_copy`, więc zapis odróżnia jawną zmianę od override także po zniknięciu zmiennej.
+    _env_values: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    def model_post_init(self, context: Any, /) -> None:
+        # Adres i token usługi ze środowiska żyją w polach wewnętrznych — pola jawne są z pliku.
+        self._env_values = {
+            name: getattr(self, name) for name in self.env_sources if name not in _ENV_OVERRIDES
+        }
 
     @property
     def effective_api_url(self) -> str:
@@ -779,6 +815,47 @@ class Settings(BaseSettings):
 
 _settings_cache: Settings | None = None
 
+#: Pola ustawień z kluczami API — jedyna lista sekretów do maskowania w komunikatach.
+API_KEY_FIELDS = tuple(name for name in Settings.model_fields if name.endswith("_api_key"))
+# Pola, których wartości nie mogą trafić do komunikatów: klucze API i token usługi.
+_SECRET_FIELDS = (*API_KEY_FIELDS, "pdf2md_api_token")
+
+
+def api_key_values(settings: Settings) -> list[str]:
+    """Niepuste klucze API i tokeny usługi (z pliku i ze środowiska) z wczytanych ustawień."""
+    values = [getattr(settings, name) for name in _SECRET_FIELDS]
+    return [value for value in (*values, settings.effective_api_token) if value]
+
+
+def _dev_mode() -> bool:
+    return os.environ.get("PDF2MD_DEV", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def peek_api_keys() -> list[str]:
+    """Klucze API i token usługi do maskowania komunikatów — bez wczytywania i walidacji ustawień.
+
+    Tylko odczyt: nic nie tworzy, nie naprawia, nie loguje i nigdy nie zgłasza błędu
+    (zepsuty config nie może przesłonić właściwego komunikatu). Bez cache zbiera wartości
+    ze wszystkich źródeł naraz: zmienne środowiskowe, `.env` (tylko tryb dev), config.toml.
+    """
+    if _settings_cache is not None:
+        return api_key_values(_settings_cache)
+    # `env_vars` to surowe zmienne (nazwy małymi literami) — bez parsowania innych ustawień.
+    sources: list[Mapping[str, object]] = [EnvSettingsSource(Settings).env_vars]
+    if _dev_mode():
+        # model_config wskazuje `.env`; plik jest czytany już przy tworzeniu źródła.
+        with suppress(OSError, UnicodeError):
+            sources.append(DotEnvSettingsSource(Settings).env_vars)
+    # ValueError obejmuje TOMLDecodeError i UnicodeError.
+    with suppress(OSError, ValueError), open(_CONFIG_FILE, "rb") as f:
+        sources.extend(section for section in tomllib.load(f).values() if isinstance(section, dict))
+    return [
+        value
+        for source in sources
+        for name in _SECRET_FIELDS
+        if isinstance(value := source.get(name), str) and value
+    ]
+
 
 def _resolve_env_file() -> str | None:
     """Ścieżka pliku `.env` do załadowania albo None.
@@ -791,7 +868,7 @@ def _resolve_env_file() -> str | None:
     env_path = Path(".env").resolve()
     if not env_path.is_file():
         return None
-    if os.environ.get("PDF2MD_DEV", "").strip().lower() in {"1", "true", "yes", "on"}:
+    if _dev_mode():
         logger.info("Tryb dev (PDF2MD_DEV=1): ładuję override z {}", env_path)
         return str(env_path)
     logger.info(
@@ -813,9 +890,68 @@ def get_settings() -> Settings:
     return _settings_cache
 
 
-def save_settings(settings: Settings) -> None:
-    """Zapisuje ustawienia atomowo do ~/.config/pdf2md/config.toml."""
+class _FileSettings(Settings):
+    """Ustawienia z samego config.toml i wartości domyślnych — bez środowiska i `.env`."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (_AdaptedSource(init_settings, _source_origin(init_settings)),)
+
+
+def _public_fields() -> set[str]:
+    """Pola zapisywane do config.toml (bez pól wewnętrznych)."""
+    return {name for name, field in Settings.model_fields.items() if not field.exclude}
+
+
+def update_settings(changes: Mapping[str, Any]) -> Settings:
+    """Zmienia w config.toml tylko wskazane pola; reszta zostaje taka, jak w pliku.
+
+    Podstawą jest zawartość pliku (i wartości domyślne), nigdy ustawienia skuteczne: zmienne
+    środowiskowe i `.env` nie trafiają do pliku. Walidowana jest dopiero całość po nałożeniu
+    zmian, więc zmiana może naprawić nieprawidłową wartość w pliku; `ValidationError` zostawia
+    plik bez zmian. Zwraca zapisane ustawienia; `get_settings()` wczyta je od nowa, z
+    pierwszeństwem środowiska.
+    """
     global _settings_cache
+    unknown = set(changes) - _public_fields()
+    if unknown:
+        raise KeyError(f"Nieznane pola konfiguracji: {', '.join(sorted(unknown))}")
+    stored = _load_toml_flat()
+    if "mineru_tier" in changes:
+        stored.pop(MINERU_TIER_ALIAS, None)  # jawna wartość zastępuje starą nazwę z pliku
+    updated = _FileSettings(**(stored | dict(changes)))
+    _write_settings(updated)
+    _settings_cache = None
+    return updated
+
+
+def save_settings(settings: Settings) -> None:
+    """Zapisuje `settings` do config.toml, bez wartości przesłoniętych przez środowisko.
+
+    Pole, które przy odczycie `settings` miało wartość ze zmiennej środowiskowej albo `.env`
+    i nadal ją ma, zostaje w pliku bez zmian — także gdy zmienna zdążyła zniknąć albo
+    `settings` jest kopią (`model_copy`). Zmienione jawnie jest zapisywane jak każde inne.
+    Jawny zapis pojedynczych pól: `update_settings`.
+    """
+    env_values = settings._env_values
+    update_settings(
+        {
+            name: getattr(settings, name)
+            for name in _public_fields()
+            if name not in env_values or getattr(settings, name) != env_values[name]
+        }
+    )
+
+
+def _write_settings(settings: Settings) -> None:
+    """Zapisuje ustawienia atomowo do ~/.config/pdf2md/config.toml."""
     _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     lines = [
         "# Konfiguracja pdf2md\n",
@@ -903,4 +1039,3 @@ def save_settings(settings: Settings) -> None:
         with suppress(FileNotFoundError):
             os.unlink(tmp_path)
         raise
-    _settings_cache = settings

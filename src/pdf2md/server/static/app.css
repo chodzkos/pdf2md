@@ -305,6 +305,14 @@ progress {
   color: var(--muted);
 }
 
+.job-warnings {
+  margin: 0;
+  padding-left: 1.25rem;
+  font-size: 0.9375rem;
+  color: var(--warn);
+  overflow-wrap: anywhere;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

@@ -952,3 +952,40 @@ def test_wzgledna_sciezka_bazy_wskazuje_te_sama_baze_po_zmianie_katalogu(
     (in_b,) = JobStore(dir_b / "jobs.db").list()
     assert (in_a.id, in_a.state) == (job_a.id, JobState.DONE)
     assert (in_b.id, in_b.state, in_b.started_at) == (job_b.id, JobState.QUEUED, None)
+
+
+def test_ostrzezenia_wykonania_trafiaja_do_zadania_razem_ze_stanem_done(tmp_path: Path) -> None:
+    """#183: wykonanie zgłasza ostrzeżenia przez ``JobContext`` — protokół runnera bez zmian."""
+    db = tmp_path / "jobs.sqlite3"
+    store = JobStore(db)
+    jobs = [store.enqueue(name) for name in ("dobre.pdf", "blad.pdf", "anulowane.pdf", "ciche.pdf")]
+    seen: list[tuple[str, ...]] = []
+
+    def runner(job: Job, ctx: JobContext) -> list[Path]:
+        name = job.input_path.name
+        if name != "ciche.pdf":
+            ctx.add_warnings([f"ostrzeżenie 1: {name}"])
+            ctx.add_warnings(iter([f"ostrzeżenie 2: {name}", f"ostrzeżenie 1: {name}"]))
+        if name == "dobre.pdf":
+            running = store.get(job.id)
+            assert running is not None
+            seen.append(running.warnings)
+        if name == "blad.pdf":
+            raise RuntimeError("silnik padł")
+        if name == "anulowane.pdf":
+            raise JobCancelled("anulowano")
+        return []
+
+    with Worker(store, runner) as worker:
+        finished = [worker.run_once() for _ in jobs]
+
+    assert [job.state for job in finished if job is not None] == [
+        JobState.DONE,
+        JobState.FAILED,
+        JobState.CANCELLED,
+        JobState.DONE,
+    ]
+    assert seen == [()]  # w trakcie zadania nic nie jest jeszcze zapisane
+    expected = [("ostrzeżenie 1: dobre.pdf", "ostrzeżenie 2: dobre.pdf"), (), (), ()]
+    assert [job.warnings for job in finished if job is not None] == expected
+    assert [job.warnings for job in JobStore(db).list()] == expected

@@ -116,8 +116,10 @@ Zanim zgłosisz sukces, sprawdź:
 
 1. `state` to `done`, a `format` w odpowiedzi `job_result` jest tym, o który prosił użytkownik.
 2. Plik `path` istnieje i `size_bytes` jest większe od zera.
-3. Mały wynik wielostronicowego skanu może świadczyć o brakach OCR. Zgłoś wątpliwość,
-   nie obiecuj poprawności tekstu na podstawie samego stanu zadania.
+3. Sprawdź `warnings` w `job_status` i `job_result` (lista komunikatów, domyślnie `[]`).
+   Przekaż ostrzeżenia użytkownikowi także przy `done`. Przy `image_pages_without_text`
+   podaj numery stron i zaproponuj OCR, ale nie ponawiaj konwersji bez zgody. Nawet przy
+   pustej liście mały wynik wielostronicowego skanu może świadczyć o brakach OCR.
 4. Gdy użytkownik wymaga obrazów, sprawdź lokalnie po nazwach plików w ZIP, czy są w nim
    oczekiwane ilustracje, a gdy znasz ich liczbę — czy są wszystkie. Stan `done`, rozmiar
    i poprawność archiwum nie wystarczają: ZIP może zawierać sam Markdown. Zgłoś braki albo

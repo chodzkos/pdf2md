@@ -594,6 +594,127 @@ def test_api_nie_ujawnia_tekstu_bledu_silnika(service: Service, client: Client) 
     assert stored is not None and stored.error == detail  # szczegóły zostają w bazie
 
 
+SAFE_WARNINGS = [
+    "image_pages_without_text: bez OCR nie odczytano tekstu z obrazów (strony: 2, 14). "
+    "Użyj silnika z OCR albo zainstaluj dodatek ocr-lite.",
+    "empty_output: silnik 'PyMuPDF4LLM' zwrócił pusty Markdown (dopuszczony przez allow-empty).",
+    "llm_empty_correction: strona 3: dostawca LLM zwrócił pustą korektę — zachowano tekst OCR.",
+    "llm_empty_correction: strona o nieznanym numerze: dostawca LLM zwrócił pustą korektę — "
+    "zachowano tekst OCR.",
+    "VLM Endpoint: 2 z 9 stron nieudanych (strony: 4, 7) — brak ich treści w wyniku",
+]
+
+
+def _engine_warns(service: Service, monkeypatch: pytest.MonkeyPatch, texts: list[str]) -> None:
+    """Atrapa silnika dopisuje ``texts`` do ostrzeżeń wyniku konwersji."""
+    convert = service.engine.convert
+
+    def warned(pdf_path: str, **kwargs: object) -> ConversionResult:
+        result = convert(pdf_path, **kwargs)
+        result.warnings.extend(texts)
+        return result
+
+    monkeypatch.setattr(service.engine, "convert", warned)
+
+
+def test_zadanie_ma_liste_ostrzezen_takze_pusta(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quiet = client.post("/api/jobs", content=PDF)
+    assert quiet.status_code == 201 and quiet.json()["warnings"] == []
+    service.worker.run_once()
+    _engine_warns(service, monkeypatch, SAFE_WARNINGS)
+    warned = _submit(client)
+    service.worker.run_once()
+
+    state = client.get(f"/api/jobs/{quiet.json()['id']}")
+    assert state.status_code == 200
+    assert state.json()["state"] == "done" and state.json()["warnings"] == []
+    state = client.get(f"/api/jobs/{warned}")
+    assert state.status_code == 200 and state.json()["state"] == "done"
+    assert state.json()["results"] == ["md"] and state.json()["error"] is None
+    assert state.json()["warnings"] == SAFE_WARNINGS  # znane szablony i numery stron bez zmian
+    listed = client.get("/api/jobs")
+    assert listed.status_code == 200
+    assert [job["warnings"] for job in listed.json()] == [[], SAFE_WARNINGS]
+    assert client.get(f"/api/jobs/{warned}/result").status_code == 200
+
+
+def test_zadanie_zakonczone_bledem_nie_ma_ostrzezen(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job_id = _submit(client)
+    _engine_warns(service, monkeypatch, SAFE_WARNINGS[:1])
+    service.engine.markdown = ""  # pusty wynik bez allow_empty to błąd zadania
+    service.worker.run_once()
+
+    state = client.get(f"/api/jobs/{job_id}").json()
+    assert state["state"] == "failed" and state["warnings"] == [] and state["results"] == []
+
+
+def test_api_nie_ujawnia_tresci_nieznanych_ostrzezen(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sam prefiks kodu nie czyni ostrzeżenia bezpiecznym — liczy się cały znany szablon."""
+    secret = secrets.token_urlsafe()
+    safe = SAFE_WARNINGS[0]
+    unsafe = [
+        f"image_pages_without_text: nie udało się otworzyć /srv/obce/plik.pdf (klucz {secret})",
+        f"{safe} Zobacz {service.root}/uploads i klucz {secret}.",
+        safe.replace("strony: 2, 14", f"strony: 2, /srv/obce/{secret}"),
+        f"{safe}\n/srv/obce/{secret}",
+        f"empty_output: silnik '/srv/obce/{secret}' zwrócił pusty Markdown "
+        "(dopuszczony przez allow-empty).",
+        f"RuntimeError: /srv/obce/model.bin: klucz {secret}",
+        f"/srv/obce/{secret}: 2 z 9 stron nieudanych (strony: 4, 7) — brak ich treści w wyniku",
+    ]
+    _engine_warns(service, monkeypatch, [unsafe[0], safe, *unsafe[1:]])
+    job_id = _submit(client)
+    service.worker.run_once()
+
+    state = client.get(f"/api/jobs/{job_id}")
+    assert state.status_code == 200 and state.json()["state"] == "done"
+    shown = state.json()["warnings"]
+    # Nieznane ostrzeżenia zastępuje jeden stały opis; znane zostaje w swoim miejscu.
+    assert len(shown) == 2 and shown[1] == safe and shown[0] != safe
+    assert "operator" in shown[0]
+    for text in (state.text, client.get("/api/jobs").text):
+        assert secret not in text and "/srv/obce" not in text and str(service.root) not in text
+    stored = service.store.get(job_id)
+    assert stored is not None and len(stored.warnings) == len(unsafe) + 1  # szczegóły w bazie
+    assert stored.warnings[1] == safe
+
+
+def test_szablony_bezpiecznych_ostrzezen_odpowiadaja_komunikatom_silnikow() -> None:
+    """Zmiana komunikatu w silniku bez poprawienia szablonu ukryłaby numery stron w API."""
+    from pdf2md.core.converter import empty_output_warning
+    from pdf2md.scan.correction import correct_page
+    from pdf2md.service.safe_warnings import GENERIC_WARNING, safe_warnings
+
+    class Blank:
+        name = "atrapa"
+
+        def correct(self, text: str, **kwargs: object) -> str:
+            return ""
+
+    produced = [empty_output_warning("PyMuPDF4LLM", allow_empty=True)]
+    for page in (3, None):
+        correct_page("tekst OCR", Blank(), page=page, warnings=produced)  # type: ignore[arg-type]
+
+    assert produced == SAFE_WARNINGS[1:4]
+    assert safe_warnings(SAFE_WARNINGS) == SAFE_WARNINGS
+    assert safe_warnings(tuple(SAFE_WARNINGS)) == SAFE_WARNINGS
+    assert safe_warnings(["x", SAFE_WARNINGS[0], "y", SAFE_WARNINGS[0], 7]) == [
+        GENERIC_WARNING,
+        SAFE_WARNINGS[0],
+    ]
+    assert safe_warnings(None) == safe_warnings("tekst") == safe_warnings([]) == []
+    # Odrzucony pusty wynik kończy zadanie błędem — ten komunikat nie jest szablonem.
+    assert safe_warnings([empty_output_warning("PyMuPDF4LLM", allow_empty=False)]) == [
+        GENERIC_WARNING
+    ]
+
+
 def test_api_nie_ujawnia_powodu_odmowy_bramki(service: Service, client: Client) -> None:
     secret = secrets.token_urlsafe()
     service.gate.reason = f"kolejka zajęta: /srv/obce/kolejka?token={secret}"

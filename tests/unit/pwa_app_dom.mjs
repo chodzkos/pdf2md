@@ -41,6 +41,11 @@ class Node {
     if (siblings.includes(this)) siblings.splice(siblings.indexOf(this), 1);
     this.parentNode = null;
   }
+  contains(node) { return node === this || this.children.some((child) => child.contains(node)); }
+  replaceWith(node) {
+    this.parentNode?.insertBefore(node, this);
+    this.remove();
+  }
   replaceChildren(...nodes) {
     [...this.children].forEach((child) => child.remove());
     this.append(...nodes);
@@ -289,6 +294,35 @@ const scenarios = {
     server.jobs = [job(11), job(12)];
     await timers.at(-1).callback();
     out.few = { hidden: ui("jobs-empty").hidden, cards: ui("jobs").children.length };
+  },
+
+  // Ostrzeżenia zakończonego zadania: lista z samym tekstem; brak pola (starsza usługa),
+  // pusta lista i zadanie w toku nie dają listy. Po odświeżeniu karta pokazuje nowy stan.
+  async warnings() {
+    const texts = [
+      "image_pages_without_text: bez OCR nie odczytano tekstu z obrazów (strony: 2).",
+      '<img src=x onerror="alert(1)"> **nie** [znacznik](javascript:alert(2))',
+    ];
+    const cards = () =>
+      ui("jobs").children.map((card) =>
+        card.children
+          .filter((child) => child.className === "job-warnings")
+          .map((list) => ({
+            tag: list.tagName,
+            items: list.children.map((item) => (
+              { tag: item.tagName, text: item.textContent, children: item.children.length }
+            )),
+          })),
+      );
+    const running = { ...job(14), state: "running", results: [], warnings: texts };
+    server.jobs = [{ ...job(11), warnings: texts }, { ...job(12), warnings: [] }, job(13), running];
+    await start();
+    out.texts = texts;
+    out.cards = cards(); // najnowsze na górze: 14, 13, 12, 11
+    server.jobs[3] = { ...job(14), warnings: texts.slice(0, 1) };
+    await timers.at(-1).callback();
+    out.finished = cards()[0];
+    out.service = ui("service").textContent; // tu aplikacja pokazałaby błąd odświeżenia
   },
 
   // Dokładnie limit znaków, jeden znak więcej i długi dokument, którego reszta zostaje na serwerze.

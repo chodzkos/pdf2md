@@ -93,7 +93,7 @@ from pdf2md.core.retired_engines import (
     retired_engine_notice,
     retired_engine_replacement,
 )
-from pdf2md.core.staging import SAME_FILE_MESSAGE, StagedOutput, commit_output, same_file
+from pdf2md.core.staging import SAME_FILE_MESSAGE, StagedOutput, atomic_write_text, commit_output, same_file
 from pdf2md.detection.dependencies import check_all
 from pdf2md.detection.hardware import HardwareInfo, detect_hardware, is_compute_cap_too_old
 from pdf2md.detection.pdf_type import detect_pdf_type
@@ -2020,11 +2020,16 @@ def forms(file: str, output_format: str, output: str | None) -> None:
 
     rendered = render_form_fields(fields, output_format)
     if out_path is not None:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        # Dopiero po mkdir ścieżka typu nowy/../alias może prowadzić do twardego dowiązania.
-        if same_file(path, out_path):
-            raise CliUsageError(SAME_FILE_MESSAGE.format(path=path), "same_file")
-        out_path.write_text(rendered, encoding="utf-8")
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            # Dopiero po mkdir ścieżka typu nowy/../alias może prowadzić do twardego dowiązania.
+            if same_file(path, out_path):
+                raise CliUsageError(SAME_FILE_MESSAGE.format(path=path), "same_file")
+            atomic_write_text(out_path, rendered, encoding="utf-8")
+        except OSError as exc:
+            raise click.ClickException(
+                f"Nie udało się zapisać wyniku do {out_path}: {exc}"
+            ) from None
         console.print(f"[green]Zapisano:[/] {out_path} ({len(fields)} pól)")
     else:
         click.echo(rendered)

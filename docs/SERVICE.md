@@ -20,15 +20,17 @@ runner = ConversionRunner("/var/lib/pdf2md/wyniki")
 worker = Worker(
     store,
     runner,
-    engine_of=runner.engine_key,                     # silnik zadania bez opcji `engine`
+    engine_of=runner.engine_key,  # silnik zadania bez opcji `engine`
     gate=CommandGate(["/usr/local/bin/gpu-wolne"]),  # opcjonalnie
-    retention=timedelta(days=14),                    # opcjonalnie
+    retention=timedelta(days=14),  # opcjonalnie
 )
 stopping = False
+
 
 def request_stop(*_):
     global stopping
     stopping = True
+
 
 signal.signal(signal.SIGTERM, request_stop)
 with worker, ThreadPoolExecutor(max_workers=1) as pool:
@@ -49,8 +51,8 @@ from pdf2md.service import JobStore
 store = JobStore("/var/lib/pdf2md/jobs.sqlite3")
 job = store.enqueue("/dane/raport.pdf", {"engine": "docling", "lang": "pol+eng"})
 
-store.get(job.id)     # bieżący stan: state, progress, output_paths, error, wait_reason
-store.list()          # wszystkie zadania w kolejności dodania
+store.get(job.id)  # bieżący stan: state, progress, output_paths, error, wait_reason
+store.list()  # wszystkie zadania w kolejności dodania
 store.cancel(job.id)  # anulowanie
 ```
 

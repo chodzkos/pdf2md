@@ -310,20 +310,22 @@ Każdy silnik implementuje ten sam interfejs:
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
+
 @dataclass
 class ConversionResult:
-    markdown: str           # Wynikowy Markdown
-    engine_used: str        # Nazwa silnika
-    pages: int              # Liczba stron
+    markdown: str  # Wynikowy Markdown
+    engine_used: str  # Nazwa silnika
+    pages: int  # Liczba stron
     warnings: list[str] = field(default_factory=list)
     metadata: dict = field(default_factory=dict)
 
+
 class ConversionEngine(ABC):
-    name: str               # "PyMuPDF4LLM"
-    description: str        # "Szybki, dla natywnych PDF"
-    supports_ocr: bool      # Czy radzi ze skanami?
-    supports_llm: bool      # Czy ma wbudowany tryb LLM?
-    requires_gpu: bool      # Czy potrzebuje GPU?
+    name: str  # "PyMuPDF4LLM"
+    description: str  # "Szybki, dla natywnych PDF"
+    supports_ocr: bool  # Czy radzi ze skanami?
+    supports_llm: bool  # Czy ma wbudowany tryb LLM?
+    requires_gpu: bool  # Czy potrzebuje GPU?
 
     @abstractmethod
     def is_available(self) -> bool:

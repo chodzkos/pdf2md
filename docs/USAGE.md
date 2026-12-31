@@ -9,6 +9,12 @@ nasłuchuje tylko lokalnie. [Instalacja, przykłady żądań i zabezpieczenia](A
 Pod adresem usługi działa też [aplikacja w przeglądarce](API.md#aplikacja-w-przeglądarce-pwa),
 przygotowana pod telefon.
 
+## Serwer MCP (`pdf2md mcp`)
+
+Klient MCP uruchamia `pdf2md mcp` przez stdio. Narzędzia pozwalają sprawdzić PDF, wybrać silnik,
+wysłać dokument do kolejki i pobrać wynik bez czekania na konwersję w jednym wywołaniu.
+[Konfiguracja i przykładowa kolejność wywołań](MCP.md).
+
 ## PDF z warstwą tekstu (CLI)
 
 Jeśli wynikiem ma być przeszukiwalny PDF zamiast Markdownu, zainstaluj dodatek
@@ -588,7 +594,7 @@ Kody w `error.code` na poziomie koperty:
 | `engine_unavailable` | 1 | Wybrany silnik nie jest zainstalowany/osiagalny (`convert`, `scan`, `bench` — w `bench` pozostale silniki sa mierzone, a `data` jest wypelnione) albo brak dostepnych silnikow (`compare`). |
 | `llm_unavailable` | 1 | Wybrany dostawca LLM nie jest gotowy. |
 | `missing_dependency` | 1 | `bench`: brak dodatku `bench` (`rapidfuzz`); komunikat podaje polecenie instalacji. |
-| `io_error` | 1 | `convert`: blad przy sprawdzaniu doslownej sciezki ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa lub blad listowania katalogu podanego bez znakow wzorca. Program przerywa cale polecenie przed konwersja. Wyjatek: gdy czesc katalogowa zawiera `*` lub `?` i nie ma dopasowan, odmowa dostepu lub petla dowiazan nie przerywa polecenia. |
+| `io_error` | 1 | `convert`: brak dostepu przy sprawdzaniu zwyklej sciezki (np. `z/q.pdf`), blad przy sprawdzaniu doslownej sciezki ze znakami wzorca (`[`, `*`, `?`), zerwane dowiazanie pod ta nazwa lub blad listowania katalogu podanego bez znakow wzorca. Program przerywa cale polecenie przed konwersja. Wyjatek: gdy czesc katalogowa zawiera `*` lub `?` i nie ma dopasowan, odmowa dostepu lub petla dowiazan nie przerywa polecenia. |
 | `conversion_failed` | 1 | Co najmniej jeden plik nieudany (`convert`, `scan`), co najmniej jeden uruchomiony silnik zakonczyl sie bledem (`compare`) albo co najmniej jeden dokument korpusu nieudany (`bench`; ma pierwszenstwo przed `engine_unavailable`); szczegoly w `data`. |
 | `internal_error` | 1 | Nieoczekiwany wyjatek komendy (slad na stderr). |
 | `interrupted` | 1 | Przerwanie komendy (Ctrl+C); na stderr `Aborted!`. |

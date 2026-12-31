@@ -374,6 +374,38 @@ def test_convert_denied_path_stops_before_conversion(env: Path, directory: str) 
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
+@pytest.mark.parametrize("json_mode", [True, False], ids=["json", "text"])
+def test_convert_denied_plain_path_stops_before_conversion(
+    env: Path, monkeypatch: pytest.MonkeyPatch, json_mode: bool
+) -> None:
+    monkeypatch.chdir(env)
+    engine = FakeEngine("test")
+    _use_engines(monkeypatch, engine)
+    _copy(TEXT_PDF, env / "r.pdf")
+    blocked = env / "z"
+    blocked.mkdir()
+    _copy(TEXT_PDF, blocked / "q.pdf")
+
+    blocked.chmod(0)
+    try:
+        if os.access(blocked, os.X_OK):
+            pytest.skip("Proces może przejść przez katalog mimo chmod 000")
+        flags = ["--json"] if json_mode else []
+        result = _run("convert", "r.pdf", "z/q.pdf", "--engine", "test", *flags)
+    finally:
+        blocked.chmod(0o700)
+
+    assert result.exit_code == 1
+    message = "Brak dostępu do ścieżki wejściowej: z/q.pdf"
+    if json_mode:
+        assert _payload(result)["error"] == {"code": "io_error", "message": message}
+    assert message in result.stderr
+    assert "Traceback" not in result.output
+    assert engine.calls == []
+    assert not list(env.rglob("*.md"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Wymaga uprawnień katalogów POSIX")
 def test_convert_denied_listing_stops_before_conversion(env: Path) -> None:
     first = _copy(TEXT_PDF, env / "r1.pdf")
     blocked = env / "z"
@@ -549,6 +581,30 @@ def windows_argv(monkeypatch: pytest.MonkeyPatch) -> None:
     # Włącz rozwijanie sys.argv także w Click, bez zmiany os.name dla pathlib i pytest.
     monkeypatch.setattr("click.core.os", SimpleNamespace(name="nt", environ=os.environ))
     monkeypatch.setattr("pdf2md.cli.main._WINDOWS", True)
+
+
+@pytest.mark.usefixtures("windows_argv")
+@pytest.mark.parametrize(
+    ("command", "param"),
+    [("scan", "pdf"), ("compare", "file"), ("forms", "file"), ("ocr-pdf", "input_pdf")],
+)
+@pytest.mark.parametrize("prefix", [[], ["--"]])
+def test_windows_single_file_preserves_brackets(
+    env: Path, monkeypatch: pytest.MonkeyPatch, command: str, param: str, prefix: list[str]
+) -> None:
+    folder = env / "docs"
+    folder.mkdir()
+    pdf = _copy(TEXT_PDF, folder / "r[1].pdf")
+    _copy(TEXT_PDF, folder / "r1.pdf")
+    monkeypatch.setenv("HOME", str(env))
+    monkeypatch.setenv("USERPROFILE", str(env))
+    monkeypatch.setenv("PDF_DIR", folder.name)
+    options = ["-o", "out.pdf"] if command == "ocr-pdf" else []
+    monkeypatch.setattr("sys.argv", ["pdf2md", *prefix, command, "~/$PDF_DIR/r[1].pdf", *options])
+    # Sprawdź argument po parsowaniu przez Click, bez uruchamiania silników.
+    monkeypatch.setattr(cli.commands[command], "callback", lambda **kwargs: Path(kwargs[param]))
+
+    assert cli(standalone_mode=False) == pdf
 
 
 @pytest.mark.usefixtures("windows_argv")
@@ -1344,19 +1400,19 @@ def test_json_never_leaks_password_or_api_keys(env: Path, monkeypatch: pytest.Mo
 
 
 @pytest.mark.parametrize("source", ["env", "config"])
+@pytest.mark.parametrize("name", ["anthropic_api_key", "pdf2md_api_token"])
 def test_convert_missing_file_name_does_not_leak_api_key(
-    env: Path, monkeypatch: pytest.MonkeyPatch, source: str
+    env: Path, monkeypatch: pytest.MonkeyPatch, source: str, name: str
 ) -> None:
-    """Klucz API wklejony w nazwę brakującego pliku nie trafia na stdout ani stderr."""
+    """Klucz API albo token usługi wklejony w nazwę brakującego pliku nie trafia na stdout ani stderr."""
     config_file = env / "config" / "config.toml"
     if source == "env":
-        monkeypatch.setenv("ANTHROPIC_API_KEY", SECRET_API_KEY)
+        monkeypatch.setenv(name.upper(), SECRET_API_KEY)
     else:
-        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
         config_file.parent.mkdir()
-        config_file.write_text(
-            f'[api_keys]\nanthropic_api_key = "{SECRET_API_KEY}"\n', encoding="utf-8"
-        )
+        section = "mcp" if name == "pdf2md_api_token" else "api_keys"
+        config_file.write_text(f'[{section}]\n{name} = "{SECRET_API_KEY}"\n', encoding="utf-8")
     before = config_file.read_bytes() if source == "config" else None
     # Prawdziwe logowanie: błąd użycia nie może zostawić logs/ ani domyślnego configu.
     monkeypatch.setattr("pdf2md.cli.main.setup_logging", real_setup_logging)

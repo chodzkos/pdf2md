@@ -27,11 +27,20 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
 from pdf2md.service.runner import ConversionRunner
 
-__all__ = ["AUTO", "AUTO_ENGINES", "DETECT_TIMEOUT_S", "auto_engine", "needs_ocr"]
+__all__ = [
+    "AUTO",
+    "AUTO_ENGINES",
+    "DETECT_TIMEOUT_S",
+    "auto_engine",
+    "needs_ocr",
+    "select_auto_engine",
+]
 
 #: Wartość opcji ``engine`` zlecająca dobór silnika usłudze.
 AUTO = "auto"
@@ -70,11 +79,27 @@ def needs_ocr(path: Path) -> bool:
     return done.returncode != 0 or done.stdout.strip() != '"native"'
 
 
+def select_auto_engine(
+    rows: Iterable[Mapping[str, Any]], ocr_needed: Callable[[], bool]
+) -> str | None:
+    """Pierwszy silnik z :data:`AUTO_ENGINES` pasujący do dokumentu albo ``None``.
+
+    ``rows`` to wiersze ``describe_engines()``, czyli także ``GET /api/engines`` (z tej funkcji
+    korzysta serwer MCP, E17). ``ocr_needed`` jest wołane dopiero wtedy, gdy jakiś silnik
+    z listy jest dozwolony i dostępny — inaczej i tak nie ma czym konwertować.
+    """
+    known = {str(row.get("key")): row for row in rows}
+    usable = [
+        key
+        for key in AUTO_ENGINES
+        if key in known and known[key].get("allowed") and known[key].get("available")
+    ]
+    if not usable:
+        return None
+    ocr = ocr_needed()
+    return next((key for key in usable if known[key].get("ocr") or not ocr), None)
+
+
 def auto_engine(conversion: ConversionRunner, path: Path) -> str | None:
     """Klucz silnika dla przesłanego pliku albo ``None``, gdy żaden z listy się nie nadaje."""
-    rows = {str(row["key"]): row for row in conversion.describe_engines(AUTO_ENGINES)}
-    usable = [key for key in AUTO_ENGINES if rows[key]["allowed"] and rows[key]["available"]]
-    if not usable:
-        return None  # bez detekcji: i tak nie ma czym konwertować
-    ocr = needs_ocr(path)
-    return next((key for key in usable if rows[key]["ocr"] or not ocr), None)
+    return select_auto_engine(conversion.describe_engines(AUTO_ENGINES), lambda: needs_ocr(path))

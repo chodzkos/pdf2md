@@ -130,7 +130,7 @@ LLM_MODES = ("none", "whole_document", "by_page", "by_chunk", "by_heading")
 
 
 #: Komendy logujące tylko na stderr — bez pliku logs/pdf2md.log w katalogu roboczym.
-STDERR_LOG_COMMANDS = frozenset({"bench", "serve"})
+STDERR_LOG_COMMANDS = frozenset({"bench", "mcp", "serve"})
 
 
 def _setup_command_logging(command: str | None, verbose: bool = False) -> None:
@@ -258,6 +258,10 @@ def _is_literal_file(pattern: str) -> bool:
     return False
 
 
+def _input_access_error(path: str | Path) -> CliError:
+    return CliError(f"Brak dostępu do ścieżki wejściowej: {path}", "io_error")
+
+
 def _expand_pattern(pattern: str, *, recursive: bool) -> list[str]:
     directory, basename = os.path.split(pattern)
     try:
@@ -285,7 +289,7 @@ def _expand_pattern(pattern: str, *, recursive: bool) -> list[str]:
         ):
             return []
         if isinstance(exc, PermissionError):
-            raise CliError(f"Brak dostępu do ścieżki wejściowej: {pattern}", "io_error") from exc
+            raise _input_access_error(pattern) from exc
         message = f"Nie można sprawdzić ścieżki wejściowej: {pattern} ({exc.strerror or exc})"
         raise CliError(message, "io_error") from exc
     return sorted(glob.glob(pattern, recursive=recursive))
@@ -301,6 +305,13 @@ def _expand_files(patterns: tuple[str, ...], *, recursive: bool = False) -> list
                 seen.add(path)
                 files.append(path)
     return files
+
+
+def _input_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except PermissionError as exc:
+        raise _input_access_error(path) from exc
 
 
 def _resolve_output_paths(
@@ -463,6 +474,11 @@ def _invalid_config_message(exc: ValidationError) -> str:
         f"Nieprawidłowa konfiguracja w {config_module._CONFIG_FILE}: {field}: {first['msg']}. "
         "Popraw ten plik w edytorze tekstu."
     )
+
+
+def _is_secret_key(key: str) -> bool:
+    """Czy klucz konfiguracji to sekret (klucz API albo token usługi) — nigdy na ekran."""
+    return key.endswith(("_api_key", "_api_token"))
 
 
 def _mask_secret(secret: str) -> str:
@@ -1103,13 +1119,15 @@ class _CliGroup(JsonAwareGroup):
         windows_expand_args: bool = True,
         **extra: Any,
     ) -> Any:
-        # W Windows zachowaj rozwijanie ~ i zmiennych, ale wzorce zostaw dla _expand_files.
-        is_convert = sys.argv[1:2] == ["convert"] or sys.argv[1:3] == ["--", "convert"]
-        if args is None and _WINDOWS and windows_expand_args and is_convert:
-            args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
-            # Tylko przy rozwijaniu sys.argv Click obsługiwał rekursywne **.
-            obj = extra.get("obj")
-            extra["obj"] = dict(obj if isinstance(obj, dict) else {}, recursive_glob=True)
+        if args is None and _WINDOWS and windows_expand_args:
+            command = self._command_name(sys.argv[1:])
+            if command in {"convert", "scan", "compare", "forms", "ocr-pdf"}:
+                # Zachowaj ~ i zmienne, ale nie pozwól Click zamienić r[1].pdf na r1.pdf.
+                args = [os.path.expandvars(os.path.expanduser(arg)) for arg in sys.argv[1:]]
+            if command == "convert":
+                # Tylko przy rozwijaniu sys.argv Click obsługiwał rekursywne **.
+                obj = extra.get("obj")
+                extra["obj"] = dict(obj if isinstance(obj, dict) else {}, recursive_glob=True)
         return super().main(
             args,
             prog_name,
@@ -1223,7 +1241,7 @@ def convert(
         if not input_files:
             raise CliUsageError("Nie znaleziono plików wejściowych.", "no_input_files")
 
-        missing = [str(path) for path in input_files if not path.exists()]
+        missing = [str(path) for path in input_files if not _input_exists(path)]
         if missing:
             raise CliUsageError(f"Plik nie istnieje: {missing[0]}", "file_not_found")
         _validate_input_formats(input_files)
@@ -2125,6 +2143,26 @@ def serve(
         raise CliError(str(exc), "worker_already_running") from exc
 
 
+@cli.command("mcp")
+@click.pass_context
+def mcp_cmd(ctx: click.Context) -> None:
+    """Uruchamia serwer MCP na stdio (dodatek mcp) — klient usługi `pdf2md serve`.
+
+    Adres i token usługi: klucze pdf2md_api_url i pdf2md_api_token w konfiguracji albo
+    zmienne PDF2MD_API_URL i PDF2MD_API_TOKEN. Standardowe wyjście należy do protokołu.
+    """
+    try:
+        mcp_app = importlib.import_module("pdf2md.mcp_server.app")
+    except ImportError as exc:
+        if (exc.name or "").split(".")[0] not in {"mcp", "httpx"}:
+            raise
+        raise CliError(
+            "Komenda mcp wymaga dodatku mcp (SDK MCP, httpx). Zainstaluj: uv sync --extra mcp",
+            "mcp_not_installed",
+        ) from exc
+    mcp_app.run(ctx.obj["settings"])
+
+
 @cli.command("list-engines")
 @click.option("--json", "json_mode", is_flag=True, help=JSON_HELP)
 @click.help_option(callback=show_command_help)
@@ -2619,10 +2657,17 @@ def config_show(ctx: click.Context) -> None:
     table.add_column("Klucz")
     table.add_column("Wartość")
 
-    data = settings.model_dump()
+    # Adres i token usługi: wartości faktycznie używane (zmienna środowiskowa przed config.toml).
+    data = settings.model_dump() | {
+        "pdf2md_api_url": settings.effective_api_url,
+        "pdf2md_api_token": settings.effective_api_token,
+    }
     for key in sorted(data):
         value = data[key]
-        if key.endswith("_api_key"):
+        if key.endswith("_api_token"):
+            # Token usługi: bez maski z fragmentami — tylko informacja, czy jest ustawiony.
+            value = "(ustawiony — wartość ukryta)" if str(value).strip() else "brak"
+        elif _is_secret_key(key):
             value = _mask_secret(str(value))
         table.add_row(key, str(value))
     console.print(table)
@@ -2673,7 +2718,7 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
         raise click.ClickException(f"Nieprawidłowa wartość dla {field}: {first['msg']}") from exc
     save_settings(updated)
     shown = data[field_name]
-    if field_name.endswith("_api_key"):
+    if _is_secret_key(field_name):
         # Sekret nie trafia na ekran ani w całości, ani jako maska z fragmentami (historia
         # terminala, logi CI) — wystarczy potwierdzenie, że został zapisany albo wyczyszczony.
         shown = "(ustawiony — wartość ukryta)" if str(shown).strip() else "(wyczyszczony)"

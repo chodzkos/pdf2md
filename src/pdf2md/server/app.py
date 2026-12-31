@@ -55,6 +55,8 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from pdf2md import __version__
 from pdf2md.core.engine_catalog import catalog_key
+from pdf2md.core.input_types import SIGNATURE_BYTES as _HEAD_BYTES
+from pdf2md.core.input_types import sniff_suffix
 from pdf2md.server.auto import AUTO, auto_engine
 from pdf2md.server.pwa import STATIC_FILES, add_static_routes
 from pdf2md.server.results import FORMATS, ResultRunner, available_formats, job_format
@@ -69,14 +71,6 @@ DEFAULT_MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 
 _JOB_OPTIONS = frozenset({"format", "engine", "lang", "allow_empty"})
 _LANG_PATTERN = r"^[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*$"
-_HEAD_BYTES = 8
-_MAGIC: tuple[tuple[bytes, str], ...] = (
-    (b"%PDF-", ".pdf"),
-    (b"\x89PNG\r\n\x1a\n", ".png"),
-    (b"\xff\xd8\xff", ".jpg"),
-    (b"II*\x00", ".tif"),
-    (b"MM\x00*", ".tif"),
-)
 _MEDIA_TYPES = {
     "md": "text/markdown",
     "epub": "application/epub+zip",
@@ -221,9 +215,9 @@ class _Guard:
 
 def _sniff(head: bytes, *, pdf_only: bool) -> str:
     """Rozszerzenie pliku na podstawie pierwszych bajtów albo błąd 415."""
-    for magic, suffix in _MAGIC:
-        if head.startswith(magic) and (suffix == ".pdf" or not pdf_only):
-            return suffix
+    suffix = sniff_suffix(head, pdf_only=pdf_only)
+    if suffix is not None:
+        return suffix
     expected = "pliku PDF" if pdf_only else "pliku PDF, PNG, JPEG albo TIFF"
     raise _error(415, "unsupported_type", f"Zawartość nie jest rozpoznana: wymaga {expected}.")
 

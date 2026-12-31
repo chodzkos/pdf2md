@@ -16,6 +16,7 @@ Te same konwersje co w GUI wykonasz z linii poleceń. Wszystkie komendy:
 | `pdf2md doctor` | Diagnostyka środowiska (GPU/CUDA, Ollama, narzędzia, klucze API) |
 | `pdf2md config` | `show` / `set` / `edit` — zarządzanie `config.toml` |
 | `pdf2md serve` | API HTTP z kolejką zadań (dodatek `server`, domyślnie tylko lokalnie) |
+| `pdf2md mcp` | Serwer MCP przez stdio, klient API HTTP (dodatek `mcp`) |
 
 ## serve — API HTTP z kolejką
 
@@ -29,6 +30,18 @@ Pod adresem usługi (`/`) działa aplikacja w przeglądarce, także na telefonie
 wysłanie pliku lub zdjęcia, lista zadań, podgląd Markdown i pobranie wyniku. `?engine=auto`
 (w aplikacji „Automatycznie”) dobiera lokalny silnik do dokumentu.
 Opcje: `pdf2md serve --help`. Szczegóły: `docs/API.md` w repozytorium.
+
+## mcp — narzędzia dla klienta MCP
+
+Po `uv sync --extra mcp` klient MCP uruchamia `pdf2md mcp` przez stdio. Usługa `pdf2md serve`
+musi działać osobno. Adres i opcjonalny token podaj w `PDF2MD_API_URL` i `PDF2MD_API_TOKEN`
+albo w sekcji `[mcp]` konfiguracji (`pdf2md_api_url`, `pdf2md_api_token`).
+
+`inspect` bada dokument lokalnie, a `list_engines` sprawdza silniki usługi. `convert_start`
+wysyła plik czytelny dla procesu MCP i zwraca identyfikator zadania. `job_status` sprawdza postęp,
+`job_cancel` prosi o anulowanie. Po ukończeniu `job_result` pobiera pełny plik i zwraca jego
+ścieżkę oraz podgląd Markdownu. Ustaw `mcp_preview_chars = 0`, aby nie przekazywać treści
+do klienta. Szczegóły: `docs/MCP.md` w repozytorium.
 
 ## convert — konwersja
 
@@ -176,7 +189,8 @@ Kody błędów pliku: `empty_output`, `conversion_error`, `engine_error`, `io_er
 `unsupported_input`, `unknown_engine`, `retired_engine` (silnik usunięty z pdf2md — komunikat
 podaje zamiennik), `invalid_profile`, `unknown_llm`, `password_required`,
 `ocr_required`, `empty_corpus`, `engine_unavailable`, `llm_unavailable`, `missing_dependency`,
-`io_error` (w `convert` błąd przy sprawdzaniu dosłownej ścieżki ze znakami wzorca,
+`io_error` (w `convert` brak dostępu przy sprawdzaniu zwykłej ścieżki, np. `z/q.pdf`,
+błąd przy sprawdzaniu dosłownej ścieżki ze znakami wzorca,
 zerwane dowiązanie pod tą nazwą lub błąd listowania katalogu podanego bez znaków wzorca),
 `conversion_failed`, `internal_error`, `interrupted`.
 

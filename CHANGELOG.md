@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Pakiet wdrożeniowy i projekt skilla Hermesa (E18).** W `deploy/` są wzory jednostki systemd i pliku środowiska, bramka wstrzymująca start ciężkich zadań w nocy lub przy zajętej albo niedostępnej kolejce ComfyUI oraz skill do pracy z kolejką przez MCP. [Instrukcja dla właściciela](docs/SERVER.md) obejmuje próbę na sucho, instalację, dostęp w tailnecie, aktualizację i cofnięcie. Sprawdzenie po starcie kończy się błędem, gdy wykonawca nie działa albo usługa nie wymaga tokenu. Skill każe przed zgłoszeniem sukcesu sprawdzić, czy ZIP zawiera wymagane ilustracje, i zgłosić braki. Nic nie instaluje się automatycznie.
+
 - **Zapis konfiguracji (#158).** „Wykryj modele” zachowuje bieżący tekst pola modelu Ollamy, także pustego. `pdf2md config set`, zmiana motywu i okno Ustawienia nie kopiują już do `config.toml` kluczy API ani innych wartości ze środowiska lub `.env`. Zmieniają tylko wskazane ustawienia. Wyczyszczenie pola modelu Ollamy po „Zastosuj” zachowuje zapisany model. `config set` zapisuje podaną wartość i ostrzega bez ujawniania sekretów, jeśli przy odczycie pierwszeństwo ma zmienna środowiskowa. `.env` działa tylko w trybie deweloperskim. Poprawka nie usuwa kluczy zapisanych wcześniej — warto sprawdzić zawartość `config.toml`.
 
 - **Serwer MCP (E17).** `pdf2md mcp` (stdio, opcjonalny dodatek `mcp`) udostępnia `inspect`, `list_engines`, `convert_start`, `job_status`, `job_result` i `job_cancel`. Konwersja odbywa się w kolejce `pdf2md serve`. Klient MCP dostaje ścieżkę lokalnej kopii wyniku i podgląd o ograniczonej długości. [Konfiguracja i przykłady](docs/MCP.md).

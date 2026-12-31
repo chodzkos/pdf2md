@@ -1,7 +1,7 @@
 """Testy mostu motywu (gui/theme_bridge.SettingsMapping).
 
-Backend bez GUI oraz jeden test `gui` z prawdziwym kitowym ThemeManager — w podprocesie,
-żeby globalny styl i paleta Qt nie przeciekały do pozostałych testów.
+Backend bez GUI oraz jeden test `gui` z klasą ThemeManager z pakietu chodzkos_gui_kit —
+w podprocesie, żeby globalny styl i paleta Qt nie przeciekały do pozostałych testów.
 """
 
 from __future__ import annotations

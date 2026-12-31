@@ -952,11 +952,27 @@ class _EffectiveSettings(Settings):
     tolerate_invalid_mcp: ClassVar[bool] = True
 
 
+class DotEnvEncodingError(UnicodeError):
+    """Aktywny plik `.env` nie jest poprawnym UTF-8. Niesie ścieżkę pliku, nigdy zawartość."""
+
+    def __init__(self, env_file: str) -> None:
+        super().__init__(f"Plik {env_file} nie jest zakodowany w UTF-8")
+        self.env_file = env_file
+
+
 def _load_settings(*, repair: bool) -> Settings:
+    # Poza try: UnicodeDecodeError z config.toml ma zostać błędem config.toml.
     toml_values = _load_toml_flat(repair=repair)
-    # _env_file to udokumentowany kwarg pydantic-settings (override ścieżki .env), którego
-    # wygenerowany przez plugin __init__ nie widzi w sygnaturze → type: ignore[call-arg].
-    return _EffectiveSettings(**toml_values, _env_file=_resolve_env_file())  # type: ignore[call-arg]
+    env_file = _resolve_env_file()
+    try:
+        # _env_file to udokumentowany kwarg pydantic-settings (override ścieżki .env), którego
+        # wygenerowany przez plugin __init__ nie widzi w sygnaturze → type: ignore[call-arg].
+        return _EffectiveSettings(**toml_values, _env_file=env_file)  # type: ignore[call-arg]
+    except UnicodeDecodeError:
+        if repair or env_file is None:
+            raise
+        # Tylko `pdf2md mcp`: bez łańcucha wyjątków, bo oryginał niesie bajty pliku.
+        raise DotEnvEncodingError(env_file) from None
 
 
 def get_settings() -> Settings:
@@ -975,7 +991,8 @@ def load_mcp_settings() -> Settings:
     """Ustawienia dla `pdf2md mcp`: czytane od nowa i bez naprawiania config.toml.
 
     Uszkodzony plik zgłasza `tomllib.TOMLDecodeError` i zostaje bez zmian (inne komendy go
-    odtwarzają). Cache jest pomijany, bo mógł powstać przed uszkodzeniem pliku; po udanym
+    odtwarzają). Aktywny `.env` (tryb dev) w kodowaniu innym niż UTF-8 zgłasza
+    `DotEnvEncodingError`. Cache jest pomijany, bo mógł powstać przed uszkodzeniem pliku; po udanym
     odczycie trzyma te same ustawienia. O starcie decyduje wywołujący na podstawie `mcp_errors`.
     """
     global _settings_cache

@@ -142,13 +142,20 @@ def _setup_command_logging(command: str | None, verbose: bool = False) -> None:
 
 
 def _mcp_settings() -> Settings:
-    """Ustawienia dla `pdf2md mcp`: uszkodzony config.toml albo błędne ustawienie MCP → odmowa.
+    """Ustawienia dla `pdf2md mcp`: uszkodzony config.toml, `.env` nie w UTF-8 albo błędne
+    ustawienie MCP → odmowa.
 
     Inne komendy plik odtwarzają, a błędne ustawienia MCP pomijają. Komunikat podaje zmienną
     albo plik, nigdy wartość (może być sekretem).
     """
     try:
         settings = config_module.load_mcp_settings()
+    except config_module.DotEnvEncodingError as exc:
+        raise CliError(
+            f"Plik {exc.env_file} nie jest poprawnym tekstem UTF-8. Serwer MCP nie startuje — "
+            "zapisz plik .env w kodowaniu UTF-8.",
+            "invalid_config",
+        ) from None
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         raise CliError(
             f"Plik konfiguracji {config_module._CONFIG_FILE} nie jest poprawnym TOML-em. "

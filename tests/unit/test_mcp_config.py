@@ -166,6 +166,22 @@ def test_dotenv_w_trybie_dev_czyta_tylko_nazwy_z_prefiksem(
     assert "31.5" not in result.stderr
 
 
+def test_mcp_bledne_utf8_dotenv(
+    cfg: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, server: list[Settings]
+) -> None:
+    monkeypatch.setenv("PDF2MD_DEV", "1")
+    before = _write(cfg, "[mcp]\nmcp_timeout = 3.0\n")
+    (tmp_path / ".env").write_bytes(b"PDF2MD_MCP_TIMEOUT=2\n\xff\n")
+
+    result = _run("mcp")
+
+    _assert_mcp_refused(result, server)
+    # Sama wzmianka o wczytywaniu .env nie wystarcza: komunikat ma nazwać przyczynę.
+    assert ".env" in result.stderr and "utf-8" in result.stderr.lower()
+    assert "config.toml" not in result.stderr
+    assert cfg.read_bytes() == before
+
+
 # ── Błędne wartości ──────────────────────────────────────────────────────────
 
 

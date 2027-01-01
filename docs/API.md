@@ -129,15 +129,17 @@ Osobny wynik `?format=md` pozostaje bez zmian. Usługa ocenia każde umieszczeni
 osobno: pomija te, które zajmują co najmniej 90% powierzchni strony (skany), oraz obrazy
 mniejsze niż 100 pikseli w którymkolwiek wymiarze. Dla obrazu obróconego liczy się pole
 samego obrazu w granicach strony, nie jego prostokąt otaczający. Gdy PDF przycina obraz
-prostokątną ramką, liczy się pole widoczne w tej ramce; PNG w archiwum to nadal pełny obraz
-źródłowy, nie wycinek. Obraz użyty jako skan strony i jako
-mniejsza rycina trafia do archiwum raz. Serwer zachowuje przezroczystość ilustracji
+prostokątną ramką, także obróconą, liczy się pole widoczne w tej ramce; PNG w archiwum to
+nadal pełny obraz źródłowy, nie wycinek. Obraz użyty jako skan strony i jako mniejsza rycina
+trafia do archiwum raz. Serwer zachowuje przezroczystość ilustracji
 z osobnej maski PDF (także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko
 `document.md`.
 
-Jeśli wyciąganie obrazów się nie uda (np. na serwerze brakuje PyMuPDF albo obrazy na jednej
-stronie mają łącznie ponad 256 MiB — to suma rozmiarów zgłoszonych przez PyMuPDF, z każdym
-narysowaniem liczonym osobno), zadanie nadal kończy się stanem `done`. Można pobrać tekst, a w `warnings` pojawia się komunikat
+Wyciąganie obrazów może się nie udać, np. gdy na serwerze brakuje PyMuPDF, gdy obrazy na
+jednej stronie mają łącznie ponad 256 MiB (suma rozmiarów zgłoszonych przez PyMuPDF, z każdym
+narysowaniem liczonym osobno) albo gdy strona ma obrócone ramki przycinające w ponad 16
+różnych kierunkach. Zadanie nadal kończy się wtedy stanem `done` i można pobrać tekst.
+W `warnings` pojawia się komunikat
 `image_extraction_failed: Nie udało się dołączyć obrazów z PDF.` Widać go także w MCP
 w odpowiedziach `job_status` i `job_result`.
 

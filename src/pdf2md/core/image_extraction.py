@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import math
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -155,6 +156,10 @@ _PAGE_SCAN_COVERAGE = 0.9
 #: obraz tysiące razy, a PyMuPDF podaje dane każdego narysowania osobno.
 _MAX_PAGE_IMAGE_BYTES = 256 * 1024 * 1024
 
+#: Najwięcej różnych kierunków obróconych ramek przycinających sprawdzanych na jednej stronie.
+#: Każdy kierunek to jedno dodatkowe przejście PyMuPDF po stronie (bez czytania pikseli).
+_MAX_FRAME_DIRECTIONS = 16
+
 
 #: Dane jednego obrazu do zapisu: ``(bajty obrazu, bajty maski albo None, szerokość, wysokość)``.
 _ImageData = tuple[bytes, bytes | None, int, int]
@@ -194,8 +199,9 @@ def _placed_illustrations(
     maskach to dwie ilustracje. Zasób bez umieszczenia na stronie (np. ze wspólnej listy
     zasobów) nie jest ilustracją. PyMuPDF podaje położenia we współrzędnych strony przed obrotem.
     Liczy się pole widoczne: w granicach strony i prostokątnej ramki przycinającej PDF
-    (``re W n``). Dla obrazu ukośnego to pole jego równoległoboku w tych granicach, nie pole
-    prostokąta otaczającego. Zwracane piksele to zawsze pełny raster źródłowy, nie wycinek.
+    (``re W n``), także obróconej o dowolny kąt. Dla obrazu ukośnego to pole jego
+    równoległoboku w tych granicach, nie pole prostokąta otaczającego. Zwracane piksele to
+    zawsze pełny raster źródłowy, nie wycinek.
     """
     # TEXT_CLIP: PyMuPDF podaje wtedy ``bbox`` obrazu przycięty ramką przycinającą PDF, więc
     # widoczny obszar znamy bez własnego parsera strumienia; ``transform`` i piksele zostają.
@@ -204,21 +210,30 @@ def _placed_illustrations(
     frame = page.rect * page.derotation_matrix
     threshold = _PAGE_SCAN_COVERAGE * frame.get_area()
     blocks: dict[int, Any] | None = None
+    # Obrócone ramki: czytane raz na stronę i tylko gdy ma ona obraz kwalifikowanego rozmiaru.
+    turned: list[tuple[float, float, list[Any]]] | None = None
     infos = textpage.extractIMGINFO()
     page_bytes = sum(int(info["size"]) for info in infos)
-    for item in infos:
+    for position, item in enumerate(infos):
         width, height = int(item["width"]), int(item["height"])
         if width < min_size or height < min_size:
             continue
+        if turned is None:
+            turned = _turned_frame_bboxes(pymupdf, page, flags, infos)
         visible = pymupdf.Rect(item["bbox"]) & frame  # bbox przycięty ramką PDF i stroną
         if visible.is_empty:
             continue
         a, b, c, d = item["transform"][:4]
-        if b == c == 0 or a == d == 0:  # obraz osiowy: wystarczy prostokąt otaczający
+        if not turned and (b == c == 0 or a == d == 0):  # osiowy: wystarczy prostokąt otaczający
             area = visible.get_area()
         else:
-            area = _area_within(item["transform"], visible)
-        if not 0 < area < threshold:
+            # ``bbox`` to prostokąt otaczający ramki, nie jej kształt: obrócona ramka odsłania
+            # mniej, więc obraz przycinamy też do ``bbox`` z odczytu w osiach każdej ramki.
+            boxes = [(ux, uy, bboxes[position]) for ux, uy, bboxes in turned]
+            area = _area_within(item["transform"], visible, boxes)
+        # Obrót ramki wnosi błąd zaokrągleń, więc pole równe progowi w granicach ``isclose``
+        # też liczy się wtedy jako skan.
+        if area <= 0 or area >= threshold or (turned and math.isclose(area, threshold)):
             continue
         if blocks is None:  # bajty obrazów czytane raz, dopiero gdy strona ma ilustrację
             if page_bytes > _MAX_PAGE_IMAGE_BYTES:
@@ -244,20 +259,66 @@ def _placed_illustrations(
         yield bytes(image_bytes), mask_bytes, width, height
 
 
-def _area_within(transform: Any, frame: Any) -> float:
+def _turned_frame_bboxes(
+    pymupdf: Any, page: Any, flags: int, infos: list[Any]
+) -> list[tuple[float, float, list[Any]]]:
+    """Dla każdego kierunku obróconej ramki: ``(ux, uy, bbox obrazów strony w jej osiach)``.
+
+    Kierunek to kąt pierwszego boku ramki modulo 90° (PyMuPDF podaje obrócone ``re`` jako 3 lub
+    4 odcinki ``l`` albo czworokąt ``qu``); ramki osiowe obsługuje zwykły ``bbox``. Strona jest
+    czytana ponownie z macierzą, która ustawia ten bok wzdłuż osi X. ``bbox`` z TEXT_CLIP jest
+    wtedy dokładny dla prostokątnych ramek o tym kierunku, a dla każdej innej ścieżki pozostaje
+    ograniczeniem pola z góry, więc kształtu ramki nie trzeba sprawdzać. Obrazy wiążemy
+    z pierwszym odczytem po kolejności rysowania.
+    """
+    axes: dict[int, tuple[float, float]] = {}
+    for path in page.get_cdrawings(extended=True):
+        items: Any = path["items"] if path["type"] == "clip" else ()
+        if len(items) == 1 and items[0][0] == "qu":
+            (x0, y0), (x1, y1) = items[0][1][:2]
+        elif len(items) in (3, 4) and all(item[0] == "l" for item in items):
+            (x0, y0), (x1, y1) = items[0][1:3]
+        else:
+            continue
+        angle = math.atan2(y1 - y0, x1 - x0) % (math.pi / 2)
+        if 1e-6 < angle < math.pi / 2 - 1e-6:
+            axes[round(angle * 1e6)] = (math.cos(angle), math.sin(angle))
+    if len(axes) > _MAX_FRAME_DIRECTIONS:
+        raise ValueError("Strona PDF ma za dużo kierunków obróconych ramek.")
+    if not axes:
+        return []
+    identity = [(info["width"], info["height"], info["size"]) for info in infos]
+    result = []
+    for ux, uy in axes.values():
+        matrix = pymupdf.Matrix(ux, -uy, uy, ux, 0, 0)  # (ux, uy) -> (1, 0)
+        textpage = page.get_textpage(clip=pymupdf.INFINITE_RECT(), flags=flags, matrix=matrix)
+        rotated = textpage.extractIMGINFO()
+        if [(info["width"], info["height"], info["size"]) for info in rotated] != identity:
+            raise ValueError("Niespójna lista obrazów strony PDF.")
+        result.append((ux, uy, [info["bbox"] for info in rotated]))
+    return result
+
+
+def _area_within(transform: Any, frame: Any, turned: list[tuple[float, float, Any]]) -> float:
     """Pole części obrazu o macierzy ``transform`` (a, b, c, d, e, f) leżącej w ``frame``.
 
     Równoległobok obrazu (obraz kwadratu jednostkowego) jest przycinany kolejno do czterech
-    krawędzi prostokąta (Sutherland-Hodgman); pole wyniku liczy wzór sznurowadłowy.
+    krawędzi prostokąta (Sutherland-Hodgman), a potem do każdego prostokąta z ``turned``
+    (``ux, uy, bbox`` w układzie o osi X wzdłuż ``(ux, uy)``); odwrócony (pusty) ``bbox``
+    daje pole 0. Pole wyniku liczy wzór sznurowadłowy.
     """
     a, b, c, d, e, f = (float(value) for value in transform)
     polygon = [(e, f), (a + e, b + f), (a + c + e, b + d + f), (c + e, d + f)]
-    edges = ((0, frame.x0, 1), (0, frame.x1, -1), (1, frame.y0, 1), (1, frame.y1, -1))
-    for axis, bound, sign in edges:
+    edges = [  # półpłaszczyzny ``nx * x + ny * y >= bound``
+        edge
+        for ux, uy, (x0, y0, x1, y1) in ((1.0, 0.0, frame), *turned)
+        for edge in ((ux, uy, x0), (-ux, -uy, -x1), (-uy, ux, y0), (uy, -ux, -y1))
+    ]
+    for nx, ny, bound in edges:
         clipped: list[tuple[float, float]] = []
         for start, end in zip(polygon[-1:] + polygon[:-1], polygon, strict=True):
-            before = sign * (start[axis] - bound)  # >= 0: punkt po wewnętrznej stronie krawędzi
-            after = sign * (end[axis] - bound)
+            before = nx * start[0] + ny * start[1] - bound  # >= 0: po wewnętrznej stronie krawędzi
+            after = nx * end[0] + ny * end[1] - bound
             if (before >= 0) != (after >= 0):
                 t = before / (before - after)
                 clipped.append(

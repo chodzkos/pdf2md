@@ -507,6 +507,8 @@ def _inline_picture_pdf(
     """Strona 400x400 z tekstem i obrazem inline (BI…EI w strumieniu tekstu, bez XObject).
 
     ``clip`` ("x y szerokość wysokość") przycina obraz ramką: ``re W n`` przed jego macierzą.
+    Poprzedzony własną macierzą ("a b c d e f cm x y szer. wys.") daje ramkę obróconą;
+    ``matrix`` obrazu składa się wtedy z macierzą ramki.
     """
     pymupdf: Any = pytest.importorskip("pymupdf")
     figure = _blue_figure(pymupdf, side)
@@ -598,6 +600,29 @@ def test_zip_z_pdf_pomija_obraz_inline_bedacy_skanem_strony_lub_malym_rastrem(
         ("400 0 0 400 0 0", "100 100 150 150", True),  # obraz 100% strony, w ramce 14,06%
         ("320 320 -320 320 200 -120", "125 125 150 150", True),  # bez ramki 92% strony
         ("400 0 0 400 0 0", "20 0 360 400", False),  # w ramce 90% strony: nadal skan
+        # Obrócona o 45° jest ramka, nie obraz: ``matrix`` to odwrotność macierzy ramki
+        # złożona z macierzą obrazu osiowego. W pierwszych dwóch przypadkach obraz zajmuje
+        # całą stronę ("400 0 0 400 0 0"), w pozostałych jest mniejszy (opis przy przypadku).
+        (  # ramka odsłania 47,53% strony, jej bbox 95,06%
+            "200 -200 200 200 -102.5 97.5",
+            "1 1 -1 1 200 5 cm 0 0 195 195",
+            True,
+        ),
+        (  # ramka po przycięciu do strony odsłania 92%: nadal skan
+            "200 -200 200 200 -40 160",
+            "1 1 -1 1 200 -120 cm 0 0 320 320",
+            False,
+        ),
+        (  # obraz 360x400 to dokładnie 90% strony, ramka mieści całą stronę: błąd zaokrągleń
+            "180 -180 200 200 10 190",
+            "1 1 -1 1 200 -200 cm 0 0 400 400",
+            False,
+        ),
+        (  # obraz 40x40 w bbox obróconej ramki, ale całkiem poza nią: nic nie widać
+            "20 -20 20 20 -82.5 97.5",
+            "1 1 -1 1 200 5 cm 0 0 195 195",
+            False,
+        ),
     ],
     ids=[
         "ukosny-pol-strony",
@@ -607,6 +632,10 @@ def test_zip_z_pdf_pomija_obraz_inline_bedacy_skanem_strony_lub_malym_rastrem(
         "ramka-osiowy",
         "ramka-ukosny",
         "ramka-90",
+        "obrocona-ramka-pol-strony",
+        "obrocona-ramka-92",
+        "obrocona-ramka-cala-strona-90",
+        "obrocona-ramka-obraz-poza",
     ],
 )
 def test_zip_filtruje_obraz_ukosny_lub_w_ramce_wedlug_pola_widocznego_na_stronie(
@@ -717,6 +746,22 @@ def test_zip_przy_zbyt_duzych_obrazach_strony_nie_czyta_ich_danych(
     state = _zip_job(service, client, content)
     assert len(calls) == 1
     assert state["names"] == ["document.md", "document_images/page3_img1.png"]
+
+
+def test_zip_przy_zbyt_wielu_kierunkach_obroconych_ramek_ma_ostrzezenie(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.core import image_extraction
+
+    monkeypatch.setattr(image_extraction, "_MAX_FRAME_DIRECTIONS", 0, raising=False)
+    content = _inline_picture_pdf(
+        matrix="200 -200 200 200 -102.5 97.5", clip="1 1 -1 1 200 5 cm 0 0 195 195"
+    )
+    state = _zip_job(service, client, content)
+
+    assert state["warnings"] == [IMAGE_WARNING]
+    assert state["names"] == ["document.md"]
+    assert state["files"]["document.md"] == ORIGINAL_MD
 
 
 def test_zip_z_pdf_bez_obrazow_i_z_samymi_skanami_stron_ma_sam_markdown(

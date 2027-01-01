@@ -529,6 +529,35 @@ def test_code_from_page_never_becomes_active_html(raw: str) -> None:
     assert _active_html(markdown) == []
 
 
+_SLASH_BREAK = f'[opis](a\\<br>"b)`"){_ACTIVE}`'
+
+
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        (f'<p>[opis](a\\<br> "(b")`)){_ACTIVE}`</p>', f")){_ACTIVE}"),
+        (f"<p>{_SLASH_BREAK}</p>", f'"){_ACTIVE}'),
+        (f"<h1>{_SLASH_BREAK}</h1>", f'"){_ACTIVE}'),
+        (f"<ul><li>{_SLASH_BREAK}</li></ul>", f'"){_ACTIVE}'),
+        (f"<table><tr><td>{_SLASH_BREAK}</td></tr></table>", f'"){_ACTIVE}'),
+        (f"<p>[opis](<1\\<br>2>)`x){_ACTIVE}`</p>", f"x){_ACTIVE}"),
+    ],
+    ids=["tytul-w-nawiasie", "akapit", "naglowek", "lista", "tabela", "katowy"],
+)
+def test_link_target_with_backslash_before_break_cannot_take_code(raw: str, code: str) -> None:
+    from html import escape
+
+    from markdown_it import MarkdownIt
+
+    markdown = clean_page(raw, "html")
+    assert "[opis]&#40;" in markdown  # czytniki różnie czytają ukośnik przed nowym wierszem
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)
+    assert rendered.count("<code>") == 1
+    assert f"<code>{escape(code)}</code>" in rendered  # cały przykład zostaje kodem
+    assert "<a " not in rendered
+
+
 def test_random_pages_never_give_active_html() -> None:
     pieces = [
         "`",
@@ -567,7 +596,7 @@ def test_random_pages_never_give_active_html() -> None:
         "</script>",
         "<div>",
     ]
-    pieces += ["\n", "\n\n", "\r", " ", "    ", _ACTIVE, _HELD]
+    pieces += ["\n", "\n\n", "\r", " ", "    ", "[opis](", _ACTIVE, _HELD]
     rng = random.Random(171)
     for _ in range(1500):
         raw = "".join(rng.choices(pieces, k=rng.randint(3, 14)))

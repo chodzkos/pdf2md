@@ -196,18 +196,30 @@ def _skip_link_gap(text: str, pos: int) -> int:
     return pos
 
 
+def _ends_after_backslash(text: str, pos: int) -> bool:
+    """Czy po ukośniku z `pos` jest koniec, odstęp albo znak sterujący."""
+    following = text[pos + 1 : pos + 2]
+    return following <= " " or following == "\x7f"
+
+
 def _link_target_closed(rest: str) -> bool:
     """Czy `rest` zaczyna się od adresu, opcjonalnego tytułu i `)` — jak czyta to Markdown.
 
     Adres to `<…>` albo ciąg bez odstępów ze zbalansowanymi nawiasami; ukośnik wyłącza następny
     znak. `)` w `<…>` i w tytule nie zamyka odnośnika, a niedomknięty tytuł to brak zamknięcia.
+    Ukośnik przed odstępem, znakiem sterującym albo końcem czytniki rozumieją różnie, więc
+    taki adres nie jest pewnie zamknięty.
     """
     size = len(rest)
     pos = _skip_link_gap(rest, 0)
     if rest.startswith("<", pos):
         pos += 1
         while pos < size and rest[pos] not in "<>\n":
-            pos += 2 if rest[pos] == "\\" else 1
+            if rest[pos] == "\\":
+                if _ends_after_backslash(rest, pos):
+                    return False
+                pos += 1
+            pos += 1
         if not rest.startswith(">", pos):
             return False
         pos += 1
@@ -215,9 +227,9 @@ def _link_target_closed(rest: str) -> bool:
         depth = 0
         while pos < size and rest[pos] > " " and rest[pos] != "\x7f":
             char = rest[pos]
-            if char == "\\" and pos + 1 < size:
-                if rest[pos + 1] == " ":
-                    break
+            if char == "\\":
+                if _ends_after_backslash(rest, pos):
+                    return False
                 pos += 1
             elif char == "(":
                 depth += 1
@@ -267,12 +279,19 @@ class _MarkdownBuilder(HTMLParser):
         if block:
             self.blocks.append(block)
 
-    def _finish_inline(self, parts: list[str]) -> str:
+    def _finish_inline(self, parts: list[str], single_line: bool = False) -> str:
+        """Złóż akapit; `single_line` (nagłówek, lista, komórka) zamienia nowe wiersze na spacje.
+
+        Odstępy tekstu są porządkowane przed badaniem odnośników i ukośników, żeby oceniały
+        dokładnie to, co trafi do wyniku; treść kodu zostaje nietknięta.
+        """
         done: list[str] = []
+        line_end = " " if single_line else "\n"
         for is_code, group in groupby(parts, key=lambda part: isinstance(part, _Code)):
             text = "".join(group)
             if not is_code:
-                text = _neutralize(re.sub(r" {2,}", " ", text))
+                text = re.sub(r" *\n[ \n]*", line_end, re.sub(r" {2,}", " ", text))
+                text = _neutralize(text)
             else:
                 if done:
                     # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
@@ -281,8 +300,7 @@ class _MarkdownBuilder(HTMLParser):
                     done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
                 text = _code_span(text)  # jedno ogrodzenie na całą grupę sąsiadującego kodu
             done.append(text)
-        # Kod jest jednowierszowy i w grawisach, więc obcinanie wierszy go nie rusza.
-        return "\n".join(line for row in "".join(done).split("\n") if (line := row.strip()))
+        return "".join(done).strip()
 
     def _end_code(self, block: bool) -> None:
         if self._code is None:
@@ -305,16 +323,16 @@ class _MarkdownBuilder(HTMLParser):
         if self._cell is not None or self._lists:
             self._buf.append(" ")
             return
-        text = self._finish_inline(self._buf)
+        text = self._finish_inline(self._buf, single_line=self._heading is not None)
         self._buf = []
         if self._heading is not None:
-            text = "#" * self._heading + " " + text.replace("\n", " ") if text else ""
+            text = "#" * self._heading + " " + text if text else ""
         self._emit(text)
 
     def _commit_li(self) -> None:
         if self._li_prefix is None:
             return
-        text = self._finish_inline(self._buf).replace("\n", " ")
+        text = self._finish_inline(self._buf, single_line=True)
         self._buf = []
         indent = "  " * (len(self._lists) - 1)
         self._list_lines.append(f"{indent}{self._li_prefix}{text}".rstrip())
@@ -323,7 +341,7 @@ class _MarkdownBuilder(HTMLParser):
     def _end_cell(self) -> None:
         if self._cell is None:
             return
-        text = self._finish_inline(self._cell).replace("\n", " ").replace("|", "\\|")
+        text = self._finish_inline(self._cell, single_line=True).replace("|", "\\|")
         if self._rows:
             self._rows[-1].extend([text] + [""] * (self._cell_span - 1))
         self._cell = None

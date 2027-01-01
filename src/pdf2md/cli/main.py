@@ -80,7 +80,7 @@ from pdf2md.core.image_extraction import (
     extract_pdf_images,
     image_output_dir,
 )
-from pdf2md.core.input_types import is_image_input, is_supported_input
+from pdf2md.core.input_types import document_title, is_image_input, is_supported_input
 from pdf2md.core.ocr_pdf import DEFAULT_LANG as OCR_PDF_DEFAULT_LANG
 from pdf2md.core.ocr_pdf import INSTALL_HINT as OCR_PDF_INSTALL_HINT
 from pdf2md.core.ocr_pdf import POLISH_PACK_HINT, OcrPdfError, ocrmypdf_version, run_ocr_pdf
@@ -953,12 +953,21 @@ def _print_comparison(
         out.print(f"[dim]Pominięto (niedostępne): {', '.join(unavailable)}[/]")
 
 
-def _export_result(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+def _export_result(
+    markdown: str,
+    output_path: Path,
+    epub_backend: str = "pandoc",
+    source: Path | None = None,
+) -> Path:
     if output_path.suffix.lower() == ".epub":
         # Obrazy inline leżą obok wyniku — wskaż katalog źródłowy, żeby temp .md
         # nie trafił do /tmp i względne referencje ![](obraz.png) się rozwiązały.
+        # Tytuł pochodzi z pliku wejściowego (``source``), nie z nazwy wyniku.
         return build_epub_exporter(epub_backend).export(
-            markdown, output_path, source_dir=output_path.parent
+            markdown,
+            output_path,
+            source_dir=output_path.parent,
+            title=document_title(source) if source is not None else None,
         )
     return MarkdownExporter().export(markdown, output_path)
 
@@ -1522,7 +1531,9 @@ def convert(
                 # je z katalogu wyniku), a błąd eksportu wycofuje publikację.
                 exported_path = commit_output(
                     staged,
-                    partial(_export_result, result.markdown, output_path, selected_epub_backend),
+                    partial(
+                        _export_result, result.markdown, output_path, selected_epub_backend, path
+                    ),
                 )
                 _record_history_safely(
                     input_path=path,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import io
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from pdf2md.cli.main import cli
 from pdf2md.core import config, history
 from pdf2md.core.image_extraction import ExtractedImage
 from pdf2md.engines.base import ConversionResult
+from tests.unit.epub_title_support import SPECIAL, assert_epub_title, convert_to_epub, pdf_bytes
 
 
 @pytest.fixture()
@@ -281,7 +283,9 @@ def test_convert_runs_engine_and_exports_result(
             calls["convert"] = (args, kwargs)
             return ConversionResult(markdown="# wynik", engine_used="FakeEngine", pages=1)
 
-    def fake_export(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+    def fake_export(
+        markdown: str, output_path: Path, epub_backend: str = "pandoc", source: Path | None = None
+    ) -> Path:
         calls["export"] = (markdown, output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(markdown, encoding="utf-8")
@@ -302,6 +306,57 @@ def test_convert_runs_engine_and_exports_result(
     args, kwargs = calls["convert"]
     assert args == (str(pdf), fake_engine)
     assert kwargs["engine_kwargs"] == {"lang": "pol+eng"}
+
+
+@pytest.mark.parametrize(("backend", "heading"), [("pandoc", "h1"), ("native", "h2")])
+@pytest.mark.parametrize(
+    ("pdf_title", "expected"),
+    [
+        ("Pan Tadeusz", "Pan Tadeusz"),
+        (SPECIAL, SPECIAL),
+        ("false", "false"),
+        ("Składnia **pogrubienia**", "Składnia **pogrubienia**"),
+        ("True", "True"),
+        ("", "wejście"),
+        (" \t\n ", "wejście"),
+    ],
+)
+def test_convert_epub_title_comes_from_input_metadata_or_input_name(
+    cli_test_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    heading: str,
+    pdf_title: str,
+    expected: str,
+) -> None:
+    """#176: tytuł w metadanych i spisie treści EPUB; nazwa wyniku nie ma znaczenia."""
+    if backend == "pandoc" and shutil.which("pandoc") is None:
+        pytest.skip("brak pandoc w PATH")
+    if backend == "native":
+        pytest.importorskip("ebooklib")
+        pytest.importorskip("markdown_it")
+    source, output = cli_test_env / "wejście.pdf", cli_test_env / "wynik.epub"
+    source.write_bytes(pdf_bytes(pdf_title))
+
+    convert_to_epub(monkeypatch, source, output, backend)
+
+    assert_epub_title(output, expected, heading)
+
+
+def test_convert_native_epub_title_keeps_inner_whitespace_and_zwj(
+    cli_test_env: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#176: Native nie normalizuje tytułu — dwie spacje, NBSP i ZWJ zostają bez zmian."""
+    pytest.importorskip("ebooklib")
+    pytest.importorskip("markdown_it")
+    title = "Raport  nr\N{NO-BREAK SPACE}12: 👩\N{ZERO WIDTH JOINER}🔬"
+    source, output = cli_test_env / "wejście.pdf", cli_test_env / "wynik.epub"
+    source.write_bytes(pdf_bytes(title))
+
+    convert_to_epub(monkeypatch, source, output, "native")
+
+    assert_epub_title(output, title, "h2")
 
 
 def test_convert_profile_applies_conversion_preset(
@@ -331,7 +386,9 @@ def test_convert_profile_applies_conversion_preset(
             calls["convert"] = (args, kwargs)
             return ConversionResult(markdown="# wynik", engine_used="FakeEngine", pages=1)
 
-    def fake_export(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+    def fake_export(
+        markdown: str, output_path: Path, epub_backend: str = "pandoc", source: Path | None = None
+    ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(markdown, encoding="utf-8")
         return output_path
@@ -387,7 +444,9 @@ def test_convert_explicit_options_override_profile(
             calls["convert"] = (args, kwargs)
             return ConversionResult(markdown="# wynik", engine_used="OverrideEngine", pages=1)
 
-    def fake_export(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+    def fake_export(
+        markdown: str, output_path: Path, epub_backend: str = "pandoc", source: Path | None = None
+    ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(markdown, encoding="utf-8")
         return output_path
@@ -439,7 +498,9 @@ def test_convert_accepts_image_input(
         def convert(self, *args: object, **kwargs: object) -> ConversionResult:
             return ConversionResult(markdown="tekst z obrazu", engine_used="FakeOCR", pages=1)
 
-    def fake_export(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+    def fake_export(
+        markdown: str, output_path: Path, epub_backend: str = "pandoc", source: Path | None = None
+    ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(markdown, encoding="utf-8")
         return output_path
@@ -492,7 +553,9 @@ def test_convert_extract_images_adds_markdown_references(
         image_path.write_bytes(b"png")
         return [ExtractedImage(path=image_path, page=1, index=1, width=120, height=100)]
 
-    def fake_export(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+    def fake_export(
+        markdown: str, output_path: Path, epub_backend: str = "pandoc", source: Path | None = None
+    ) -> Path:
         calls["export"] = (markdown, output_path, epub_backend)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(markdown, encoding="utf-8")

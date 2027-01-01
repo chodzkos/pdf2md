@@ -307,16 +307,10 @@ modelu musi odpowiadac nazwie, pod ktora serwer go udostepnia (`GET /models`).
 
 Czyszczenie: `text` usuwa znaczniki pozycji `<|ref|>…<|/ref|><|det|>…<|/det|>` i puste
 `<think></think>`; `html` dodatkowo zamienia HTML na Markdown (bez tagow, atrybutow, skryptow,
-adresow obrazow i linkow); `none` zostawia surowy wynik. W trybach `text` i `html` kod w
-backtickach i ogrodzonych blokach Markdown pozostaje doslowny (np. `kopia <zrodlo> <cel>`).
-Tryb `html` zamienia `<pre>` na blok kodu z zachowaniem wciec i podzialu wierszy; znaczniki
-pozycji i puste `<think></think>` wewnatrz `<pre>` zostaja doslowne. W komorce tabeli, elemencie
-listy lub naglowku kod (z `<pre>` albo ogrodzonego bloku Markdown) jest zapisywany w jednym
-wierszu, bez ogrodzen i nazwy jezyka. Kod w backtickach otwiera i zamyka tylko backtick
-w widocznym tekscie; taki kod nie obejmuje komentarza, tagu z atrybutem ani `<script>`.
-Ogrodzony blok musi otwierac sie w widocznym tekscie, a jego wnetrze nie jest czytane jako HTML:
-`<script>` lub komentarz w kodzie (np. `const tag = "<script>";`) nie ukrywa zamykajacego
-ogrodzenia ani tekstu za blokiem.
+adresow obrazow i linkow); `none` zostawia surowy wynik. Kod w backtickach i
+ogrodzonych blokach Markdown zostaje doslowny (np. `kopia <zrodlo> <cel>`), a tryb `html`
+zamienia `<pre>` na blok kodu z zachowaniem wciec. W tabeli, liscie i naglowku kod miesci sie
+w jednym wierszu.
 
 `max_tokens` domyslnie **nie jest wysylany** (limit serwera): wartosc wieksza niz pozwala
 `--max-model-len` serwera konczy sie w vLLM bledem HTTP 400. Uciecie i tak jest wykrywane przez

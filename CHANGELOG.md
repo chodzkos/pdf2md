@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **Kod w wynikach VLM (#171).** Czyszczenie odpowiedzi modelu zachowuje argumenty takie jak `<cel>` w kodzie Markdown i wcięcie pierwszego wiersza w trybie `text`. W trybie `html` fragmenty `<pre>` stają się blokami kodu z zachowanymi wcięciami i podziałem wierszy; znaczniki pozycji i puste `<think></think>` wewnątrz `<pre>` zostają dosłowne. Backtick ukryty w tagu, komentarzu albo `<script>` nie łączy się już w kod z backtickiem w widocznym tekście. W komórce tabeli, elemencie listy i nagłówku blok kodu jest zapisywany w jednym wierszu, bez ogrodzeń i nazwy języka; wielokrotne spacje wewnątrz wiersza kodu zostają. Blok kodu zamknięty tuż przed komentarzem HTML, bez odstępu, pozostaje nieuszkodzony, a treść komentarza nie trafia do wyniku. Wnętrze ogrodzonego bloku nie jest już czytane jako HTML: `<script>` w kodzie (np. `const tag = "<script>";`) nie ucina bloku ani tekstu za nim. Ciąg `~~~` z tekstu HTML (np. `<p>~~~</p>`) nie otwiera już bloku kodu w wyniku: pierwsza tylda na początku wiersza jest zapisywana jako `&#126;`.
+- **Tytuł EPUB po konwersji (#176).** `convert`, GUI i API wpisują do metadanych i spisu treści EPUB tytuł z PDF-a. Gdy go brakuje, używają nazwy pliku wejściowego bez rozszerzenia (dla plików przesłanych przez API: `document`). Tytuł trafia do EPUB dosłownie, także `True`, `FALSE` i znaki Markdown. Odczyt tytułu z PDF-a zachowuje wielokrotne i brzegowe spacje, twarde spacje (NBSP) oraz złożone emoji (ZWJ). Znaki sterujące (np. tabulator, nowa linia) i niedozwolone w XML nadal stają się pojedynczymi spacjami, a tytuł bez widocznych znaków (także z samych NBSP) zastępuje nazwa pliku.
 
 - **Ostrzeżenia o nieodczytanych skanach (#183).** PyMuPDF4LLM bez OCR ostrzega także wtedy, gdy jedynym tekstem na skanie jest stopka lub numer strony u góry. Kolejka zachowuje ostrzeżenia po restarcie. API i MCP zwracają je w `warnings`, a aplikacja przeglądarkowa pokazuje je przy gotowym zadaniu. Stan `done` nadal oznacza, że można pobrać wynik.
 
@@ -140,6 +140,8 @@
 - **Usunięty menubar** (Plik/Pomoc) — meta-funkcje skonsolidowane na lekkim górnym pasku (GUI_STANDARD §6): przełącznik **Motyw**, **⚙ Ustawienia** (był w menu Plik) i **ⓘ O programie**. Menubar i lekki pasek się dublowały (§6 wprowadził pasek *zamiast* menubara). „Strona projektu" (dawniej menu Pomoc) przeniesiona do okna „O programie" jako przycisk — naturalny dom linków meta, z miejscem na przyszłą „Pomoc" offline. Przyciski listy plików (+Pliki/+Folder/Usuń/Wyczyść) to akcje `FileList` — bez zmian.
 
 ### Naprawione
+
+- **Kod w wynikach VLM (#171).** Czyszczenie odpowiedzi modelu nie usuwa już argumentów takich jak `<cel>` z kodu w backtickach i w ogrodzonych blokach. W trybie `html` (domyślnym dla Chandry) `<pre>` staje się blokiem kodu z zachowanymi wcięciami. Pierwszy wiersz strony nie traci wcięcia.
 
 - **CLI: `pdf2md convert` (#155).** Gdy brak dostępu do katalogu uniemożliwia sprawdzenie pliku podanego bez znaków wzorca, program zwraca `io_error` (kod 1) i wskazuje ścieżkę zamiast wyświetlać ślad stosu. Nie rozpoczyna konwersji żadnego pliku.
 

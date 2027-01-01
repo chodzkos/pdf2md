@@ -110,7 +110,7 @@ class ResultRunner:
             options = {key: value for key, value in job.options.items() if key != "format"}
             outputs = self.conversion(replace(job, options=options), ctx)
             if fmt == "epub":
-                return [self._epub(outputs[0]), *outputs]
+                return [self._epub(outputs[0], job.input_path), *outputs]
             if fmt == "zip":
                 return [self._zip(outputs), *outputs]
             return outputs
@@ -128,11 +128,13 @@ class ResultRunner:
         return target
 
     @staticmethod
-    def _epub(markdown_path: Path) -> Path:
+    def _epub(markdown_path: Path, input_path: Path) -> Path:
         # Builder dostaje sam tekst: bez NativeEpubExporter, który pakuje pliki z odnośników.
+        from pdf2md.core.input_types import document_title
         from pdf2md.exporters.epub import EpubMetadata, build_epub, from_markdown
 
-        data = from_markdown(markdown_path.read_text(encoding="utf-8"), EpubMetadata())
+        metadata = EpubMetadata(title=document_title(input_path))
+        data = from_markdown(markdown_path.read_text(encoding="utf-8"), metadata)
         return atomic_write_file(
             markdown_path.with_suffix(".epub"), lambda staged: build_epub(data, staged)
         )

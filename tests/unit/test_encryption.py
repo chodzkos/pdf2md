@@ -172,7 +172,9 @@ def test_convert_encrypted_with_password(cli_env: Path, monkeypatch: pytest.Monk
             seen["password"] = kwargs.get("password")
             return ConversionResult(markdown="# ok", engine_used="Fake", pages=1)
 
-    def fake_export(markdown: str, output_path: Path, epub_backend: str = "pandoc") -> Path:
+    def fake_export(
+        markdown: str, output_path: Path, epub_backend: str = "pandoc", source: Path | None = None
+    ) -> Path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(markdown, encoding="utf-8")
         return output_path

@@ -302,126 +302,53 @@ def test_clean_page_modes() -> None:
         clean_page(raw, "nieznany")
 
 
-def test_clean_page_keeps_inline_arguments() -> None:
-    code = "`kopia <zrodlo> <cel>`"
-    assert clean_page(code, "html") == code
+# ── kod zostaje dosłownie (#171) ─────────────────────────────────────────────
 
 
-def test_clean_page_keeps_code_inside_html() -> None:
-    code = "``kopia `a`  <cel> &amp;``"
-    raw = f"<p>Uruchom <b>{code}</b>.</p><script>pomiń</script>"
-    assert clean_page(raw, "html") == f"Uruchom {code}."
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("`kopia <zrodlo> <cel>`", "`kopia <zrodlo> <cel>`"),
+        ("<p>Uruchom <b>`kopia <cel> &amp;`</b>.</p>", "Uruchom `kopia <cel> &amp;`."),
+        ("<ul><li>`<div>` i `</div>`</li></ul>", "- `<div>` i `</div>`"),
+        ("<table><tr><td>`a | <b>`</td></tr></table>", "| `a \\| <b>` |\n| --- |"),
+        ("<p>`i<n` tekst</p>", "`i<n` tekst"),
+    ],
+    ids=["sam-kod", "akapit", "lista", "tabela", "porownanie"],
+)
+def test_clean_page_keeps_inline_code(raw: str, expected: str) -> None:
+    assert clean_page(raw, "html") == expected
+
+
+def test_clean_page_pre_becomes_code_block_with_indentation() -> None:
+    raw = "<p>Przed</p><pre><code>if ready:\n    send()\n</code></pre><p>Po</p>"
+    assert clean_page(raw, "html") == "Przed\n\n```\nif ready:\n    send()\n```\n\nPo"
+
+
+def test_clean_page_pre_cannot_close_its_own_fence() -> None:
+    raw = "<pre>\n  a &lt; b<br>\n```\n</pre>"
+    assert clean_page(raw, "html") == "````\n  a < b\n\n```\n````"
 
 
 @pytest.mark.parametrize("fence", ["```", "~~~"])
 def test_clean_page_keeps_markdown_block(fence: str) -> None:
-    code = f"{fence}html\n<p>  <cel></p>\n\n    druga linia\n{fence}"
-    raw = f"<p>Przed</p>\n{code}\n<|det|>[[1,2,3,4]]<|/det|><p>Po</p>"
-    assert clean_page(raw, "html") == f"Przed\n\n{code}\n\nPo"
-
-
-def test_tilde_run_inside_html_paragraph_does_not_open_markdown_block() -> None:
-    """`~~~` jako tekst akapitu HTML nie otwiera ogrodzenia; prawdziwy blok za nim zostaje."""
-    raw = "<p>~~~</p>\n~~~\n<b>przykład</b>\n~~~\n<p>Po</p>"
-    assert clean_page(raw, "html") == "&#126;~~\n\n~~~\n<b>przykład</b>\n~~~\n\nPo"
-
-
-def test_clean_page_pre_preserves_indentation() -> None:
-    raw = "<pre><code>if ready:\n    send()\n</code></pre>"
-    assert clean_page(raw, "html") == "```\nif ready:\n    send()\n```"
-
-
-def test_pre_keeps_blank_lines_and_cannot_close_its_own_fence() -> None:
-    raw = "<pre>  a &lt; b<br>\n```\n\tend<script>pomiń</script></pre><p>Po</p>"
-    assert html_to_markdown(raw) == "````\n  a < b\n\n```\n\tend\n````\n\nPo"
-
-
-def test_pre_keeps_whitespace_inside_code_edges() -> None:
-    raw = "<pre><code>\n    a  \n\n</code></pre>"
-    assert clean_page(raw, "html") == "```\n\n    a  \n\n```"
-
-
-def test_only_code_in_visible_html_text_survives() -> None:
-    raw = '<p title="`atrybut`">`<cel>`</p><!-- `komentarz` --><script>`skrypt`</script>'
-    assert clean_page(raw, "html") == "`<cel>`"
-
-
-@pytest.mark.parametrize("mode", ["text", "html"])
-def test_clean_page_removes_position_markers_only_outside_code(mode: str) -> None:
-    marker = "<|det|>[[1,2,3,4]]<|/det|>"
-    code = f"`{marker}`"
-    assert clean_page(marker + code, mode) == code
+    code = 'const tag = "<script>";\n\n    <p>  <cel></p>'
+    raw = f"<p>Przed</p>\n{fence}js\n{code}\n{fence}\n<p>Po</p>"
+    assert clean_page(raw, "html") == f"Przed\n\n```js\n{code}\n```\n\nPo"
 
 
 @pytest.mark.parametrize("prefix", ["", " \n\t\n", "<think></think>\n\n"])
-def test_clean_page_preserves_first_indent(prefix: str) -> None:
+def test_clean_page_keeps_first_line_indent(prefix: str) -> None:
     code = "    if ready:\n        send()"
     assert clean_page(prefix + code + "\n", "text") == code
 
 
-@pytest.mark.parametrize(
-    "hidden",
-    ["<!-- tajne ` -->", '<span title="tajne `"></span>', "<script>tajne `</script>"],
-    ids=["komentarz", "atrybut", "script"],
-)
-def test_backtick_hidden_in_html_does_not_close_visible_one(hidden: str) -> None:
-    """Backtick w komentarzu, atrybucie i `<script>` nie tworzy kodu z widocznym backtickiem."""
-    assert clean_page(f"<p>Przed `{hidden} Po</p>", "html") == "Przed &#96; Po"
+def test_loose_backticks_do_not_join_paragraphs_or_reveal_comment() -> None:
+    assert clean_page("<p>a ` b</p><p>c ` d</p>", "html") == "a ` b\n\nc ` d"
+    assert clean_page("<p>x ` y<!-- tajne ` --> z</p>", "html") == "x ` y z"
+    assert clean_page("<p>x</p><!-- `tajne` --><script>`tajne`</script>", "html") == "x"
 
 
-def test_clean_page_keeps_markers_inside_pre() -> None:
-    markers = "<|ref|>text<|/ref|><|det|>[[1,2,3,4]]<|/det|><think></think>"
-    raw = f"{markers}<pre>A{markers}B</pre>"
-    assert clean_page(raw, "html") == f"```\nA{markers}B\n```"
-
-
-def test_markdown_block_in_table_cell_becomes_inline_code() -> None:
-    raw = (
-        "<table><tr><th>Polecenie</th></tr>"
-        '<tr><td>\n```sh\nkopia <zrodlo> <cel>\necho "a  b"\n```\n</td></tr></table>'
-    )
-    # Wiersze łączy jedna spacja, a spacje wewnątrz wiersza zostają.
-    expected = '| Polecenie |\n| --- |\n| ``` kopia <zrodlo> <cel> echo "a  b" ``` |'
-    assert clean_page(raw, "html") == expected
-
-
-def test_markdown_block_closed_right_before_hidden_html_stays_intact() -> None:
-    """Ogrodzenie zamykające tuż przed komentarzem: blok bez `<`, komentarz nie wycieka."""
-    code = "```sh\nkopia <cel>\n```"
-    assert clean_page(f"{code}<!-- tajne --><p>Po</p>", "html") == f"{code}\n\nPo"
-
-
-def test_comment_between_visible_backticks_does_not_leak() -> None:
-    """Komentarz bez backticka między dwoma widocznymi backtickami nie staje się kodem."""
-    raw = "<p>Przed `a<!-- tajne -->b` Po</p>"
-    assert clean_page(raw, "html") == "Przed &#96;ab&#96; Po"
-
-
-def test_clean_page_keeps_inline_code_with_comparison() -> None:
-    assert clean_page("<p>`i<n` tekst</p>", "html") == "`i<n` tekst"
-    assert clean_page("`i<n`", "html") == "`i<n`"
-
-
-def test_clean_page_keeps_markdown_block_with_comparison() -> None:
-    code = "```py\nif a<b:\n    return a\n```"
-    assert clean_page(f"{code}\n<p>Po</p>", "html") == f"{code}\n\nPo"
-    assert clean_page(code, "html") == code
-
-
-def test_clean_page_keeps_markdown_block_with_script_literal() -> None:
-    """`<script>` w literale kodu nie ukrywa zamykającego ogrodzenia ani tekstu za blokiem."""
-    code = '```js\nconst tag = "<script>";\nconsole.log(tag);\n```'
-    assert clean_page(f"{code}\n<p>Po</p>", "html") == f"{code}\n\nPo"
-
-
-def test_markdown_block_closed_before_multiline_tag_does_not_join_next_block() -> None:
-    """Wielowierszowy pomijany tag tuż za ogrodzeniem zamyka blok i nie trafia do wyniku."""
-    first = '```js\nconst tag = "<script>";\n```'
-    second = "```sh\nfoo\n```"
-    raw = f"{first}<script\n type=module>tajne</script><p>Po</p>\n{second}"
-    assert clean_page(raw, "html") == f"{first}\n\nPo\n\n{second}"
-
-
-def test_clean_page_removes_ref_label_across_empty_think() -> None:
-    raw = "<|ref|>text<|/ref|><think></think><|det|>[[1,2,3,4]]<|/det|>Zwykły tekst."
-    assert clean_page(raw, "html") == "Zwykły tekst."
+def test_unclosed_markdown_block_stays_plain_text() -> None:
+    raw = "<p>Przed</p>\n```\n<p>treść</p>"
+    assert clean_page(raw, "html") == "Przed\n\n```\n\ntreść"

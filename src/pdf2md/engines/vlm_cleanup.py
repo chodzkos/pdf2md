@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from html import escape
 from html.parser import HTMLParser
-from itertools import groupby
+from itertools import groupby, pairwise
 
 from markdown_it import MarkdownIt
 
@@ -297,6 +297,34 @@ def _escape_table_code(plain: str, escaped: str) -> str:
     return "\n".join(lines)
 
 
+# Kontrola gotowego akapitu: tak samo jak czytnik, który dopuszcza HTML.
+_READER = MarkdownIt("commonmark", {"html": True}).enable("table")
+# Znaki, z których czytnik Markdown buduje odnośniki, tagi, tabele i inne konstrukcje.
+_SYNTAX_RE = re.compile(r"[\\`*_\[\]()<>&|~!#:=+.@\"'$-]")
+# Tekst sklejony z kodem zawierającym `<`, który czytniki rozumieją różnie, więc zgoda jednego
+# nie wystarcza: niedomknięte `<…`, adres www lub e-mail (Qt i GFM dołączają do niego grawis).
+_AMBIGUOUS_RE = re.compile(r"(?:[<:@]|www\.)[^\s<>]*\Z", re.I)
+
+
+def _literal(text: str) -> str:
+    """Zapisz encjami każdy znak składni: czytnik pokaże to samo, ale niczego nie zbuduje."""
+    return _SYNTAX_RE.sub(lambda match: f"&#{ord(match[0])};", text)
+
+
+def _reads_as(text: str, codes: list[str], single_line: bool) -> bool:
+    """Czy czytnik Markdown zobaczy w `text` dokładnie ten kod wierszowy i żadnego HTML."""
+    readings = [_READER.parse(text)]
+    if single_line:  # nagłówek i komórka nie mają bloków wewnątrz
+        readings.append(_READER.parseInline(text))
+    for blocks in readings:
+        inline = [token for block in blocks for token in (block.children or [block])]
+        if any(token.type in ("html_inline", "html_block") for token in inline):
+            return False
+        if [token.content for token in inline if token.type == "code_inline"] != codes:
+            return False
+    return True
+
+
 class _MarkdownBuilder(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -325,29 +353,51 @@ class _MarkdownBuilder(HTMLParser):
     def _finish_inline(self, parts: list[str], single_line: bool = False) -> str:
         """Złóż akapit; `single_line` (nagłówek, lista, komórka) zamienia nowe wiersze na spacje.
 
-        Odstępy tekstu są porządkowane przed badaniem odnośników i ukośników, żeby oceniały
-        dokładnie to, co trafi do wyniku; treść kodu zostaje nietknięta. Wyjątek: w akapicie
-        wielowierszowym `|` w kodzie na wierszu tabeli Markdown dostaje ukośnik, jak w komórce
-        tabeli HTML — inaczej kreska podzieliłaby kod między komórki.
+        Gotowy akapit z kodem jest odczytywany czytnikiem Markdown. Jeśli tekst obok zmienił
+        granice kodu (niedomknięty odnośnik, `<` przed kodem itp.), składnia Markdown w tekście
+        tego akapitu jest zapisywana dosłownie, więc kod na pewno zostaje kodem.
         """
-        done: list[str] = []
-        piped: list[int] = []  # pozycje grup kodu z kreską
+        groups: list[tuple[bool, str]] = []
         line_end = " " if single_line else "\n"
         for is_code, group in groupby(parts, key=lambda part: isinstance(part, _Code)):
             text = "".join(group)
             if not is_code:
                 text = re.sub(r" *\n[ \n]*", line_end, re.sub(r" {2,}", " ", text))
-                text = _neutralize(text)
-            else:
-                if done:
-                    # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
-                    # Niedomknięty adres odnośnika wchłonąłby początek kodu.
-                    before = _close_link_targets(done[-1])
-                    done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
-                if "|" in text:
-                    piped.append(len(done))
-                text = _code_span(text)  # jedno ogrodzenie na całą grupę sąsiadującego kodu
-            done.append(text)
+            groups.append((is_code, text))
+        codes = [text for is_code, text in groups if is_code]
+        result = self._join(groups, single_line)
+        if not codes:
+            return result
+        # Czytnik zdejmuje po jednej spacji z obu stron kodu.
+        seen = [c[1:-1] if c[0] == c[-1] == " " and c.strip() else c for c in codes]
+        ambiguous = any(
+            code and "<" in after and _AMBIGUOUS_RE.search(before)
+            for (_, before), (code, after) in pairwise(groups)
+        )
+        if not ambiguous and _reads_as(result, seen, single_line):
+            return result
+        return "".join(_code_span(t) if code else _literal(t) for code, t in groups).strip()
+
+    def _join(self, groups: list[tuple[bool, str]], single_line: bool) -> str:
+        """Złóż tekst i kod, zachowując składnię Markdown w tekście.
+
+        W akapicie wielowierszowym `|` w kodzie na wierszu tabeli Markdown dostaje ukośnik, jak
+        w komórce tabeli HTML — inaczej kreska podzieliłaby kod między komórki.
+        """
+        done: list[str] = []
+        piped: list[int] = []  # pozycje grup kodu z kreską
+        for is_code, text in groups:
+            if not is_code:
+                done.append(_neutralize(text))
+                continue
+            if done:
+                # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
+                # Niedomknięty adres odnośnika wchłonąłby początek kodu.
+                before = _close_link_targets(done[-1])
+                done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
+            if "|" in text:
+                piped.append(len(done))
+            done.append(_code_span(text))  # jedno ogrodzenie na całą grupę sąsiadującego kodu
         result = "".join(done).strip()
         if single_line or not piped or "\n" not in result:
             return result  # bez kodu z kreską albo bez nowych wierszy nie ma czego parsować

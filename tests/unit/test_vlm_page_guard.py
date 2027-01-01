@@ -9,6 +9,7 @@ dopisze właściciel (zob. `docs/ENGINES.md`, sekcja „VLM-endpoint: straznik s
 from __future__ import annotations
 
 import random
+from html import escape
 from typing import Any
 
 import pytest
@@ -597,6 +598,7 @@ def test_random_pages_never_give_active_html() -> None:
         "<div>",
     ]
     pieces += ["\n", "\n\n", "\r", " ", "    ", "[opis](", _ACTIVE, _HELD]
+    pieces += ["<_", "@", ">", "](", "[a]: ", '"', f"`@b.c>{_ACTIVE}`", f"`){_ACTIVE}`"]
     rng = random.Random(171)
     for _ in range(1500):
         raw = "".join(rng.choices(pieces, k=rng.randint(3, 14)))
@@ -672,3 +674,46 @@ def test_header_separator_only_inside_code_is_not_a_table() -> None:
     assert "<code>a|&lt;mark&gt;b&lt;/mark&gt;</code>" in rendered  # bez dopisanych ukośników
     assert "<code>x | y</code>" in rendered
     assert "<mark>" not in rendered
+
+
+@pytest.mark.parametrize("wrap", ["<p>{}</p>", "<h2>{}</h2>", "<ul><li>{}</li></ul>"])
+@pytest.mark.parametrize("before", ["<", "<_", "a <$", "**Adres:** <x"])
+def test_open_angle_before_inline_code_cannot_make_autolink(before: str, wrap: str) -> None:
+    from markdown_it import MarkdownIt
+
+    code = f"b@c.pl>{_ACTIVE}"
+    markdown = clean_page(wrap.format(f"{escape(before)}`{code}`"), "html")
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)
+    # `<` i reszta tekstu są widoczne, a cały przykład jest jednym kodem
+    assert f"{escape(before)}<code>{escape(code)}</code>" in rendered
+    assert "<a " not in rendered
+
+
+def test_open_angle_before_inline_code_in_table_cell() -> None:
+    from markdown_it import MarkdownIt
+
+    raw = f"<table><tr><td>&lt;_`b@c.pl>{_ACTIVE}`</td></tr></table>"
+    markdown = clean_page(raw, "html")
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)
+    assert f"<th>&lt;_<code>b@c.pl&gt;{escape(_ACTIVE)}</code></th>" in rendered
+
+
+@pytest.mark.parametrize("before", ["www.a.pl/", "https://a.pl/", "http:", "a@b.pl"])
+def test_bare_address_glued_to_code_with_tag_is_literal(before: str) -> None:
+    """Qt i GFM dołączają grawis do gołego adresu; markdown-it bez linkify tego nie pokaże."""
+    from markdown_it import MarkdownIt
+
+    markdown = clean_page(f"<p>{before}`{_ACTIVE}`</p>", "html")
+    assert before not in markdown  # znaki adresu zapisane encjami
+    rendered = MarkdownIt("commonmark", {"html": True}).render(markdown)
+    assert rendered == f"<p>{before}<code>{escape(_ACTIVE)}</code></p>\n"
+
+
+def test_text_markdown_next_to_harmless_code_is_kept() -> None:
+    raw = "<p>**Uwaga:** użyj `kopia <cel>` albo [opisu](adres), gdy a < b.</p>"
+    assert (
+        clean_page(raw, "html") == "**Uwaga:** użyj `kopia <cel>` albo [opisu](adres), gdy a < b."
+    )
+    assert clean_page("<p>**Port:**`8080`</p>", "html") == "**Port:**`8080`"

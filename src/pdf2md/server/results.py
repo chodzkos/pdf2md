@@ -187,7 +187,7 @@ class ResultRunner:
             """Markdown z odnośnikami i ilustracje PDF-a zapisane w ``stage``."""
             copy = stage / document.name
             images = extract_pdf_images(
-                input_path, image_output_dir(copy), skip_page_scans=True, preserve_masks=True
+                input_path, image_output_dir(copy), skip_page_scans=True, preserve_appearance=True
             )
             if not images:
                 return members

@@ -70,7 +70,7 @@ def extract_pdf_images(
     *,
     min_size: int = 100,
     skip_page_scans: bool = False,
-    preserve_masks: bool = False,
+    preserve_appearance: bool = False,
 ) -> list[ExtractedImage]:
     """Wyciąga obrazy z PDF do PNG, pomijając elementy mniejsze niż `min_size` x `min_size`.
 
@@ -78,8 +78,10 @@ def extract_pdf_images(
     jako ilustracja mniejsza niż cała strona. Pomijane są skany całych stron oraz zasoby
     nieużyte na danej stronie (np. ze wspólnej listy zasobów kilku stron).
 
-    Z ``preserve_masks`` zapisywany obraz z osobną maską PDF dostaje ją jako kanał alfa
-    (także półprzezroczystość). Błąd odczytu maski albo brak jej danych przerywa ekstrakcję.
+    Z ``preserve_appearance`` zapisywany obraz wygląda jak w PDF-ie: obraz z osobną maską PDF
+    dostaje ją jako kanał alfa (także półprzezroczystość), a obraz CMYK jest przeliczany na
+    RGB przez PyMuPDF, co zachowuje kontrast między czernią K a pełnym nadrukiem. Błąd
+    odczytu maski albo brak jej danych przerywa ekstrakcję.
 
     Importy PyMuPDF i Pillow są leniwe, żeby moduł CLI/core nadal importował się bez ciężkich
     zależności zainstalowanych w środowisku.
@@ -116,9 +118,13 @@ def extract_pdf_images(
                 image_bytes = info.get("image")
                 if not isinstance(image_bytes, bytes):
                     continue
+                if preserve_appearance and info.get("colorspace") == 4:  # CMYK
+                    image_bytes = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.Pixmap(doc, xref)).tobytes(
+                        "png"
+                    )
 
                 mask_bytes: bytes | None = None
-                mask_xref = int(image[1]) if preserve_masks else 0
+                mask_xref = int(image[1]) if preserve_appearance else 0
                 if mask_xref > 0:
                     mask_info = doc.extract_image(mask_xref)
                     mask_bytes = mask_info.get("image") if isinstance(mask_info, dict) else None

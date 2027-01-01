@@ -418,6 +418,43 @@ def test_zip_z_pdf_z_ilustracja_z_maska_zachowuje_przezroczystosc(
     assert pixels.getpixel((5, 5)) == (0, 0, 0, 128)  # alfa pośrednia bez zmian
 
 
+def test_zip_z_pdf_z_ilustracja_cmyk_zachowuje_kontrast(service: Service, client: Client) -> None:
+    """Naiwna konwersja CMYK→RGB zlewa czerń K z pełnym nadrukiem w jednolitą czerń."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    figure = pil_image.new("CMYK", (160, 120), (0, 0, 0, 255))  # tło: sama czerń K
+    figure.paste((255, 255, 255, 255), (40, 32, 120, 88))  # prostokąt: pełny nadruk CMYK
+    jpeg = io.BytesIO()
+    figure.save(jpeg, format="JPEG", quality=95)
+    points = [(16, 60), (80, 60)]  # tło i środek prostokąta
+    rect = pymupdf.Rect(20, 60, 180, 180)
+    doc = pymupdf.open()
+    page = doc.new_page(width=210, height=297)
+    page.insert_text((20, 40), "Tekst obok ryciny")
+    page.insert_image(rect, stream=jpeg.getvalue())
+    render = page.get_pixmap(clip=rect, colorspace=pymupdf.csRGB, alpha=False)
+    assert (render.width, render.height) == (160, 120)
+    background, ink = (render.pixel(*point) for point in points)
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    assert sum(background) > sum(ink)  # render PDF rozróżnia oba kolory, tło jest jaśniejsze
+
+    state = _zip_job(service, client, content)
+
+    assert state["names"] == ["document.md", "document_images/page1_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.count("![](") == 1
+    assert markdown.rstrip().endswith("![](<document_images/page1_img1.png>)")
+    with pil_image.open(io.BytesIO(state["files"]["document_images/page1_img1.png"])) as image:
+        assert image.format == "PNG" and image.size == (160, 120)
+        pixels = image.convert("RGB")
+    found_background, found_ink = (pixels.getpixel(point) for point in points)
+    assert sum(found_background) > sum(found_ink)  # kontrast zachowany, tło jaśniejsze
+    assert found_background == pytest.approx(background, abs=2)  # kolory jak w renderze PDF
+    assert found_ink == pytest.approx(ink, abs=2)
+
+
 def test_zip_po_bledzie_ekstrakcji_maski_ma_oryginalny_tekst_i_ostrzezenie(
     service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:

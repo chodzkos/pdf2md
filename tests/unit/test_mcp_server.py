@@ -933,6 +933,65 @@ def test_job_result_zwraca_ostrzezenia_zadania(tmp_path: Path) -> None:
     assert empty["warnings"] == [] and empty["format"] == "md"
 
 
+@pytest.mark.parametrize(
+    "problem",
+    ["za-duzy-stan", "http-500", "zly-json", "zly-stan", "brak-polaczenia", "timeout-stanu"],
+)
+def test_job_result_zapisuje_wynik_gdy_stanu_nie_da_sie_odczytac(
+    tmp_path: Path, problem: str
+) -> None:
+    """Usługa z gotowym wynikiem, której stan zadania nie daje się odczytać (#186)."""
+    content = MARKDOWN.encode()
+    saved_before_status = False
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal saved_before_status
+        if request.url.path == RESULT_PATH:
+            return httpx.Response(200, headers={"Content-Type": "text/markdown"}, content=content)
+        assert request.url.path == STATUS_PATH
+        assert cfg.output_dir is not None
+        saved_before_status = any(cfg.output_dir.rglob("*.md"))
+        if problem == "za-duzy-stan":
+            pages = ", ".join(map(str, range(1, 145_001)))  # stary zapis: każda strona osobno
+            huge = _job(
+                state="done", results=["md"], warnings=[SAFE_WARNING.replace("2, 14", pages)]
+            )
+            response = httpx.Response(200, json=huge)
+            assert len(response.content) > mcp_client.MAX_JSON_BYTES
+            return response
+        if problem == "http-500":
+            return httpx.Response(500)
+        if problem == "zly-json":
+            return httpx.Response(200, content=b"<html>")
+        if problem == "zly-stan":
+            return httpx.Response(200, json=_job(state=[]))
+        if problem == "brak-polaczenia":
+            raise httpx.ConnectError("szczegóły błędu połączenia")
+        await asyncio.sleep(30)
+        raise AssertionError("stan nie powinien zostać odczytany")
+
+    api, cfg = _api(handler, tmp_path, timeout=1.0 if problem == "timeout-stanu" else 5.0)
+    if problem == "za-duzy-stan":
+        with pytest.raises(McpError, match="Nieoczekiwana odpowiedź"):
+            _run(api.job_status(JOB_ID))
+    result = _run(api.job_result(JOB_ID))
+
+    assert saved_before_status  # wolny odczyt ostrzeżeń nie zabiera czasu pobieraniu pliku
+    assert result["warnings"] == [
+        "Nie udało się odczytać ostrzeżeń konwersji. Wynik został zapisany, ale może być niepełny."
+    ]
+    assert Path(result["path"]).read_bytes() == content
+    assert result["size_bytes"] == len(content) and result["format"] == "md"
+
+
+def test_job_result_przepuszcza_nowy_format_listy_stron(tmp_path: Path) -> None:
+    pages = "2–41, 58, 60–61 … i jeszcze 312 stron"  # noqa: RUF001 — zakres zapisuje półpauza
+    warning = SAFE_WARNING.replace("2, 14", pages)
+    api, _, _ = _result_api(tmp_path, b"# A\n", warnings=[warning])
+
+    assert _run(api.job_result(JOB_ID))["warnings"] == [warning]
+
+
 def test_job_result_za_kazdym_razem_tworzy_nowy_plik(tmp_path: Path) -> None:
     api, cfg, _ = _result_api(tmp_path, b"# A\n")
 

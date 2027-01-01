@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from click.testing import CliRunner
@@ -143,6 +145,117 @@ def test_forms_cli_writes_output_file(cli_env: Path) -> None:
     assert rows[0] == "name,value,type"
     assert "imie,Jan,text" in rows
     assert pdf.read_bytes() == before
+
+
+def _symlink(link: Path, target: str) -> None:
+    try:
+        # Path(target): Windows zapisuje względny cel dosłownie, więc "nowy/cel.csv"
+        # musi trafić do dowiązania z natywnym separatorem.
+        link.symlink_to(Path(target))
+    except (OSError, NotImplementedError):  # Windows bez uprawnień do dowiązań
+        pytest.skip("brak uprawnień lub obsługi dowiązań symbolicznych")
+
+
+@pytest.mark.parametrize(
+    ("operation", "error"),
+    [
+        ("os.replace", OSError(errno.ENOSPC, "dysk pełny")),
+        ("tempfile.mkdtemp", PermissionError(errno.EACCES, "brak uprawnień")),
+        ("os.replace", KeyboardInterrupt()),
+    ],
+    ids=["replace_oserror", "mkdtemp_permission", "interrupt_before_replace"],
+)
+def test_forms_cli_failed_write_keeps_previous_output(
+    cli_env: Path, operation: str, error: BaseException
+) -> None:
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    out = cli_env / "wynik" / "out.csv"
+    out.parent.mkdir()
+    previous = b"poprzedni wynik\r\n\xff"
+    out.write_bytes(previous)
+    with patch(operation, side_effect=error):
+        result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "csv", "-o", str(out)])
+
+    assert result.exit_code == 1, result.output
+    # SystemExit = błąd obsłużony przez CLI; surowy wyjątek oznaczałby traceback u użytkownika.
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Traceback" not in result.output
+    assert "Zapisano" not in result.output
+    assert out.read_bytes() == previous
+    assert list(out.parent.iterdir()) == [out]
+    if isinstance(error, OSError):
+        assert out.name in result.stderr
+        assert error.strerror in result.stderr
+
+
+@pytest.mark.parametrize("target", ["cel.csv", "nowy/cel.csv"], ids=["existing", "new_dir"])
+def test_forms_cli_writes_through_relative_symlink(cli_env: Path, target: str) -> None:
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    real = cli_env / target
+    if real.parent == cli_env:
+        real.write_text("stare", encoding="utf-8")
+    link = cli_env / "out.csv"
+    _symlink(link, target)  # względne — liczone od katalogu dowiązania, nie od cwd
+
+    result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "csv", "-o", str(link)])
+
+    assert result.exit_code == 0, result.output
+    assert "Zapisano" in result.output
+    assert link.is_symlink()
+    assert link.samefile(real)
+    expected = to_csv([FormField("imie", "Jan", "text")]).replace("\n", os.linesep)
+    assert real.read_bytes() == expected.encode("utf-8")
+
+
+def test_forms_cli_refuses_symlink_loop(cli_env: Path) -> None:
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    first, second = cli_env / "a.csv", cli_env / "b.csv"
+    _symlink(first, second.name)
+    _symlink(second, first.name)
+
+    result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "csv", "-o", str(first)])
+
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Error:" in result.stderr
+    assert "Zapisano" not in result.output
+    assert first.is_symlink() and second.is_symlink()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="wymaga potoków FIFO")
+def test_forms_cli_does_not_replace_fifo(cli_env: Path) -> None:
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    fifo = cli_env / "wynik"
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # nie blokuj także starego write_text
+    try:
+        result = CliRunner().invoke(cli, ["forms", str(pdf), "-o", str(fifo)])
+    finally:
+        os.close(reader)
+
+    assert fifo.is_fifo()
+    assert result.exit_code == 1, result.output
+    assert "zwykłego pliku" in result.stderr
+
+
+@pytest.mark.skipif(os.name != "posix", reason="wymaga uprawnień POSIX")
+def test_forms_cli_refuses_read_only_output(cli_env: Path) -> None:
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    out = cli_env / "wynik" / "out.json"
+    out.parent.mkdir()  # katalog zapisywalny — atomowa podmiana obeszłaby prawa pliku
+    previous = b"poprzedni wynik\r\n\xff"
+    out.write_bytes(previous)
+    out.chmod(0o444)
+    if os.access(out, os.W_OK):
+        pytest.skip("proces może pisać mimo 0o444 (np. root)")
+
+    result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "json", "-o", str(out)])
+
+    assert result.exit_code == 1, result.output
+    assert out.name in result.stderr
+    assert os.strerror(errno.EACCES) in result.stderr
+    assert "Zapisano" not in result.output
+    assert out.read_bytes() == previous
 
 
 def _colliding_args(kind: str, pdf: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:

@@ -5,11 +5,11 @@
 - `strip_empty_think()` — usuwa PUSTY blok `<think></think>` (modele z wyłączonym rozumowaniem).
 - `html_to_markdown()` — zamienia blokowy HTML (np. Chandra) na Markdown.
 
-Bezpieczeństwo `html_to_markdown()`: HTML z modelu jest niezaufany. Wynik zawiera wyłącznie
-tekst i składnię Markdown — nigdy tagów ani atrybutów. Treść `<script>`, `<style>` i podobnych
-jest odrzucana, adresy (`href`, `src`) i obrazy pomijane, a każdy `<` mogący otworzyć tag
-w tekście jest zapisywany jako `&lt;`. LIMIT: tekst nie jest ucieczkowany pod kątem składni
-Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły tekst stron.
+Bezpieczeństwo `html_to_markdown()`: HTML z modelu jest niezaufany. W trybie `html` znaczniki
+z przykładów kodu mają być widoczne jako tekst, a nie interpretowane jako HTML. Treść `<script>`,
+`<style>` i podobnych jest odrzucana, adresy (`href`, `src`) i obrazy pomijane, a każdy `<` mogący
+otworzyć tag w tekście jest zapisywany jako `&lt;`. LIMIT: tekst nie jest ucieczkowany pod kątem
+składni Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły tekst stron.
 
 Kod (`` `…` ``, blok ogrodzony, `<pre>`) zostaje kodem z dosłownymi `<argumentami>`. Wyjątek: kod
 wierszowy z HTML, który mógłby zadziałać (tag z atrybutem, `<script>`, `<!--`), jest zwykłym tekstem
@@ -107,7 +107,7 @@ _CODE_TAG = "pdf2md-kod"
 # Cała odpowiedź w jednym ogrodzeniu (```html), zaczynająca się od blokowego HTML: to strona,
 # a nie przykład kodu, więc ogrodzenie jest tylko opakowaniem dodanym przez model.
 _WRAPPED_PAGE_RE = re.compile(
-    r"\s*(`{3,}|~{3,})(?:html)?[ \t]*\n(?=\s*<(?:!doctype|html|body|h[1-6]|p|div|table|ul|ol|section"
+    r"\s*(`{3,}|~{3,})html[ \t]*\n(?=\s*<(?:!doctype|html|body|h[1-6]|p|div|table|ul|ol|section"
     r"|article|main|header|pre)\b)((?:(?!\n {0,3}\1).)*)\n {0,3}\1[`~]*\s*",
     re.I | re.S,
 )
@@ -391,7 +391,10 @@ class _MarkdownBuilder(HTMLParser):
         if tag == _CODE_TAG:
             self._code = []
         elif tag == "pre":
-            self._flush()
+            if self._heading is not None:
+                self._buf.append(" ")  # kod zostaje w tym samym nagłówku co tekst przed nim
+            else:
+                self._flush()
             self._code = []
             lang = dict(attrs).get("data-lang") or ""
             self._pre_lang = lang if _LANG_RE.fullmatch(lang) else ""

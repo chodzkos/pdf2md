@@ -173,3 +173,19 @@ def test_hash_line_in_code_block_does_not_split_chapter(tmp_path: Path, block: s
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in chapters[0]
     assert "<script" not in "".join(chapters)
     assert "Koniec" in chapters[1]
+
+
+def test_indented_code_right_after_title_stays_one_code_element(tmp_path: Path) -> None:
+    import re
+    from html import unescape
+
+    source = from_markdown("# Tytuł\n\n    # krok\n    rm <plik>\n", EpubMetadata(title="Próba"))
+    out = tmp_path / "kod.epub"
+    build_epub(source, out)
+    with zipfile.ZipFile(out) as archive:
+        chapters = [
+            archive.read(name).decode() for name in sorted(archive.namelist()) if "chap" in name
+        ]
+    assert len(chapters) == 1
+    codes = re.findall(r"<code[^>]*>(.*?)</code>", chapters[0], re.S)
+    assert [unescape(code).strip() for code in codes] == ["# krok\nrm <plik>"]

@@ -715,7 +715,14 @@ def test_text_after_pre_in_list_and_cell_is_separated() -> None:
     assert cell == "| Wpisz `a` dalej |\n| --- |"
 
 
-@pytest.mark.parametrize("fence", ["```html", "```HTML ", "```", "~~~html"])
+@pytest.mark.parametrize(
+    "raw", ["<h2>Wpisz <pre>echo</pre> teraz</h2>", "<h2>Wpisz<pre>echo</pre>teraz</h2>"]
+)
+def test_pre_in_heading_becomes_inline_code(raw: str) -> None:
+    assert clean_page(raw, "html") == "## Wpisz `echo` teraz"
+
+
+@pytest.mark.parametrize("fence", ["```html", "```HTML ", "~~~html"])
 def test_page_wrapped_in_single_fence_is_cleaned(fence: str) -> None:
     close = fence[:3]
     raw = f"{fence}\n<h1>Faktura</h1>\n<p><b>100</b></p>\n{close}\n"
@@ -727,9 +734,10 @@ def test_page_wrapped_in_single_fence_is_cleaned(fence: str) -> None:
     [
         "```xml\n<p>x</p>\n```",
         "```\n<host> <cel>\n```",
+        "```\n<p>tekst</p>\n```",
         "```html\n<p>a</p>\n```\n\nopis\n\n```html\n<p>b</p>\n```",
     ],
-    ids=["inny-jezyk", "nie-strona", "dwa-przyklady"],
+    ids=["inny-jezyk", "nie-strona", "bez-jezyka", "dwa-przyklady"],
 )
 def test_fenced_examples_stay_code(raw: str) -> None:
     assert clean_page(raw, "html") == raw

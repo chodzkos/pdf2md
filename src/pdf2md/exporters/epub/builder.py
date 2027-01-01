@@ -190,7 +190,17 @@ def _split_markdown_chapters(md_text: str, fallback_title: str) -> list[tuple[st
         else:
             current_lines.append(line)
     chapters.append((current_title, current_lines))
-    return [(title, "\n".join(lines).strip()) for title, lines in chapters if title or lines]
+    return [(title, _trim_blank_lines(lines)) for title, lines in chapters if title or lines]
+
+
+def _trim_blank_lines(lines: list[str]) -> str:
+    """Złącz wiersze bez pustych na brzegach; wcięcia niepustych zostają (kod wcięty)."""
+    start, end = 0, len(lines)
+    while start < end and not lines[start].strip(" \t"):
+        start += 1
+    while end > start and not lines[end - 1].strip(" \t"):
+        end -= 1
+    return "\n".join(lines[start:end])
 
 
 def _markdown_to_html(md_text: str) -> str:

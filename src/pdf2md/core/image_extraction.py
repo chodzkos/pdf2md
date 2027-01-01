@@ -193,10 +193,14 @@ def _placed_illustrations(
     rysowania, z danymi własnego bloku obrazu — dwa obrazy o tych samych pikselach i różnych
     maskach to dwie ilustracje. Zasób bez umieszczenia na stronie (np. ze wspólnej listy
     zasobów) nie jest ilustracją. PyMuPDF podaje położenia we współrzędnych strony przed obrotem.
-    Dla obrazu ukośnego liczy się pole jego równoległoboku w granicach strony, nie pole
-    prostokąta otaczającego.
+    Liczy się pole widoczne: w granicach strony i prostokątnej ramki przycinającej PDF
+    (``re W n``). Dla obrazu ukośnego to pole jego równoległoboku w tych granicach, nie pole
+    prostokąta otaczającego. Zwracane piksele to zawsze pełny raster źródłowy, nie wycinek.
     """
-    textpage = page.get_textpage(flags=pymupdf.TEXT_PRESERVE_IMAGES, clip=pymupdf.INFINITE_RECT())
+    # TEXT_CLIP: PyMuPDF podaje wtedy ``bbox`` obrazu przycięty ramką przycinającą PDF, więc
+    # widoczny obszar znamy bez własnego parsera strumienia; ``transform`` i piksele zostają.
+    flags = pymupdf.TEXT_PRESERVE_IMAGES | pymupdf.TEXT_CLIP
+    textpage = page.get_textpage(flags=flags, clip=pymupdf.INFINITE_RECT())
     frame = page.rect * page.derotation_matrix
     threshold = _PAGE_SCAN_COVERAGE * frame.get_area()
     blocks: dict[int, Any] | None = None
@@ -206,11 +210,14 @@ def _placed_illustrations(
         width, height = int(item["width"]), int(item["height"])
         if width < min_size or height < min_size:
             continue
+        visible = pymupdf.Rect(item["bbox"]) & frame  # bbox przycięty ramką PDF i stroną
+        if visible.is_empty:
+            continue
         a, b, c, d = item["transform"][:4]
         if b == c == 0 or a == d == 0:  # obraz osiowy: wystarczy prostokąt otaczający
-            area = (pymupdf.Rect(item["bbox"]) & frame).get_area()
+            area = visible.get_area()
         else:
-            area = _area_within(item["transform"], frame)
+            area = _area_within(item["transform"], visible)
         if not 0 < area < threshold:
             continue
         if blocks is None:  # bajty obrazów czytane raz, dopiero gdy strona ma ilustrację

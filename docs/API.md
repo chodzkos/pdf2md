@@ -128,7 +128,9 @@ także inline, i dopisuje względne odnośniki do kopii Markdownu w archiwum.
 Osobny wynik `?format=md` pozostaje bez zmian. Usługa ocenia każde umieszczenie obrazu
 osobno: pomija te, które zajmują co najmniej 90% powierzchni strony (skany), oraz obrazy
 mniejsze niż 100 pikseli w którymkolwiek wymiarze. Dla obrazu obróconego liczy się pole
-samego obrazu w granicach strony, nie jego prostokąt otaczający. Obraz użyty jako skan strony i jako
+samego obrazu w granicach strony, nie jego prostokąt otaczający. Gdy PDF przycina obraz
+prostokątną ramką, liczy się pole widoczne w tej ramce; PNG w archiwum to nadal pełny obraz
+źródłowy, nie wycinek. Obraz użyty jako skan strony i jako
 mniejsza rycina trafia do archiwum raz. Serwer zachowuje przezroczystość ilustracji
 z osobnej maski PDF (także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko
 `document.md`.

@@ -502,16 +502,20 @@ def _blue_figure(pymupdf: Any, side: int = 128) -> Any:
 
 
 def _inline_picture_pdf(
-    *, side: int = 128, matrix: str = "128 0 0 128 30 30", xobject: bool = False
+    *, side: int = 128, matrix: str = "128 0 0 128 30 30", clip: str = "", xobject: bool = False
 ) -> bytes:
-    """Strona 400x400 z tekstem i obrazem inline (BI…EI w strumieniu tekstu, bez XObject)."""
+    """Strona 400x400 z tekstem i obrazem inline (BI…EI w strumieniu tekstu, bez XObject).
+
+    ``clip`` ("x y szerokość wysokość") przycina obraz ramką: ``re W n`` przed jego macierzą.
+    """
     pymupdf: Any = pytest.importorskip("pymupdf")
     figure = _blue_figure(pymupdf, side)
     doc = pymupdf.open()
     page = doc.new_page(width=400, height=400)
     page.insert_text((20, 20), "Tekst obok ryciny")
     xref = page.get_contents()[-1]
-    header = f"\nq {matrix} cm BI /W {side} /H {side} /BPC 8 /CS /RGB /F /Fl ID\n".encode()
+    frame = f"{clip} re W n " if clip else ""
+    header = f"\nq {frame}{matrix} cm BI /W {side} /H {side} /BPC 8 /CS /RGB /F /Fl ID\n".encode()
     doc.update_stream(
         xref, doc.xref_stream(xref) + header + zlib.compress(figure.samples) + b"\nEI Q\n"
     )
@@ -583,30 +587,44 @@ def test_zip_z_pdf_pomija_obraz_inline_bedacy_skanem_strony_lub_malym_rastrem(
 
 
 @pytest.mark.parametrize(
-    ("matrix", "kept"),
+    ("matrix", "clip", "kept"),
     [
-        ("195 195 -195 195 200 5", True),  # 47,53% strony, bbox 95,06%
-        ("285 285 -285 285 200 -85", True),  # po przycięciu 83,47%, pełne pole ponad 100%
-        ("320 320 -320 320 200 -120", False),  # po przycięciu 92%
-        ("100 100 -100 100 460 360", False),  # na stronę nachodzi tylko bbox
+        # Obraz pod kątem 45° bez ramki: pole na stronie, nie prostokąt otaczający.
+        ("195 195 -195 195 200 5", "", True),  # 47,53% strony, bbox 95,06%
+        ("285 285 -285 285 200 -85", "", True),  # po przycięciu 83,47%, pełne pole ponad 100%
+        ("320 320 -320 320 200 -120", "", False),  # po przycięciu 92%
+        ("100 100 -100 100 460 360", "", False),  # na stronę nachodzi tylko bbox
+        # Obraz przycięty ramką (``re W n``): pole widoczne w ramce, nie pole obrazu.
+        ("400 0 0 400 0 0", "100 100 150 150", True),  # obraz 100% strony, w ramce 14,06%
+        ("320 320 -320 320 200 -120", "125 125 150 150", True),  # bez ramki 92% strony
+        ("400 0 0 400 0 0", "20 0 360 400", False),  # w ramce 90% strony: nadal skan
     ],
-    ids=["pol-strony", "przyciety-83", "przyciety-92", "tylko-bbox"],
+    ids=[
+        "ukosny-pol-strony",
+        "ukosny-przyciety-83",
+        "ukosny-przyciety-92",
+        "ukosny-tylko-bbox",
+        "ramka-osiowy",
+        "ramka-ukosny",
+        "ramka-90",
+    ],
 )
-def test_zip_filtruje_ukosny_obraz_wedlug_pola_na_stronie(
-    service: Service, client: Client, matrix: str, kept: bool
+def test_zip_filtruje_obraz_ukosny_lub_w_ramce_wedlug_pola_widocznego_na_stronie(
+    service: Service, client: Client, matrix: str, clip: str, kept: bool
 ) -> None:
-    """Obraz pod kątem 45°: liczy się pole widoczne na stronie, nie prostokąt otaczający."""
-    state = _zip_job(service, client, _inline_picture_pdf(matrix=matrix))
+    """Skanem jest obraz, którego widoczna część (na stronie i w ramce) zajmuje 90% strony."""
+    state = _zip_job(service, client, _inline_picture_pdf(matrix=matrix, clip=clip))
 
     assert state["warnings"] == []
     if kept:
         pictures = _zip_pictures(state)
-        assert list(pictures) == [(128, 128)]
+        assert list(pictures) == [(128, 128)]  # PNG z pikselami oryginału, nie wycinek
         _assert_blue_figure(pictures[(128, 128)])
     else:
         assert state["names"] == ["document.md"]
         assert state["files"]["document.md"] == ORIGINAL_MD
         assert state["left"] == ["document.md", "document.zip"]
+    # Odnośnik tylko w archiwum: wynik Markdown zadania pozostaje bez zmian.
     assert client.get(f"/api/jobs/{state['id']}/result?format=md").content == ORIGINAL_MD
 
 

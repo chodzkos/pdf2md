@@ -97,6 +97,7 @@ from pdf2md.core.staging import (
     SAME_FILE_MESSAGE,
     StagedOutput,
     atomic_write_file,
+    atomic_write_text,
     commit_output,
     same_file,
 )
@@ -2082,6 +2083,19 @@ def bench(
         raise CliError(error["message"], error["code"])
 
 
+def _forms_output_target(source: Path, output: Path) -> Path:
+    """Jak w convert: sprawdź dowiązanie przed same_file (pętla) i zachowaj je przy zapisie."""
+    targets = _resolve_output_symlinks({source: output})
+    if source in targets:
+        return targets[source]  # sprawdzone także pod kątem kolizji z wejściem
+    try:
+        if same_file(source, output):
+            raise CliUsageError(SAME_FILE_MESSAGE.format(path=source), "same_file")
+    except RuntimeError as exc:  # Python < 3.13: pętla w katalogu nadrzędnym w Path.resolve()
+        raise click.ClickException(f"Zapętlone dowiązanie w ścieżce: {output}") from exc
+    return output
+
+
 @cli.command()
 @click.argument("file", nargs=1, required=True)
 @click.option(
@@ -2102,8 +2116,8 @@ def forms(file: str, output_format: str, output: str | None) -> None:
         raise click.ClickException("Komenda forms obsługuje tylko pliki PDF.")
     # Przed odczytem i jakimkolwiek zapisem — także gdy PDF nie ma pól (#162).
     out_path = Path(output) if output else None
-    if out_path is not None and same_file(path, out_path):
-        raise CliUsageError(SAME_FILE_MESSAGE.format(path=path), "same_file")
+    if out_path is not None:
+        _forms_output_target(path, out_path)
 
     try:
         fields = extract_form_fields(path)
@@ -2116,11 +2130,18 @@ def forms(file: str, output_format: str, output: str | None) -> None:
 
     rendered = render_form_fields(fields, output_format)
     if out_path is not None:
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        # Dopiero po mkdir ścieżka typu nowy/../alias może prowadzić do twardego dowiązania.
-        if same_file(path, out_path):
-            raise CliUsageError(SAME_FILE_MESSAGE.format(path=path), "same_file")
-        out_path.write_text(rendered, encoding="utf-8")
+        try:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            # Dopiero po mkdir ścieżka typu nowy/../alias może prowadzić do dowiązania.
+            target = _forms_output_target(path, out_path)
+            # os.replace zastąpiłby np. potok FIFO zwykłym plikiem.
+            if target.exists() and not target.is_file():
+                raise click.ClickException(f"Wyjście {out_path} nie wskazuje zwykłego pliku.")
+            atomic_write_text(target, rendered)
+        except OSError as exc:
+            raise click.ClickException(
+                f"Nie udało się zapisać wyniku do {out_path}: {exc.strerror or exc}"
+            ) from exc
         console.print(f"[green]Zapisano:[/] {out_path} ({len(fields)} pól)")
     else:
         click.echo(rendered)

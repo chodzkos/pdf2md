@@ -408,6 +408,61 @@ def test_backslash_before_inline_code_cannot_activate_html() -> None:
         assert " " not in cleaned
 
 
+@pytest.mark.parametrize(
+    ("before", "code"),
+    [
+        ("[opis](adres", "x)"),
+        ("[opis](", "x)"),
+        ("[opis](a(b", "x))"),
+        ("[opis](a\\)", "x)"),
+        ("[opis](<1", "x>)"),
+        ('[opis](a "b)', 'x")'),
+    ],
+    ids=["adres", "sam-poczatek", "zagniezdzony", "po-ukosniku", "katowy", "tytul"],
+)
+def test_unclosed_link_before_inline_code_cannot_activate_html(before: str, code: str) -> None:
+    from html import escape
+
+    from markdown_it import MarkdownIt
+
+    cleaned = clean_page(f"<p>{before}`{code}<b>tekst</b>`</p>", "html")
+    rendered = MarkdownIt("commonmark", {"html": True}).render(cleaned)
+    assert rendered.startswith("<p>[opis](")
+    assert rendered.count("<code>") == 1
+    assert f"<code>{escape(code)}&lt;b&gt;tekst&lt;/b&gt;</code></p>" in rendered
+    assert "<b>" not in rendered and "<a " not in rendered
+    if before in ("[opis](adres", "[opis]("):  # cały przykład dosłownie, nic nie ginie
+        assert rendered == f"<p>{before}<code>x)&lt;b&gt;tekst&lt;/b&gt;</code></p>\n"
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[opis](adres)",
+        "[opis](a(b)c)",
+        "[opis](a\\)b)",
+        '[opis](adres "tytuł")',
+        "[opis](<1>)",
+        "[opis]( adres )",
+    ],
+    ids=["zwykly", "zagniezdzony", "po-ukosniku", "tytul", "katowy", "spacje"],
+)
+def test_closed_link_before_inline_code_still_works(link: str) -> None:
+    from markdown_it import MarkdownIt
+
+    cleaned = clean_page(f"<p>{link} `x)<b>tekst</b>`</p>", "html")
+    assert cleaned == f"{link} `x)<b>tekst</b>`"
+    rendered = MarkdownIt("commonmark", {"html": True}).render(cleaned)
+    assert "<a href=" in rendered
+    assert ">opis</a> <code>x)&lt;b&gt;tekst&lt;/b&gt;</code>" in rendered
+    assert "<b>" not in rendered
+
+
+def test_unclosed_link_without_inline_code_is_unchanged() -> None:
+    assert clean_page("<p>[opis](adres</p>", "html") == "[opis](adres"
+    assert clean_page("<p>[opis](adres) i (nawias</p>", "html") == "[opis](adres) i (nawias"
+
+
 def test_private_use_characters_stay_text_and_never_repeat_code() -> None:
     held = f"{chr(0xE000)}0{chr(0xE001)}"  # dawny znacznik miejsca kodu
     assert clean_page("<p>&#xE000;0&#xE001;</p>", "html") == held

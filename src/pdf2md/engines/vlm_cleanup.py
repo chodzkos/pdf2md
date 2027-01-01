@@ -177,6 +177,71 @@ def _code_span(code: str) -> str:
     return f"{fence}{pad}{code}{pad}{fence}"
 
 
+def _close_link_targets(text: str) -> str:
+    """Zapisz encją `(` z `](`, po którym nie widać pewnego zamknięcia odnośnika.
+
+    Czytnik Markdown szuka końca adresu także za grawisem, więc niedomknięty adres wchłonąłby
+    początek kodu obok, a reszta kodu stałaby się aktywnym HTML. Każdy fragment po `](` jest
+    czytany raz, więc koszt jest liniowy.
+    """
+    head, *tails = text.split("](")
+    return head + "".join(
+        ("](" if _link_target_closed(tail) else "]&#40;") + tail for tail in tails
+    )
+
+
+def _skip_link_gap(text: str, pos: int) -> int:
+    while text.startswith((" ", "\t", "\n"), pos):
+        pos += 1
+    return pos
+
+
+def _link_target_closed(rest: str) -> bool:
+    """Czy `rest` zaczyna się od adresu, opcjonalnego tytułu i `)` — jak czyta to Markdown.
+
+    Adres to `<…>` albo ciąg bez odstępów ze zbalansowanymi nawiasami; ukośnik wyłącza następny
+    znak. `)` w `<…>` i w tytule nie zamyka odnośnika, a niedomknięty tytuł to brak zamknięcia.
+    """
+    size = len(rest)
+    pos = _skip_link_gap(rest, 0)
+    if rest.startswith("<", pos):
+        pos += 1
+        while pos < size and rest[pos] not in "<>\n":
+            pos += 2 if rest[pos] == "\\" else 1
+        if not rest.startswith(">", pos):
+            return False
+        pos += 1
+    else:
+        depth = 0
+        while pos < size and rest[pos] > " " and rest[pos] != "\x7f":
+            char = rest[pos]
+            if char == "\\" and pos + 1 < size:
+                if rest[pos + 1] == " ":
+                    break
+                pos += 1
+            elif char == "(":
+                depth += 1
+            elif char == ")":
+                if not depth:
+                    break
+                depth -= 1
+            pos += 1
+        if depth:
+            return False
+    after = _skip_link_gap(rest, pos)
+    if after > pos and rest.startswith(('"', "'", "("), after):
+        closing = ")" if rest[after] == "(" else rest[after]
+        pos = after + 1
+        while pos < size and rest[pos] != closing:
+            if rest[pos] == "(" and closing == ")":
+                return False
+            pos += 2 if rest[pos] == "\\" else 1
+        if pos >= size:
+            return False
+        after = _skip_link_gap(rest, pos + 1)
+    return rest.startswith(")", after)
+
+
 class _MarkdownBuilder(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -211,7 +276,8 @@ class _MarkdownBuilder(HTMLParser):
             else:
                 if done:
                     # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
-                    before = done[-1]
+                    # Niedomknięty adres odnośnika wchłonąłby początek kodu.
+                    before = _close_link_targets(done[-1])
                     done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
                 text = _code_span(text)  # jedno ogrodzenie na całą grupę sąsiadującego kodu
             done.append(text)

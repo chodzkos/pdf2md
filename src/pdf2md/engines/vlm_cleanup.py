@@ -84,6 +84,12 @@ def _neutralize(text: str) -> str:
 # Kod Markdown jest podmieniany na własne znaczniki przed parsowaniem HTML.
 _FENCE_RE = re.compile(r"( {0,3})(`{3,}|~{3,})([^`]*)")
 _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
+_PRE_TAG_RE = re.compile(r"<(/?)pre(?=[\s/>])", re.I)
+# Poza `<pre>` kod wierszowy i jednowierszowy komentarz nie zawierają prawdziwego tagu `<pre>`.
+_NOT_MARKUP_RE = re.compile(r"<!--.*?-->|" + _SPAN_RE.pattern)
+_PRE_OR_SPAN_RE = re.compile(r"(?is:<pre[ >].*?</pre>)|" + _SPAN_RE.pattern)
+# Granica elementów: zamknięcie i zaraz po nim otwarcie następnego.
+_ELEMENT_EDGE_RE = re.compile(r"</([A-Za-z][\w-]*)\s*>\s*<[A-Za-z]")
 _CODE_TAG = "pdf2md-kod"
 _LANG_RE = re.compile(r"[\w+#.-]{1,30}")
 
@@ -96,12 +102,14 @@ def _mark_fences(text: str) -> str:
     """Zamień bloki ogrodzone na `<pre>`; blok bez zamknięcia zostaje zwykłym tekstem.
 
     Otwarcie i zamknięcie mogą mieć niezależnie do trzech spacji wcięcia; z wierszy treści znika
-    najwyżej tyle spacji, ile ma otwarcie (jak w Markdown).
+    najwyżej tyle spacji, ile ma otwarcie (jak w Markdown). Wewnątrz HTML `<pre>` ogrodzenie
+    jest dosłowną treścią, a `<pre>` wewnątrz ogrodzenia — dosłownym kodem.
     """
     done: list[str] = []
     block: list[str] = []
     fence = lang = ""
     indent = 0
+    in_pre = False
     for line in text.split("\n"):
         if fence:
             closing = line.lstrip(" ")
@@ -116,19 +124,24 @@ def _mark_fences(text: str) -> str:
                 block, fence = [], ""
             else:
                 block.append(line)
-        elif opening := _FENCE_RE.fullmatch(line):
+        elif not in_pre and (opening := _FENCE_RE.fullmatch(line)):
             indent, fence, lang, block = len(opening[1]), opening[2], opening[3].strip(), [line]
         else:
             done.append(line)
+            for slash in _PRE_TAG_RE.findall(line if in_pre else _NOT_MARKUP_RE.sub("", line)):
+                in_pre = not slash
     return "\n".join(done + block)
 
 
 def _mark_span(match: re.Match[str]) -> str:
+    if match[1] is None:  # cały `<pre>…</pre>` — bez zmian
+        return match[0]
     code = match[2]
-    # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod.
-    closing = re.search(r"</([A-Za-z]\w*)", code)
-    before = code[: closing.start()] if closing else ""
-    if "<!--" in code or (closing and before.strip() and f"<{closing[1]}" not in before):
+    # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Samotne
+    # zamknięcie tagu (`echo '</div>'`) granicą nie jest — dopiero z otwarciem kolejnego elementu.
+    edge = _ELEMENT_EDGE_RE.search(code)
+    before = code[: edge.start()] if edge else ""
+    if "<!--" in code or (edge and before.strip() and f"<{edge[1]}" not in before):
         return match[0]
     return f"<{_CODE_TAG}>{escape(code)}</{_CODE_TAG}>"
 
@@ -390,8 +403,8 @@ def html_to_markdown(html: str) -> str:
     """Zamień blokowy HTML strony na Markdown bez aktywnych znaczników (zob. docstring modułu)."""
     builder = _MarkdownBuilder()
     # Ogrodzenia najpierw: po podmianie ich treść nie ma już grawisów na początku wiersza.
-    parts = re.split(r"(<pre[ >].*?</pre>)", _mark_fences(html), flags=re.S | re.I)
-    builder.feed("".join(p if i % 2 else _SPAN_RE.sub(_mark_span, p) for i, p in enumerate(parts)))
+    # Co zaczyna się wcześniej, wygrywa: `<pre>` chroni swoją treść, a kod wierszowy — swój `<pre>`.
+    builder.feed(_PRE_OR_SPAN_RE.sub(_mark_span, _mark_fences(html)))
     return builder.finish()
 
 

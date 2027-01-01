@@ -337,6 +337,22 @@ def test_clean_page_keeps_markdown_block(fence: str) -> None:
     assert clean_page(raw, "html") == f"Przed\n\n```js\n{code}\n```\n\nPo"
 
 
+@pytest.mark.parametrize("pre", ["<pre>", '<PRE class="x">'])
+def test_markdown_fence_inside_html_pre_stays_literal(pre: str) -> None:
+    raw = f"{pre}Przykład:\n```python\n    a = 1\n```\nKoniec</pre><p>Dalej.</p>"
+    expected = "````\nPrzykład:\n```python\n    a = 1\n```\nKoniec\n````\n\nDalej."
+    assert clean_page(raw, "html") == expected
+
+
+def test_html_pre_inside_markdown_fence_stays_literal() -> None:
+    raw = "<p>Przed</p>\n```html\n<pre>abc</pre>\n```\n<p>Po</p>"
+    assert clean_page(raw, "html") == "Przed\n\n```html\n<pre>abc</pre>\n```\n\nPo"
+
+
+def test_inline_code_keeps_lone_closing_tag() -> None:
+    assert clean_page("<p>Wpisz `echo '</div>'`.</p>", "html") == "Wpisz `echo '</div>'`."
+
+
 @pytest.mark.parametrize("prefix", ["", " \n\t\n", "<think></think>\n\n"])
 def test_clean_page_keeps_first_line_indent(prefix: str) -> None:
     code = "    if ready:\n        send()"
@@ -395,3 +411,13 @@ def test_private_use_characters_stay_text_and_never_repeat_code() -> None:
     assert clean_page(raw, "html") == f"- `x  y` {held}"
     raw = "<table><tr><td> a  `k`  b &#xE000;0&#xE001;</td></tr></table>"
     assert clean_page(raw, "html") == f"| a `k` b {held} |\n| --- |"
+
+
+@pytest.mark.parametrize(
+    ("before", "kept"),
+    [("<!-- <pre> -->", ""), ("<p>Użyj `<pre>`.</p>", "Użyj `<pre>`.\n\n")],
+    ids=["komentarz", "kod-wierszowy"],
+)
+def test_pre_in_comment_or_inline_code_does_not_disable_fence(before: str, kept: str) -> None:
+    raw = f"{before}\n```sh\nkopia <cel>\n```"
+    assert clean_page(raw, "html") == f"{kept}```sh\nkopia <cel>\n```"

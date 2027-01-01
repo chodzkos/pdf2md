@@ -76,9 +76,14 @@ _ENTITY_LIKE_RE = re.compile(r"&(?=#?[A-Za-z0-9]+;)")
 
 
 def _neutralize(text: str) -> str:
-    """Tekst nie może otworzyć tagu HTML ani utworzyć encji w renderze Markdown."""
+    """Tekst nie może otworzyć tagu HTML, utworzyć encji ani zmienić granic kodu obok.
+
+    Kod zawiera dosłowny HTML, więc luźny grawis albo `~~~` z tekstu mógłby przesunąć
+    ogrodzenie i uruchomić jego treść.
+    """
     text = _ENTITY_LIKE_RE.sub("&amp;", text)
-    return _TAG_OPEN_RE.sub("&lt;", text)
+    text = _TAG_OPEN_RE.sub("&lt;", text)
+    return re.sub(r"~(?=~~)", "&#126;", text.replace("`", "&#96;"))
 
 
 # Kod Markdown jest podmieniany na własne znaczniki przed parsowaniem HTML.
@@ -210,7 +215,7 @@ class _MarkdownBuilder(HTMLParser):
     def _end_code(self, block: bool) -> None:
         if self._code is None:
             return
-        code = "".join(self._code).replace("\r\n", "\n")
+        code = re.sub(r"\r\n?", "\n", "".join(self._code))  # sam CR też kończy wiersz Markdown
         self._code = None
         if block:
             code = code.removeprefix("\n").rstrip()
@@ -219,6 +224,9 @@ class _MarkdownBuilder(HTMLParser):
         if block and self._cell is None and not self._lists and self._heading is None:
             fence = _fence_for(code, 3)
             self._emit(f"{fence}{self._pre_lang}\n{code}\n{fence}")
+            return
+        if self._cell is not None and "\\|" in code:
+            self._buf.append(code.replace("\n", " "))  # `\\|` rozdzieliłoby komórkę w środku kodu
             return
         # Tabela, lista i nagłówek mieszczą tylko kod wierszowy.
         self._buf.append(_Code(_code_span(code.replace("\n", " "))))
@@ -399,13 +407,13 @@ class _MarkdownBuilder(HTMLParser):
 
     def finish(self) -> str:
         self.close()
+        self._skip_depth = 0  # niezamknięty `<script>` nie może zablokować domykania list
         self._end_code(block=True)
         if self._table_depth:
             self._end_table()
             self._table_depth = 0
         while self._lists:
             self.handle_endtag(str(self._lists[-1][0]))
-        self._skip_depth = 0
         self._flush()
         return "\n\n".join(self.blocks).strip()
 

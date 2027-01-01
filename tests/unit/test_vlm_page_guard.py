@@ -8,6 +8,7 @@ dopisze właściciel (zob. `docs/ENGINES.md`, sekcja „VLM-endpoint: straznik s
 
 from __future__ import annotations
 
+import random
 from typing import Any
 
 import pytest
@@ -365,14 +366,14 @@ def test_inline_code_keeps_whole_comment_between_backticks() -> None:
 
 
 def test_loose_backticks_do_not_join_paragraphs_or_reveal_comment() -> None:
-    assert clean_page("<p>a ` b</p><p>c ` d</p>", "html") == "a ` b\n\nc ` d"
-    assert clean_page("<p>x ` y<!-- tajne ` --> z</p>", "html") == "x ` y z"
+    assert clean_page("<p>a ` b</p><p>c ` d</p>", "html") == "a &#96; b\n\nc &#96; d"
+    assert clean_page("<p>x ` y<!-- tajne ` --> z</p>", "html") == "x &#96; y z"
     assert clean_page("<p>x</p><!-- `tajne` --><script>`tajne`</script>", "html") == "x"
 
 
 def test_unclosed_markdown_block_stays_plain_text() -> None:
     raw = "<p>Przed</p>\n```\n<p>treść</p>"
-    assert clean_page(raw, "html") == "Przed\n\n```\n\ntreść"
+    assert clean_page(raw, "html") == "Przed\n\n&#96;&#96;&#96;\n\ntreść"
 
 
 def test_indented_fence_moves_to_column_one_and_dedents_code() -> None:
@@ -386,9 +387,9 @@ def test_indented_fence_moves_to_column_one_and_dedents_code() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("  ```\n  kopia\n    ```", "x\n\n``` kopia ```"),
-        ("    ```\n  kopia\n```", "x\n\n``` kopia ```"),
-        ("  ```\n  kopia", "x\n\n``` kopia"),
+        ("  ```\n  kopia\n    ```", "x\n\n&#96;&#96;&#96; kopia &#96;&#96;&#96;"),
+        ("    ```\n  kopia\n```", "x\n\n&#96;&#96;&#96; kopia &#96;&#96;&#96;"),
+        ("  ```\n  kopia", "x\n\n&#96;&#96;&#96; kopia"),
     ],
 )
 def test_four_space_fence_or_unclosed_indented_block_is_not_a_block(
@@ -435,3 +436,88 @@ def test_pre_in_comment_or_inline_code_does_not_disable_fence(before: str, kept:
 def test_pre_in_comment_does_not_hide_inline_code() -> None:
     raw = "<!-- przykład <pre> -->\n<p>Wpisz `kopia <cel>`.</p>\n<pre>  wynik</pre>"
     assert clean_page(raw, "html") == "Wpisz `kopia <cel>`.\n\n```\n  wynik\n```"
+
+
+# ── kod z obcej strony nie staje się aktywnym HTML ───────────────────────────
+
+_ACTIVE = "<img src=x onerror=alert(1)>"
+_HELD = _ACTIVE.replace("<", "&lt;")
+
+
+def _active_html(markdown: str) -> list[str]:
+    """Surowy HTML, który czytnik Markdown przepuściłby do strony."""
+    parser: Any = pytest.importorskip("markdown_it").MarkdownIt("commonmark", {"html": True})
+    found: list[str] = []
+    todo = list(parser.enable("table").parse(markdown))
+    while todo:
+        token = todo.pop()
+        if token.type in ("html_inline", "html_block"):
+            found.append(token.content)
+        todo.extend(token.children or [])
+    return found
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"<p>x&#96;`{_ACTIVE}`</p>",
+        f"<p>&#96;&#96;&#96;</p><pre>{_HELD}</pre>",
+        f"<p>~~~</p><pre>{_HELD}</pre>",
+        f"<ul><li><pre>a&#13;&#13;{_HELD}</pre></li></ul>",
+        f"<table><tr><td>`a\\|{_ACTIVE}`</td></tr></table>",
+    ],
+    ids=["grawis-przed-kodem", "ogrodzenie-w-tekscie", "tyldy", "sam-cr", "ukosnik-w-tabeli"],
+)
+def test_code_from_page_never_becomes_active_html(raw: str) -> None:
+    markdown = clean_page(raw, "html")
+    assert "onerror" in markdown  # treść zostaje, ale wyłącznie jako tekst albo kod
+    assert _active_html(markdown) == []
+
+
+def test_random_pages_never_give_active_html() -> None:
+    pieces = [
+        "`",
+        "``",
+        "```",
+        "~~~",
+        "&#96;",
+        "\\",
+        "|",
+        "\\|",
+        "&#10;",
+        "&#13;",
+        "<p>",
+        "</p>",
+        "<br>",
+        "<pre>",
+        "</pre>",
+        "<li>",
+        "</li>",
+        "<ul>",
+        "</ul>",
+        "<ol>",
+        "<table>",
+        "<tr>",
+        "<td>",
+        "</td>",
+        "</table>",
+        "<h2>",
+        "</h2>",
+        "<!--",
+        "-->",
+        "<b>",
+        "</b>",
+        "a",
+        "<script>",
+        "</script>",
+        "<div>",
+    ]
+    pieces += ["\n", "\n\n", "\r", " ", "    ", _ACTIVE, _HELD]
+    rng = random.Random(171)
+    for _ in range(1500):
+        raw = "".join(rng.choices(pieces, k=rng.randint(3, 14)))
+        assert _active_html(clean_page(raw, "html")) == [], raw
+
+
+def test_unclosed_script_inside_list_does_not_hang() -> None:
+    assert clean_page("<ul><li>a</li><script>b", "html") == "- a"

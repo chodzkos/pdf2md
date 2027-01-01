@@ -238,6 +238,26 @@ def test_forms_cli_does_not_replace_fifo(cli_env: Path) -> None:
     assert "zwykłego pliku" in result.stderr
 
 
+@pytest.mark.skipif(os.name != "posix", reason="wymaga uprawnień POSIX")
+def test_forms_cli_refuses_read_only_output(cli_env: Path) -> None:
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan")])
+    out = cli_env / "wynik" / "out.json"
+    out.parent.mkdir()  # katalog zapisywalny — atomowa podmiana obeszłaby prawa pliku
+    previous = b"poprzedni wynik\r\n\xff"
+    out.write_bytes(previous)
+    out.chmod(0o444)
+    if os.access(out, os.W_OK):
+        pytest.skip("proces może pisać mimo 0o444 (np. root)")
+
+    result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "json", "-o", str(out)])
+
+    assert result.exit_code == 1, result.output
+    assert out.name in result.stderr
+    assert os.strerror(errno.EACCES) in result.stderr
+    assert "Zapisano" not in result.output
+    assert out.read_bytes() == previous
+
+
 def _colliding_args(kind: str, pdf: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
     """Argumenty (wejście, -o) wskazujące ten sam plik na różne sposoby (#162)."""
     if kind == "same_path":

@@ -2134,9 +2134,13 @@ def forms(file: str, output_format: str, output: str | None) -> None:
             out_path.parent.mkdir(parents=True, exist_ok=True)
             # Dopiero po mkdir ścieżka typu nowy/../alias może prowadzić do dowiązania.
             target = _forms_output_target(path, out_path)
-            # os.replace zastąpiłby np. potok FIFO zwykłym plikiem.
-            if target.exists() and not target.is_file():
-                raise click.ClickException(f"Wyjście {out_path} nie wskazuje zwykłego pliku.")
+            if target.exists():
+                # os.replace zastąpiłby np. potok FIFO zwykłym plikiem.
+                if not target.is_file():
+                    raise click.ClickException(f"Wyjście {out_path} nie wskazuje zwykłego pliku.")
+                # os.replace wymaga tylko prawa zapisu do katalogu, więc podmieniłby też plik
+                # tylko do odczytu — sprawdź prawo zapisu do samego pliku (bez zmiany treści).
+                os.close(os.open(target, os.O_WRONLY))
             atomic_write_text(target, rendered)
         except OSError as exc:
             raise click.ClickException(

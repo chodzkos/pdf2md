@@ -127,14 +127,15 @@ Przy `format=zip` usługa najpierw korzysta z obrazów zapisanych przez silnik. 
 także inline, i dopisuje względne odnośniki do kopii Markdownu w archiwum.
 Osobny wynik `?format=md` pozostaje bez zmian. Usługa ocenia każde umieszczenie obrazu
 osobno: pomija te, które zajmują co najmniej 90% powierzchni strony (skany), oraz obrazy
-mniejsze niż 100 pikseli w którymkolwiek wymiarze. Obraz użyty jako skan strony i jako
+mniejsze niż 100 pikseli w którymkolwiek wymiarze. Dla obrazu obróconego liczy się pole
+samego obrazu w granicach strony, nie jego prostokąt otaczający. Obraz użyty jako skan strony i jako
 mniejsza rycina trafia do archiwum raz. Serwer zachowuje przezroczystość ilustracji
 z osobnej maski PDF (także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko
 `document.md`.
 
 Jeśli wyciąganie obrazów się nie uda (np. na serwerze brakuje PyMuPDF albo obrazy na jednej
-stronie mają łącznie ponad 256 MB, licząc każde narysowanie osobno), zadanie nadal
-kończy się stanem `done`. Można pobrać tekst, a w `warnings` pojawia się komunikat
+stronie mają łącznie ponad 256 MiB — to suma rozmiarów zgłoszonych przez PyMuPDF, z każdym
+narysowaniem liczonym osobno), zadanie nadal kończy się stanem `done`. Można pobrać tekst, a w `warnings` pojawia się komunikat
 `image_extraction_failed: Nie udało się dołączyć obrazów z PDF.` Widać go także w MCP
 w odpowiedziach `job_status` i `job_result`.
 

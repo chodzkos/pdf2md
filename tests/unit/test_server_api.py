@@ -582,6 +582,34 @@ def test_zip_z_pdf_pomija_obraz_inline_bedacy_skanem_strony_lub_malym_rastrem(
     assert state["left"] == ["document.md", "document.zip"]
 
 
+@pytest.mark.parametrize(
+    ("matrix", "kept"),
+    [
+        ("195 195 -195 195 200 5", True),  # 47,53% strony, bbox 95,06%
+        ("285 285 -285 285 200 -85", True),  # po przycięciu 83,47%, pełne pole ponad 100%
+        ("320 320 -320 320 200 -120", False),  # po przycięciu 92%
+        ("100 100 -100 100 460 360", False),  # na stronę nachodzi tylko bbox
+    ],
+    ids=["pol-strony", "przyciety-83", "przyciety-92", "tylko-bbox"],
+)
+def test_zip_filtruje_ukosny_obraz_wedlug_pola_na_stronie(
+    service: Service, client: Client, matrix: str, kept: bool
+) -> None:
+    """Obraz pod kątem 45°: liczy się pole widoczne na stronie, nie prostokąt otaczający."""
+    state = _zip_job(service, client, _inline_picture_pdf(matrix=matrix))
+
+    assert state["warnings"] == []
+    if kept:
+        pictures = _zip_pictures(state)
+        assert list(pictures) == [(128, 128)]
+        _assert_blue_figure(pictures[(128, 128)])
+    else:
+        assert state["names"] == ["document.md"]
+        assert state["files"]["document.md"] == ORIGINAL_MD
+        assert state["left"] == ["document.md", "document.zip"]
+    assert client.get(f"/api/jobs/{state['id']}/result?format=md").content == ORIGINAL_MD
+
+
 @pytest.mark.parametrize("small_first", [False, True], ids=["skan-rycina", "rycina-skan"])
 def test_zip_z_pdf_z_tym_samym_obrazem_jako_skan_i_rycina_ma_jedna_ilustracje(
     service: Service, client: Client, small_first: bool

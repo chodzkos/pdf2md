@@ -193,6 +193,8 @@ def _placed_illustrations(
     rysowania, z danymi własnego bloku obrazu — dwa obrazy o tych samych pikselach i różnych
     maskach to dwie ilustracje. Zasób bez umieszczenia na stronie (np. ze wspólnej listy
     zasobów) nie jest ilustracją. PyMuPDF podaje położenia we współrzędnych strony przed obrotem.
+    Dla obrazu ukośnego liczy się pole jego równoległoboku w granicach strony, nie pole
+    prostokąta otaczającego.
     """
     textpage = page.get_textpage(flags=pymupdf.TEXT_PRESERVE_IMAGES, clip=pymupdf.INFINITE_RECT())
     frame = page.rect * page.derotation_matrix
@@ -204,7 +206,12 @@ def _placed_illustrations(
         width, height = int(item["width"]), int(item["height"])
         if width < min_size or height < min_size:
             continue
-        if not 0 < (pymupdf.Rect(item["bbox"]) & frame).get_area() < threshold:
+        a, b, c, d = item["transform"][:4]
+        if b == c == 0 or a == d == 0:  # obraz osiowy: wystarczy prostokąt otaczający
+            area = (pymupdf.Rect(item["bbox"]) & frame).get_area()
+        else:
+            area = _area_within(item["transform"], frame)
+        if not 0 < area < threshold:
             continue
         if blocks is None:  # bajty obrazów czytane raz, dopiero gdy strona ma ilustrację
             if page_bytes > _MAX_PAGE_IMAGE_BYTES:
@@ -228,6 +235,32 @@ def _placed_illustrations(
                 if pixmap.n - pixmap.alpha == 4:  # PNG z bloku bywa już RGB
                     image_bytes = pymupdf.Pixmap(pymupdf.csRGB, pixmap).tobytes("png")
         yield bytes(image_bytes), mask_bytes, width, height
+
+
+def _area_within(transform: Any, frame: Any) -> float:
+    """Pole części obrazu o macierzy ``transform`` (a, b, c, d, e, f) leżącej w ``frame``.
+
+    Równoległobok obrazu (obraz kwadratu jednostkowego) jest przycinany kolejno do czterech
+    krawędzi prostokąta (Sutherland-Hodgman); pole wyniku liczy wzór sznurowadłowy.
+    """
+    a, b, c, d, e, f = (float(value) for value in transform)
+    polygon = [(e, f), (a + e, b + f), (a + c + e, b + d + f), (c + e, d + f)]
+    edges = ((0, frame.x0, 1), (0, frame.x1, -1), (1, frame.y0, 1), (1, frame.y1, -1))
+    for axis, bound, sign in edges:
+        clipped: list[tuple[float, float]] = []
+        for start, end in zip(polygon[-1:] + polygon[:-1], polygon, strict=True):
+            before = sign * (start[axis] - bound)  # >= 0: punkt po wewnętrznej stronie krawędzi
+            after = sign * (end[axis] - bound)
+            if (before >= 0) != (after >= 0):
+                t = before / (before - after)
+                clipped.append(
+                    (start[0] + t * (end[0] - start[0]), start[1] + t * (end[1] - start[1]))
+                )
+            if after >= 0:
+                clipped.append(end)
+        polygon = clipped
+    pairs = zip(polygon[-1:] + polygon[:-1], polygon, strict=True)
+    return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in pairs)) / 2
 
 
 def _save_png(

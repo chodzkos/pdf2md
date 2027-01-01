@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Nawiasy w ścieżkach i polskie nazwy pól formularza (#193).** `forms -o`, `convert --verbose` i `history --csv` pokazują w potwierdzeniu zapisu pełną nazwę pliku, np. `wynik [maj].csv`. `forms` odczytuje też nazwy pól zapisane w UTF-8 bez BOM przez PyMuPDF. W JSON, CSV i Markdownie pojawia się teraz `duże pole` zamiast `duÅ¼e pole`.
+
 - **Maski ilustracji w ZIP-ie z API (#191).** `pdf2md serve` dopasowuje maskę przezroczystości do wymiarów obrazu bez zmiany jego rozdzielczości. Różnica wymiarów nie powoduje już utraty wszystkich ilustracji w archiwum.
 
 - **Krótsze ostrzeżenia o stronach (#186).** `convert`, `scan`, API, aplikacja przeglądarkowa i MCP pokazują zakresy, np. `strony: 2–41, 58, 60–61`. Gdy lista przekracza 200 znaków, jej końcówkę zastępuje liczba pominiętych stron, np. `… i jeszcze 312 stron`. Metadane `failed_pages` pozostają pełne. Filtr nadal rozpoznaje dawne ostrzeżenia z bazy. Jeśli nie da się ich odczytać (np. stan zadania przekracza 1 MiB), `job_result` w MCP zapisuje gotowy plik i informuje o problemie w `warnings`.

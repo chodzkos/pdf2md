@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import errno
 import json
 import os
@@ -21,11 +22,15 @@ from pdf2md.core.forms import (
 )
 
 
-def _write_form_pdf(path: Path, fields: list[tuple[str, str]]) -> Path:
-    """Buduje PDF z AcroForm — każde pole na osobnej stronie (test wielostronicowości)."""
+def _write_form_pdf(path: Path, fields: list[tuple[str | bytes, str]]) -> Path:
+    """Buduje PDF z AcroForm — każde pole na osobnej stronie (test wielostronicowości).
+
+    Nazwa jako ``bytes`` trafia do ``/T`` bajt w bajt (kontrola kodowania, #193).
+    """
     from pypdf import PdfWriter
     from pypdf.generic import (
         ArrayObject,
+        ByteStringObject,
         DictionaryObject,
         NameObject,
         NumberObject,
@@ -38,7 +43,9 @@ def _write_form_pdf(path: Path, fields: list[tuple[str, str]]) -> Path:
         page = writer.add_blank_page(width=300, height=300)
         field = DictionaryObject()
         field[NameObject("/FT")] = NameObject("/Tx")
-        field[NameObject("/T")] = TextStringObject(name)
+        field[NameObject("/T")] = (
+            ByteStringObject(name) if isinstance(name, bytes) else TextStringObject(name)
+        )
         field[NameObject("/V")] = TextStringObject(value)
         field[NameObject("/Subtype")] = NameObject("/Widget")
         field[NameObject("/Rect")] = ArrayObject([NumberObject(n) for n in (50, 50, 250, 70)])
@@ -47,6 +54,41 @@ def _write_form_pdf(path: Path, fields: list[tuple[str, str]]) -> Path:
         refs.append(ref)
     acro = DictionaryObject()
     acro[NameObject("/Fields")] = ArrayObject(refs)
+    writer._root_object[NameObject("/AcroForm")] = acro
+    with path.open("wb") as handle:
+        writer.write(handle)
+    return path
+
+
+def _write_nested_form_pdf(
+    path: Path, parent_name: bytes, child_name: bytes, value: str, *, mapping: bytes | None = None
+) -> Path:
+    """PDF z polem potomnym: ``/Parent`` → ``/T`` rodzica, opcjonalnie ``/TM`` potomka."""
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        ByteStringObject,
+        DictionaryObject,
+        NameObject,
+        TextStringObject,
+    )
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=300)
+    child = DictionaryObject()
+    child[NameObject("/FT")] = NameObject("/Tx")
+    child[NameObject("/T")] = ByteStringObject(child_name)
+    child[NameObject("/V")] = TextStringObject(value)
+    if mapping is not None:
+        child[NameObject("/TM")] = ByteStringObject(mapping)
+    child_ref = writer._add_object(child)
+    parent = DictionaryObject()
+    parent[NameObject("/T")] = ByteStringObject(parent_name)
+    parent[NameObject("/Kids")] = ArrayObject([child_ref])
+    parent_ref = writer._add_object(parent)
+    child[NameObject("/Parent")] = parent_ref
+    acro = DictionaryObject()
+    acro[NameObject("/Fields")] = ArrayObject([parent_ref])
     writer._root_object[NameObject("/AcroForm")] = acro
     with path.open("wb") as handle:
         writer.write(handle)
@@ -79,6 +121,59 @@ def test_extract_form_fields_multipage(tmp_path: Path) -> None:
 def test_extract_form_fields_no_form(tmp_path: Path) -> None:
     pdf = _plain_pdf(tmp_path / "plain.pdf")
     assert extract_form_fields(pdf) == []
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected"),
+    [
+        ("duże pole".encode(), "duże pole"),  # PyMuPDF: UTF-8 bez BOM (#193)
+        ("duże pole".encode("utf-8-sig"), "duże pole"),
+        (codecs.BOM_UTF16_BE + "duże pole".encode("utf-16-be"), "duże pole"),
+        (b"z\x9boty mi\xf3d", "złoty miód"),  # PDFDocEncoding, niepoprawne jako UTF-8
+    ],
+    ids=["utf8_no_bom", "utf8_bom", "utf16_bom", "pdfdocencoding"],
+)
+def test_extract_form_fields_decodes_name_bytes(
+    tmp_path: Path, raw_name: bytes, expected: str
+) -> None:
+    pdf = _write_form_pdf(tmp_path / "form.pdf", [(raw_name, "żółć")])
+
+    assert extract_form_fields(pdf) == [FormField(expected, "żółć", "text")]
+
+
+@pytest.mark.parametrize(
+    ("parent", "child", "expected"),
+    [
+        (
+            codecs.BOM_UTF16_BE + "dział".encode("utf-16-be"),
+            "duże pole".encode(),
+            "dział.duże pole",
+        ),
+        ("dział".encode(), b"z\x9boty", "dział.złoty"),
+    ],
+    ids=["utf16_utf8", "utf8_pdfdocencoding"],
+)
+def test_extract_form_fields_nested_name_mixed_encodings(
+    tmp_path: Path, parent: bytes, child: bytes, expected: str
+) -> None:
+    pdf = _write_nested_form_pdf(tmp_path / "form.pdf", parent, child, "żółć")
+
+    fields = {field.name: field for field in extract_form_fields(pdf)}
+
+    field = fields[expected]
+    assert (field.value, field.field_type) == ("żółć", "text")
+
+
+def test_extract_form_fields_mapping_name_replaces_hierarchy(tmp_path: Path) -> None:
+    pdf = _write_nested_form_pdf(
+        tmp_path / "form.pdf", b"grupa", b"pole", "żółć", mapping="eksport żółty".encode()
+    )
+
+    fields = {field.name: field for field in extract_form_fields(pdf)}
+
+    # /TM zastępuje całą nazwę złożoną (bez przedrostka rodzica), jak w pypdf.
+    assert fields["eksport żółty"].value == "żółć"
+    assert "grupa.pole" not in fields
 
 
 # ── serializery ──────────────────────────────────────────────────────────────
@@ -132,15 +227,29 @@ def test_forms_cli_json_to_stdout(cli_env: Path) -> None:
     assert json.loads(result.output) == [{"name": "imie", "value": "Jan", "field_type": "text"}]
 
 
-def test_forms_cli_writes_output_file(cli_env: Path) -> None:
+@pytest.mark.parametrize("output_format", ["json", "csv", "md"])
+def test_forms_cli_utf8_field_name_in_every_format(cli_env: Path, output_format: str) -> None:
+    pdf = _write_form_pdf(cli_env / "form.pdf", [("duże pole".encode(), "żółć")])
+
+    result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", output_format])
+
+    assert result.exit_code == 0, result.output
+    assert "duże pole" in result.output
+    assert "żółć" in result.output
+    assert "text" in result.output
+
+
+def test_forms_cli_writes_output_file(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     pdf = _write_form_pdf(cli_env / "form.pdf", [("imie", "Jan"), ("nazwisko", "Kowalski")])
-    out = cli_env / "out.csv"
+    # Krótka ścieżka względna: Rich nie zawinie komunikatu, a [maj] nie może zniknąć (#193).
+    monkeypatch.chdir(cli_env)
+    out = Path("wynik [maj].csv")
     before = pdf.read_bytes()
 
     result = CliRunner().invoke(cli, ["forms", str(pdf), "--format", "csv", "--output", str(out)])
 
     assert result.exit_code == 0, result.output
-    assert "Zapisano" in result.output
+    assert "Zapisano: wynik [maj].csv (2 pól)" in result.output
     rows = out.read_text(encoding="utf-8").splitlines()
     assert rows[0] == "name,value,type"
     assert "imie,Jan,text" in rows

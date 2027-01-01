@@ -19,7 +19,12 @@ logger = logging.getLogger(__name__)
 
 class EpubExporter(Protocol):
     def export(
-        self, markdown: str, output_path: str | Path, *, source_dir: Path | None = None
+        self,
+        markdown: str,
+        output_path: str | Path,
+        *,
+        source_dir: Path | None = None,
+        title: str | None = None,
     ) -> Path: ...
 
 

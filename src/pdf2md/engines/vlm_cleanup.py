@@ -84,9 +84,10 @@ def _neutralize(text: str) -> str:
 # Kod Markdown jest podmieniany na własne znaczniki przed parsowaniem HTML.
 _FENCE_RE = re.compile(r"( {0,3})(`{3,}|~{3,})([^`]*)")
 _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
+_COMMENT_RE = re.compile(r"<!--.*?-->")
 _PRE_TAG_RE = re.compile(r"<(/?)pre(?=[\s/>])", re.I)
 # Poza `<pre>` kod wierszowy i jednowierszowy komentarz nie zawierają prawdziwego tagu `<pre>`.
-_NOT_MARKUP_RE = re.compile(r"<!--.*?-->|" + _SPAN_RE.pattern)
+_NOT_MARKUP_RE = re.compile(_COMMENT_RE.pattern + "|" + _SPAN_RE.pattern)
 # Zamknięty komentarz (także wielowierszowy) jest dopasowany w całości, więc `<pre>` w jego
 # treści nie otwiera bloku sięgającego prawdziwego `</pre>`.
 _PRE_OR_SPAN_RE = re.compile(r"(?s:<!--.*?-->)|(?is:<pre[ >].*?</pre>)|" + _SPAN_RE.pattern)
@@ -105,13 +106,14 @@ def _mark_fences(text: str) -> str:
 
     Otwarcie i zamknięcie mogą mieć niezależnie do trzech spacji wcięcia; z wierszy treści znika
     najwyżej tyle spacji, ile ma otwarcie (jak w Markdown). Wewnątrz HTML `<pre>` ogrodzenie
-    jest dosłowną treścią, a `<pre>` wewnątrz ogrodzenia — dosłownym kodem.
+    jest dosłowną treścią, a `<pre>` wewnątrz ogrodzenia — dosłownym kodem. W komentarzu HTML,
+    także wielowierszowym, `<pre>` i ogrodzenia są ignorowane aż do `-->`.
     """
     done: list[str] = []
     block: list[str] = []
     fence = lang = ""
     indent = 0
-    in_pre = False
+    in_pre = in_comment = False
     for line in text.split("\n"):
         if fence:
             closing = line.lstrip(" ")
@@ -126,11 +128,17 @@ def _mark_fences(text: str) -> str:
                 block, fence = [], ""
             else:
                 block.append(line)
-        elif not in_pre and (opening := _FENCE_RE.fullmatch(line)):
+        elif not in_pre and not in_comment and (opening := _FENCE_RE.fullmatch(line)):
             indent, fence, lang, block = len(opening[1]), opening[2], opening[3].strip(), [line]
         else:
-            done.append(line)
-            for slash in _PRE_TAG_RE.findall(line if in_pre else _NOT_MARKUP_RE.sub("", line)):
+            done.append(line)  # oryginalny wiersz; niżej `line` to tylko część z prawdziwymi tagami
+            if in_comment:
+                _, closed, line = line.partition("-->")
+                in_comment = not closed
+            if not in_pre:
+                line, opened, _ = _NOT_MARKUP_RE.sub("", line).partition("<!--")
+                in_comment = in_comment or bool(opened)
+            for slash in _PRE_TAG_RE.findall(line):
                 in_pre = not slash
     return "\n".join(done + block)
 
@@ -138,14 +146,15 @@ def _mark_fences(text: str) -> str:
 def _mark_span(match: re.Match[str]) -> str:
     if match[1] is None:  # cały komentarz albo `<pre>…</pre>` — bez zmian, dla parsera HTML
         return match[0]
-    code = match[2]
     # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Samotne
     # zamknięcie tagu (`echo '</div>'`) granicą nie jest — dopiero z otwarciem kolejnego elementu.
+    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija.
+    code = _COMMENT_RE.sub("", match[2])
     edge = _ELEMENT_EDGE_RE.search(code)
     before = code[: edge.start()] if edge else ""
     if "<!--" in code or (edge and before.strip() and f"<{edge[1]}" not in before):
         return match[0]
-    return f"<{_CODE_TAG}>{escape(code)}</{_CODE_TAG}>"
+    return f"<{_CODE_TAG}>{escape(match[2])}</{_CODE_TAG}>"
 
 
 def _fence_for(code: str, shortest: int) -> str:

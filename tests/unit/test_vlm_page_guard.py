@@ -359,6 +359,11 @@ def test_clean_page_keeps_first_line_indent(prefix: str) -> None:
     assert clean_page(prefix + code + "\n", "text") == code
 
 
+def test_inline_code_keeps_whole_comment_between_backticks() -> None:
+    raw = "<p>Wpisz `echo '<!-- uwaga -->'`.</p>"
+    assert clean_page(raw, "html") == "Wpisz `echo '<!-- uwaga -->'`."
+
+
 def test_loose_backticks_do_not_join_paragraphs_or_reveal_comment() -> None:
     assert clean_page("<p>a ` b</p><p>c ` d</p>", "html") == "a ` b\n\nc ` d"
     assert clean_page("<p>x ` y<!-- tajne ` --> z</p>", "html") == "x ` y z"
@@ -415,8 +420,12 @@ def test_private_use_characters_stay_text_and_never_repeat_code() -> None:
 
 @pytest.mark.parametrize(
     ("before", "kept"),
-    [("<!-- <pre> -->", ""), ("<p>Użyj `<pre>`.</p>", "Użyj `<pre>`.\n\n")],
-    ids=["komentarz", "kod-wierszowy"],
+    [
+        ("<!-- <pre> -->", ""),
+        ("<!--\n<pre>\n-->", ""),
+        ("<p>Użyj `<pre>`.</p>", "Użyj `<pre>`.\n\n"),
+    ],
+    ids=["komentarz", "komentarz-wielowierszowy", "kod-wierszowy"],
 )
 def test_pre_in_comment_or_inline_code_does_not_disable_fence(before: str, kept: str) -> None:
     raw = f"{before}\n```sh\nkopia <cel>\n```"

@@ -132,7 +132,8 @@ mniejsza rycina trafia do archiwum raz. Serwer zachowuje przezroczystość ilust
 z osobnej maski PDF (także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko
 `document.md`.
 
-Jeśli wyciąganie obrazów się nie uda (np. na serwerze brakuje PyMuPDF), zadanie nadal
+Jeśli wyciąganie obrazów się nie uda (np. na serwerze brakuje PyMuPDF albo obrazy na jednej
+stronie mają łącznie ponad 256 MB, licząc każde narysowanie osobno), zadanie nadal
 kończy się stanem `done`. Można pobrać tekst, a w `warnings` pojawia się komunikat
 `image_extraction_failed: Nie udało się dołączyć obrazów z PDF.` Widać go także w MCP
 w odpowiedziach `job_status` i `job_result`.

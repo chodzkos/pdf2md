@@ -151,6 +151,10 @@ def append_image_references(
 #: Jaką część strony musi zakrywać obraz, żeby uznać go za skan całej strony.
 _PAGE_SCAN_COVERAGE = 0.9
 
+#: Najwięcej bajtów obrazów czytanych naraz z jednej strony. Mały PDF może narysować ten sam
+#: obraz tysiące razy, a PyMuPDF podaje dane każdego narysowania osobno.
+_MAX_PAGE_IMAGE_BYTES = 256 * 1024 * 1024
+
 
 #: Dane jednego obrazu do zapisu: ``(bajty obrazu, bajty maski albo None, szerokość, wysokość)``.
 _ImageData = tuple[bytes, bytes | None, int, int]
@@ -194,13 +198,17 @@ def _placed_illustrations(
     frame = page.rect * page.derotation_matrix
     threshold = _PAGE_SCAN_COVERAGE * frame.get_area()
     blocks: dict[int, Any] | None = None
-    for item in textpage.extractIMGINFO():
+    infos = textpage.extractIMGINFO()
+    page_bytes = sum(int(info["size"]) for info in infos)
+    for item in infos:
         width, height = int(item["width"]), int(item["height"])
         if width < min_size or height < min_size:
             continue
         if not 0 < (pymupdf.Rect(item["bbox"]) & frame).get_area() < threshold:
             continue
         if blocks is None:  # bajty obrazów czytane raz, dopiero gdy strona ma ilustrację
+            if page_bytes > _MAX_PAGE_IMAGE_BYTES:
+                raise ValueError("Obrazy na stronie PDF są łącznie za duże.")
             blocks = {
                 int(block["number"]): block
                 for block in textpage.extractDICT()["blocks"]

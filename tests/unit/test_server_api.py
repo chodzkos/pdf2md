@@ -643,6 +643,36 @@ def test_zip_po_bledzie_ekstrakcji_maski_ma_oryginalny_tekst_i_ostrzezenie(
     assert state["left"] == ["document.md", "document.zip"]
 
 
+def test_zip_przy_zbyt_duzych_obrazach_strony_nie_czyta_ich_danych(
+    service: Service, client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Limit liczy każde narysowanie obrazu, także pominiętego skanu, przed odczytem danych."""
+    from pdf2md.core import image_extraction
+
+    content = _picture_pdf(tmp_path / "pdf")
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    with pymupdf.open(stream=content) as doc:
+        textpage = doc[2].get_textpage(flags=pymupdf.TEXT_PRESERVE_IMAGES)
+        total = sum(info["size"] for info in textpage.extractIMGINFO())
+    extract_dict, calls = pymupdf.TextPage.extractDICT, []
+    monkeypatch.setattr(
+        pymupdf.TextPage,
+        "extractDICT",
+        lambda self, *args, **kwargs: calls.append(1) or extract_dict(self, *args, **kwargs),
+    )
+
+    monkeypatch.setattr(image_extraction, "_MAX_PAGE_IMAGE_BYTES", total - 1)
+    state = _zip_job(service, client, content)
+    assert calls == []
+    assert state["names"] == ["document.md"] and state["warnings"] == [IMAGE_WARNING]
+    assert state["files"]["document.md"] == ORIGINAL_MD
+
+    monkeypatch.setattr(image_extraction, "_MAX_PAGE_IMAGE_BYTES", total)
+    state = _zip_job(service, client, content)
+    assert len(calls) == 1
+    assert state["names"] == ["document.md", "document_images/page3_img1.png"]
+
+
 def test_zip_z_pdf_bez_obrazow_i_z_samymi_skanami_stron_ma_sam_markdown(
     service: Service, client: Client, tmp_path: Path
 ) -> None:

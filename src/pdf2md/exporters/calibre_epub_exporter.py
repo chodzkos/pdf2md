@@ -19,7 +19,9 @@ class CalibreEpubExporter:
         output_path: str | Path,
         *,
         source_dir: Path | None = None,
+        title: str | None = None,
     ) -> Path:
+        """Buduje EPUB; niepusty ``title`` idzie do ``ebook-convert --title``."""
         ebook_convert = calibre_path()
         if ebook_convert is None:
             raise RuntimeError(
@@ -37,9 +39,12 @@ class CalibreEpubExporter:
         ) as tmp:
             tmp.write(markdown)
             tmp_path = Path(tmp.name)
+        command = [ebook_convert, str(tmp_path), str(path)]
+        if title:
+            command += ["--title", title]
         try:
             subprocess.run(
-                [ebook_convert, str(tmp_path), str(path)],
+                command,
                 check=True,
                 capture_output=True,
                 text=True,

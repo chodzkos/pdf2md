@@ -80,7 +80,7 @@ from pdf2md.core.image_extraction import (
     extract_pdf_images,
     image_output_dir,
 )
-from pdf2md.core.input_types import is_image_input, is_supported_input
+from pdf2md.core.input_types import document_title, is_image_input, is_supported_input
 from pdf2md.core.ocr_pdf import DEFAULT_LANG as OCR_PDF_DEFAULT_LANG
 from pdf2md.core.ocr_pdf import INSTALL_HINT as OCR_PDF_INSTALL_HINT
 from pdf2md.core.ocr_pdf import POLISH_PACK_HINT, OcrPdfError, ocrmypdf_version, run_ocr_pdf
@@ -1014,22 +1014,29 @@ def _export_result(
     markdown: str,
     output_path: Path,
     epub_backend: str = "pandoc",
+    source: Path | None = None,
     real_path: Path | None = None,
 ) -> Path:
     """Zapisuje wynik; ``real_path`` to cel dowiązania podanego jako ``output_path``.
 
     Format wynika z podanej nazwy, zapis (atomowy, obok rzeczywistego pliku) idzie do
-    ``real_path``, a zwracana jest ścieżka podana przez użytkownika.
+    ``real_path``, a zwracana jest ścieżka podana przez użytkownika. Tytuł EPUB pochodzi
+    z pliku wejściowego (``source``), nie z nazwy wyniku.
     """
     if output_path.suffix.lower() == ".epub":
-        exporter = build_epub_exporter(epub_backend)
+        export_epub = partial(
+            build_epub_exporter(epub_backend).export,
+            markdown,
+            source_dir=output_path.parent,
+            title=document_title(source) if source is not None else None,
+        )
         if real_path is None:
-            return exporter.export(markdown, output_path, source_dir=output_path.parent)
+            return export_epub(output_path)
 
         def write_epub(tmp: Path) -> None:
             # Pandoc i Calibre wybierają format po rozszerzeniu i zapisują w miejscu.
             epub = tmp.with_suffix(".epub")
-            exporter.export(markdown, epub, source_dir=output_path.parent)
+            export_epub(epub)
             if epub != tmp:
                 epub.replace(tmp)
 
@@ -1608,7 +1615,7 @@ def convert(
                 # Jeden zestaw: obrazy silnika są publikowane tuż przed eksportem (EPUB czyta
                 # je z katalogu wyniku), a błąd eksportu wycofuje publikację.
                 export = partial(
-                    _export_result, result.markdown, output_path, selected_epub_backend
+                    _export_result, result.markdown, output_path, selected_epub_backend, path
                 )
                 if path in real_output_paths:
                     export = partial(export, real_path=real_output_paths[path])

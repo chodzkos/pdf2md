@@ -977,7 +977,7 @@ def test_convert_output_symlink_epub_is_atomic(env: Path, monkeypatch: pytest.Mo
     link.symlink_to(target.name)
     _use_engines(monkeypatch, FakeEngine("Atrapa"))
 
-    def export(markdown: str, path: Path, *, source_dir: Path) -> Path:
+    def export(markdown: str, path: Path, *, source_dir: Path, title: str | None) -> Path:
         # Zewnętrzny eksporter rozpoznaje format po nazwie i sam nie zapisuje atomowo.
         assert path.suffix == ".epub"
         path.write_bytes(b"EPUB")

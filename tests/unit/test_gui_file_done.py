@@ -66,7 +66,7 @@ def window(qapp: QApplication, monkeypatch: pytest.MonkeyPatch) -> MainWindow:
 def test_on_file_done_ignores_empty_output_path(window: MainWindow) -> None:
     window._on_file_done("in.pdf", "", 1.0)
 
-    assert window._last_markdown_outputs == []
+    assert window._last_markdown_outputs == {}
 
 
 def test_on_file_done_previews_real_markdown_file(window: MainWindow, tmp_path: Path) -> None:
@@ -75,7 +75,7 @@ def test_on_file_done_previews_real_markdown_file(window: MainWindow, tmp_path: 
 
     window._on_file_done("in.pdf", str(output), 1.0)
 
-    assert window._last_markdown_outputs == [output]
+    assert window._last_markdown_outputs == {output: Path("in.pdf")}
     assert window._preview.toPlainText() == "# Wynik"
     assert window._tabs.currentWidget() is window._preview
 
@@ -209,3 +209,35 @@ def test_scan_pipeline_worker_passes_selected_profile_and_stays_local(
     assert errors == []
     assert providers.ollama.corrections == len(PAGES)
     providers.assert_no_cloud_contact()
+
+
+def test_epub_export_takes_title_from_each_result_source(
+    window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#176: tytuł EPUB pochodzi ze źródła danego wyniku, nie z nazwy pliku wyjściowego."""
+    from unittest.mock import Mock, call
+
+    from tests.unit.epub_title_support import SPECIAL, pdf_bytes
+
+    titled = tmp_path / "skan-001.pdf"
+    titled.write_bytes(pdf_bytes(SPECIAL))
+    untitled = tmp_path / "Bez tytułu.pdf"
+    untitled.write_bytes(pdf_bytes(""))
+    out = tmp_path / "out"
+    out.mkdir()
+    for source, name in ((titled, "a.md"), (untitled, "b.md")):
+        output = out / name
+        output.write_text(f"# {name}", encoding="utf-8")
+        window._on_file_done(str(source), str(output), 1.0)
+    exporter = Mock()
+    monkeypatch.setattr(mw, "build_epub_exporter", lambda backend: exporter)
+    monkeypatch.setattr(mw, "_resolve_epub_backend", lambda preferred: ("native", None))
+    monkeypatch.setattr(MainWindow, "_selected_profile_epub_backend", lambda self: "native")
+    monkeypatch.setattr(mw, "themed_message_box", lambda *args, **kwargs: Mock())
+
+    window._export_last_outputs_to_epub()
+
+    assert exporter.export.call_args_list == [
+        call("# a.md", out / "a.epub", source_dir=out, title=SPECIAL),
+        call("# b.md", out / "b.epub", source_dir=out, title="Bez tytułu"),
+    ]

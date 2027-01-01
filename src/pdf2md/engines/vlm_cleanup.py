@@ -87,7 +87,9 @@ _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
 _PRE_TAG_RE = re.compile(r"<(/?)pre(?=[\s/>])", re.I)
 # Poza `<pre>` kod wierszowy i jednowierszowy komentarz nie zawierają prawdziwego tagu `<pre>`.
 _NOT_MARKUP_RE = re.compile(r"<!--.*?-->|" + _SPAN_RE.pattern)
-_PRE_OR_SPAN_RE = re.compile(r"(?is:<pre[ >].*?</pre>)|" + _SPAN_RE.pattern)
+# Zamknięty komentarz (także wielowierszowy) jest dopasowany w całości, więc `<pre>` w jego
+# treści nie otwiera bloku sięgającego prawdziwego `</pre>`.
+_PRE_OR_SPAN_RE = re.compile(r"(?s:<!--.*?-->)|(?is:<pre[ >].*?</pre>)|" + _SPAN_RE.pattern)
 # Granica elementów: zamknięcie i zaraz po nim otwarcie następnego.
 _ELEMENT_EDGE_RE = re.compile(r"</([A-Za-z][\w-]*)\s*>\s*<[A-Za-z]")
 _CODE_TAG = "pdf2md-kod"
@@ -134,7 +136,7 @@ def _mark_fences(text: str) -> str:
 
 
 def _mark_span(match: re.Match[str]) -> str:
-    if match[1] is None:  # cały `<pre>…</pre>` — bez zmian
+    if match[1] is None:  # cały komentarz albo `<pre>…</pre>` — bez zmian, dla parsera HTML
         return match[0]
     code = match[2]
     # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Samotne
@@ -403,7 +405,8 @@ def html_to_markdown(html: str) -> str:
     """Zamień blokowy HTML strony na Markdown bez aktywnych znaczników (zob. docstring modułu)."""
     builder = _MarkdownBuilder()
     # Ogrodzenia najpierw: po podmianie ich treść nie ma już grawisów na początku wiersza.
-    # Co zaczyna się wcześniej, wygrywa: `<pre>` chroni swoją treść, a kod wierszowy — swój `<pre>`.
+    # Co zaczyna się wcześniej, wygrywa: komentarz i `<pre>` chronią swoją treść, a kod
+    # wierszowy — swój `<pre>`.
     builder.feed(_PRE_OR_SPAN_RE.sub(_mark_span, _mark_fences(html)))
     return builder.finish()
 

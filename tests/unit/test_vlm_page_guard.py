@@ -421,3 +421,8 @@ def test_private_use_characters_stay_text_and_never_repeat_code() -> None:
 def test_pre_in_comment_or_inline_code_does_not_disable_fence(before: str, kept: str) -> None:
     raw = f"{before}\n```sh\nkopia <cel>\n```"
     assert clean_page(raw, "html") == f"{kept}```sh\nkopia <cel>\n```"
+
+
+def test_pre_in_comment_does_not_hide_inline_code() -> None:
+    raw = "<!-- przykład <pre> -->\n<p>Wpisz `kopia <cel>`.</p>\n<pre>  wynik</pre>"
+    assert clean_page(raw, "html") == "Wpisz `kopia <cel>`.\n\n```\n  wynik\n```"

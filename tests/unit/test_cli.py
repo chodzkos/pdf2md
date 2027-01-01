@@ -94,8 +94,9 @@ def test_history_command_lists_recent(cli_test_env: Path) -> None:
     assert "plik.pdf" in result.output
 
 
-def test_history_command_exports_csv(cli_test_env: Path) -> None:
-    csv_path = cli_test_env / "history.csv"
+def test_history_command_exports_csv(cli_test_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(cli_test_env)
+    csv_path = Path("historia [maj].csv")
     history.record(
         input_path="marker.pdf",
         engine="Marker",
@@ -117,6 +118,7 @@ def test_history_command_exports_csv(cli_test_env: Path) -> None:
     )
 
     assert result.exit_code == 0
+    assert "Wyeksportowano historię: historia [maj].csv" in result.output
     exported = csv_path.read_text(encoding="utf-8")
     assert "docling.pdf" in exported
     assert "marker.pdf" not in exported
@@ -268,9 +270,11 @@ def test_convert_runs_engine_and_exports_result(
     cli_test_env: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    pdf = cli_test_env / "plik.pdf"
+    pdf = cli_test_env / "plik [maj].pdf"
     pdf.write_bytes(b"%PDF-1.7\n%%EOF\n")
-    output_dir = cli_test_env / "out"
+    monkeypatch.chdir(cli_test_env)
+    output_dir = Path("out")
+    output = output_dir / "plik [maj].md"
     calls: dict[str, object] = {}
     fake_engine = SimpleNamespace(
         name="FakeEngine",
@@ -301,8 +305,9 @@ def test_convert_runs_engine_and_exports_result(
     )
 
     assert result.exit_code == 0
-    assert (output_dir / "plik.md").read_text(encoding="utf-8") == "# wynik"
-    assert calls["export"] == ("# wynik", output_dir / "plik.md")
+    assert f"Zapisano: {output}" in result.output
+    assert output.read_text(encoding="utf-8") == "# wynik"
+    assert calls["export"] == ("# wynik", output)
     args, kwargs = calls["convert"]
     assert args == (str(pdf), fake_engine)
     assert kwargs["engine_kwargs"] == {"lang": "pol+eng"}

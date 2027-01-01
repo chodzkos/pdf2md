@@ -12,6 +12,10 @@ import io
 import json
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pypdf.generic import DictionaryObject
 
 #: Mapowanie surowych typów pól PDF (/FT) na czytelne etykiety.
 _FIELD_TYPE_LABELS = {
@@ -43,11 +47,55 @@ def _stringify(value: object) -> str:
     return str(value)
 
 
+def _name_part(raw: object) -> str:
+    """Dekoduje człon nazwy pola (``/T`` albo ``/TM``).
+
+    PyMuPDF zapisuje nazwy jako UTF-8 bez BOM, a pypdf czyta takie bajty jako
+    PDFDocEncoding (``duże`` → ``duÅ¼e``, #193). Dla UTF-16 i bajtów, które nie
+    tworzą poprawnego UTF-8, zachowujemy wynik pypdf.
+    """
+    data = getattr(raw, "original_bytes", None)
+    if not isinstance(data, bytes) or data.isascii() or getattr(raw, "autodetect_utf16", False):
+        return str(raw)
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return str(raw)
+
+
+def _qualified_name(field: DictionaryObject) -> str:
+    """Składa pełną nazwę pola tak jak pypdf, ale z członów dekodowanych osobno.
+
+    ``/TM`` zastępuje całą nazwę i kończy przejście; inaczej ``/Parent`` + ``.`` + ``/T``.
+    ``get_fields()`` zwraca nazwę złożoną jako zwykły ``str`` (bez bajtów źródłowych),
+    dlatego składamy ją z członów sami. Zapętlone ``/Parent`` przerywa przejście.
+    """
+    from pypdf.generic import DictionaryObject
+
+    parts: list[str] = []
+    visited: set[int] = set()
+    node = field
+    while id(node) not in visited:
+        visited.add(id(node))
+        if "/TM" in node:
+            parts.append(_name_part(node["/TM"]))
+            break
+        parts.append(_name_part(node["/T"]) if "/T" in node else "")
+        if "/Parent" not in node:
+            break
+        parent = node["/Parent"]
+        if not isinstance(parent, DictionaryObject):
+            break
+        node = parent
+    return ".".join(reversed(parts))
+
+
 def extract_form_fields(pdf_path: str | Path) -> list[FormField]:
     """Zwraca pola formularza PDF w kolejności dokumentu.
 
     Brak warstwy AcroForm (PDF bez pól) → pusta lista. Wielostronicowe formularze
     obsługiwane są przez ``get_fields()``, które zbiera pola z całego dokumentu.
+    Nazwy pól składa ``_qualified_name`` (nazwy UTF-8 bez BOM, #193).
     """
     from pypdf import PdfReader
 
@@ -57,11 +105,11 @@ def extract_form_fields(pdf_path: str | Path) -> list[FormField]:
         return []
     return [
         FormField(
-            name=str(name),
+            name=_qualified_name(field),
             value=_stringify(getattr(field, "value", None)),
             field_type=_label_type(getattr(field, "field_type", None)),
         )
-        for name, field in fields.items()
+        for field in fields.values()
     ]
 
 

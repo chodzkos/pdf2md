@@ -1647,7 +1647,7 @@ def convert(
                     for warning in warnings:
                         out.print(f"[yellow]Uwaga:[/] {escape(path.name)}: {escape(warning)}")
                 if verbose:
-                    out.print(f"[green]Zapisano:[/] {exported_path}")
+                    out.print(f"[green]Zapisano:[/] {escape(str(exported_path))}")
             except Exception as exc:
                 # Każdy wyjątek pliku (także nieoczekiwany) kończy TEN plik błędem, a batch
                 # leci dalej — inaczej `--json` nie dałby dokumentu z wynikami pozostałych.
@@ -2146,7 +2146,7 @@ def forms(file: str, output_format: str, output: str | None) -> None:
             raise click.ClickException(
                 f"Nie udało się zapisać wyniku do {out_path}: {exc.strerror or exc}"
             ) from exc
-        console.print(f"[green]Zapisano:[/] {out_path} ({len(fields)} pól)")
+        console.print(f"[green]Zapisano:[/] {escape(str(out_path))} ({len(fields)} pól)")
     else:
         click.echo(rendered)
 
@@ -2461,7 +2461,7 @@ def history_cmd(
     if csv_path is not None:
         # Eksport: bez jawnego --limit bierzemy CAŁOŚĆ (limit=None), a nie domyślne 20 z widoku.
         exported = conversion_history.export_csv(csv_path, limit=limit, engine=engine_filter)
-        console.print(f"[green]Wyeksportowano historię:[/] {exported}")
+        console.print(f"[green]Wyeksportowano historię:[/] {escape(str(exported))}")
         return
 
     # Widok tabeli: brak --limit → domyślne 20 (czytelny, krótki listing).

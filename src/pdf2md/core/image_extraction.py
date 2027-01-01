@@ -73,8 +73,9 @@ def extract_pdf_images(
 ) -> list[ExtractedImage]:
     """Wyciąga obrazy z PDF do PNG, pomijając elementy mniejsze niż `min_size` x `min_size`.
 
-    Z ``skip_page_scans`` pomijane są obrazy zajmujące całą stronę (skany), ale nie
-    mniejsze ilustracje na tej samej stronie.
+    Z ``skip_page_scans`` zapisywane są tylko obrazy rzeczywiście umieszczone na stronie
+    jako ilustracja mniejsza niż cała strona. Pomijane są skany całych stron oraz zasoby
+    nieużyte na danej stronie (np. ze wspólnej listy zasobów kilku stron).
 
     Importy PyMuPDF i Pillow są leniwe, żeby moduł CLI/core nadal importował się bez ciężkich
     zależności zainstalowanych w środowisku.
@@ -100,7 +101,7 @@ def extract_pdf_images(
             saved_on_page = 0
             for image in page.get_images(full=True):
                 xref = int(image[0])
-                if skip_page_scans and _fills_page(page, xref):
+                if skip_page_scans and not _placed_as_illustration(page, xref):
                     continue
                 info = doc.extract_image(xref)
                 width = int(info.get("width") or image[2])
@@ -156,11 +157,15 @@ def append_image_references(
 _PAGE_SCAN_COVERAGE = 0.9
 
 
-def _fills_page(page: Any, xref: int) -> bool:
-    """PyMuPDF podaje położenia obrazów we współrzędnych strony przed obrotem."""
+def _placed_as_illustration(page: Any, xref: int) -> bool:
+    """Czy obraz ma na stronie umieszczenie widoczne, ale mniejsze niż skan całej strony.
+
+    Zasób bez umieszczenia na stronie (np. ze wspólnej listy zasobów) nie jest ilustracją.
+    PyMuPDF podaje położenia obrazów we współrzędnych strony przed obrotem.
+    """
     frame = page.rect * page.derotation_matrix
     threshold = _PAGE_SCAN_COVERAGE * frame.get_area()
-    return any((rect & frame).get_area() >= threshold for rect in page.get_image_rects(xref))
+    return any(0 < (rect & frame).get_area() < threshold for rect in page.get_image_rects(xref))
 
 
 def _save_png(pil_image: Any, image_bytes: bytes, image_path: Path) -> None:

@@ -350,6 +350,30 @@ def test_zip_z_pdf_z_ilustracja_ma_dzialajacy_link_i_obraz_bez_skanow_stron(
     assert state["left"] == ["document.md", "document.zip"]
 
 
+def test_zip_z_pdf_o_wspolnych_resources_ma_ilustracje_tylko_ze_strony_z_obrazem(
+    service: Service, client: Client
+) -> None:
+    """Obraz widoczny w Resources obu stron, ale narysowany tylko na stronie 2."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    figure = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 140, 120))
+    figure.set_rect(figure.irect, (255, 0, 0))
+    doc = pymupdf.open()
+    for number in (1, 2):
+        doc.new_page(width=210, height=297).insert_text((20, 40), f"Tekst strony {number}")
+    doc[1].insert_image(pymupdf.Rect(20, 60, 160, 180), pixmap=figure)
+    doc.xref_set_key(doc[0].xref, "Resources", doc.xref_get_key(doc[1].xref, "Resources")[1])
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+
+    state = _zip_job(service, client, content)
+
+    assert state["names"] == ["document.md", "document_images/page2_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.count("![](") == 1
+    assert "![](<document_images/page2_img1.png>)" in markdown
+
+
 def test_zip_z_pdf_bez_obrazow_i_z_samymi_skanami_stron_ma_sam_markdown(
     service: Service, client: Client, tmp_path: Path
 ) -> None:

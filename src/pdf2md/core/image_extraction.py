@@ -286,7 +286,11 @@ def _save_png(
         try:
             if mask_bytes is not None:
                 with pil_image.open(BytesIO(mask_bytes)) as mask:
-                    converted.putalpha(mask.convert("L"))
+                    alpha = mask.convert("L")
+                    if alpha.size != converted.size:
+                        # Maska PDF pokrywa cały obraz, ale może mieć własną rozdzielczość.
+                        alpha = alpha.resize(converted.size, pil_image.Resampling.NEAREST)
+                    converted.putalpha(alpha)
             converted.save(image_path, format="PNG")
         finally:
             converted.close()

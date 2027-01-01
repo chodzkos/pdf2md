@@ -417,6 +417,56 @@ def test_zip_z_pdf_z_ilustracja_z_maska_zachowuje_przezroczystosc(
     assert pixels.getpixel((5, 5)) == (0, 0, 0, 128)  # alfa pośrednia bez zmian
 
 
+@pytest.mark.parametrize(
+    "mask_size",
+    [(200, 200), (800, 800), (200, 800)],
+    ids=["mniejsza", "wieksza", "inna-proporcja"],
+)
+def test_zip_z_pdf_z_maska_w_innej_rozdzielczosci_niz_obraz_ma_wszystkie_ilustracje(
+    service: Service, client: Client, mask_size: tuple[int, int]
+) -> None:
+    """#191: maska o innych wymiarach niż obraz nie może zabrać z ZIP wszystkich ilustracji."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+
+    def png(image: Any) -> bytes:
+        data = io.BytesIO()
+        image.save(data, format="PNG")
+        return data.getvalue()
+
+    mask = pil_image.new("L", mask_size, 0)  # nieprzezroczysta tylko lewa górna ćwiartka
+    mask.paste(255, (0, 0, mask_size[0] // 2, mask_size[1] // 2))
+    doc = pymupdf.open()
+    doc.new_page().insert_image(
+        pymupdf.Rect(20, 40, 220, 240),
+        stream=png(pil_image.new("RGB", (400, 400), "blue")),
+        mask=png(mask),
+    )
+    doc.new_page().insert_image(
+        pymupdf.Rect(20, 40, 160, 160), stream=png(pil_image.new("RGB", (140, 120), "green"))
+    )
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+
+    state = _zip_job(service, client, content)
+
+    names = [f"document_images/page{number}_img1.png" for number in (1, 2)]
+    assert state["names"] == ["document.md", *names]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert [markdown.count(f"![](<{name}>)") for name in names] == [1, 1], markdown
+    with pil_image.open(io.BytesIO(state["files"][names[0]])) as image:
+        assert image.format == "PNG" and image.size == (400, 400)  # wymiary obrazu, nie maski
+        pixels = image.convert("RGBA")
+    for point in [(50, 50), (150, 150)]:  # wnętrze lewej górnej ćwiartki
+        assert pixels.getpixel(point) == (0, 0, 255, 255), point
+    for point in [(250, 50), (50, 250), (350, 350)]:  # pozostałe ćwiartki: obie osie maski
+        assert pixels.getpixel(point)[3] == 0, point
+    with pil_image.open(io.BytesIO(state["files"][names[1]])) as image:
+        assert image.format == "PNG" and image.size == (140, 120)
+        assert image.convert("RGBA").getpixel((70, 60)) == (0, 128, 0, 255)
+
+
 def test_zip_z_pdf_z_dwoma_obrazami_o_tym_samym_rgb_i_roznych_maskach_ma_oba(
     service: Service, client: Client, tmp_path: Path
 ) -> None:

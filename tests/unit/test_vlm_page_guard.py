@@ -521,3 +521,28 @@ def test_random_pages_never_give_active_html() -> None:
 
 def test_unclosed_script_inside_list_does_not_hang() -> None:
     assert clean_page("<ul><li>a</li><script>b", "html") == "- a"
+
+
+def test_adjacent_inline_codes_read_back_as_one_inactive_code() -> None:
+    from markdown_it import MarkdownIt
+
+    cleaned = clean_page("<p><span>`a`</span><span>``x`<b>test</b>``</span></p>", "html")
+    rendered = MarkdownIt("commonmark", {"html": True}).render(cleaned)
+    assert rendered.count("<code>") == 1
+    assert "<code>ax`&lt;b&gt;test&lt;/b&gt;</code>" in rendered
+    assert "<b>" not in rendered
+
+
+def test_table_cell_code_keeps_whole_command_after_reading() -> None:
+    from markdown_it import MarkdownIt
+
+    raw = (
+        "<table><tr><th>Komenda</th><th>Opis</th></tr>"
+        "<tr><td>`grep  a\\|b *foo*`</td><td>szuka wzorca</td></tr></table>"
+    )
+    parser = MarkdownIt("commonmark", {"html": True}).enable("table")
+    rendered = parser.render(clean_page(raw, "html"))
+    assert "<th>Komenda</th>\n<th>Opis</th>" in rendered
+    row = "<tr>\n<td><code>grep  a\\|b *foo*</code></td>\n<td>szuka wzorca</td>\n</tr>"
+    assert row in rendered
+    assert rendered.count("<td>") == 2

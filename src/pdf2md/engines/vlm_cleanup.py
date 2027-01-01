@@ -103,7 +103,11 @@ _LANG_RE = re.compile(r"[\w+#.-]{1,30}")
 
 
 class _Code(str):
-    """Gotowy kod wierszowy w buforze akapitu — odróżniony typem od zwykłego tekstu."""
+    """Surowa treść kodu wierszowego w buforze akapitu — odróżniona typem od zwykłego tekstu.
+
+    Grawisy dodaje dopiero `_finish_inline`, raz na grupę sąsiadujących fragmentów: osobno
+    ogrodzone fragmenty zlałyby się w jedno ogrodzenie z treścią poza kodem.
+    """
 
 
 def _mark_fences(text: str) -> str:
@@ -204,10 +208,12 @@ class _MarkdownBuilder(HTMLParser):
             text = "".join(group)
             if not is_code:
                 text = _neutralize(re.sub(r" {2,}", " ", text))
-            elif done:
-                # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
-                before = done[-1]
-                done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
+            else:
+                if done:
+                    # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
+                    before = done[-1]
+                    done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
+                text = _code_span(text)  # jedno ogrodzenie na całą grupę sąsiadującego kodu
             done.append(text)
         # Kod jest jednowierszowy i w grawisach, więc obcinanie wierszy go nie rusza.
         return "\n".join(line for row in "".join(done).split("\n") if (line := row.strip()))
@@ -225,11 +231,8 @@ class _MarkdownBuilder(HTMLParser):
             fence = _fence_for(code, 3)
             self._emit(f"{fence}{self._pre_lang}\n{code}\n{fence}")
             return
-        if self._cell is not None and "\\|" in code:
-            self._buf.append(code.replace("\n", " "))  # `\\|` rozdzieliłoby komórkę w środku kodu
-            return
-        # Tabela, lista i nagłówek mieszczą tylko kod wierszowy.
-        self._buf.append(_Code(_code_span(code.replace("\n", " "))))
+        # Tabela, lista i nagłówek mieszczą tylko kod wierszowy; grawisy doda `_finish_inline`.
+        self._buf.append(_Code(code.replace("\n", " ")))
 
     def _flush(self) -> None:
         """Zakończ akapit (poza listą/komórką — tam granica bloku to tylko odstęp)."""

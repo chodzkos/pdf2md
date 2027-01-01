@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Ilustracje w ZIP z PDF-a (#177).** Gdy silnik nie zapisał obrazów do spakowania, `pdf2md serve` wyciąga ilustracje z PDF-a i dopisuje odnośniki do Markdownu. Pomija przy tym skany całych stron. Jeśli wyciąganie obrazów się nie uda, tekst nadal można pobrać, a API i MCP zwracają ostrzeżenie `image_extraction_failed`.
+
 - **Tytuł EPUB po konwersji (#176).** `convert`, GUI i API wpisują do metadanych i spisu treści EPUB tytuł z PDF-a. Gdy go brakuje, używają nazwy pliku wejściowego bez rozszerzenia (dla plików przesłanych przez API: `document`). Tytuł trafia do EPUB dosłownie, także `True`, `FALSE` i znaki Markdown. Odczyt tytułu z PDF-a zachowuje wielokrotne i brzegowe spacje, twarde spacje (NBSP) oraz złożone emoji (ZWJ). Znaki sterujące (np. tabulator, nowa linia) i niedozwolone w XML nadal stają się pojedynczymi spacjami, a tytuł bez widocznych znaków (także z samych NBSP) zastępuje nazwa pliku.
 
 - **Ostrzeżenia o nieodczytanych skanach (#183).** PyMuPDF4LLM bez OCR ostrzega także wtedy, gdy jedynym tekstem na skanie jest stopka lub numer strony u góry. Kolejka zachowuje ostrzeżenia po restarcie. API i MCP zwracają je w `warnings`, a aplikacja przeglądarkowa pokazuje je przy gotowym zadaniu. Stan `done` nadal oznacza, że można pobrać wynik.

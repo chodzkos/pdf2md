@@ -281,6 +281,210 @@ def test_zip_zawiera_tylko_markdown_i_obrazy_o_bezpiecznych_nazwach(
     assert client.get(f"/api/jobs/{job_id}/result?format=md").text.startswith("# Tytuł")
 
 
+IMAGE_WARNING = "image_extraction_failed: Nie udało się dołączyć obrazów z PDF."
+IMAGE_LINK = "![](<document_images/page3_img1.png>)"
+ORIGINAL_MD = "# Tytuł\n\nZażółć\n".replace("\n", os.linesep).encode("utf-8")
+
+
+def _picture_pdf(tmp_path: Path, *, scans: bool = True, picture: bool = True) -> bytes:
+    """PDF: skan całej strony, skan na stronie obróconej i strona z tekstem oraz ilustracją."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    scan, figure = tmp_path / "skan.png", tmp_path / "rycina.png"
+    pil_image.new("RGB", (210, 297), "white").save(scan)
+    pil_image.new("RGB", (140, 120), "red").save(figure)
+    doc = pymupdf.open()
+    if scans:
+        for rotation in (0, 90):
+            page = doc.new_page(width=210, height=297)
+            page.insert_image(page.rect, filename=str(scan))
+            page.set_rotation(rotation)
+    page = doc.new_page(width=210, height=297)
+    if scans and picture:  # Skan i mniejsza ilustracja na tej samej stronie.
+        page.insert_image(page.rect, filename=str(scan))
+    page.insert_text((20, 40), "Tekst obok ryciny")
+    if picture:
+        page.insert_image(pymupdf.Rect(20, 60, 160, 180), filename=str(figure))
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    assert len(content) < LIMIT
+    return content
+
+
+def _zip_job(service: Service, client: Client, content: bytes, query: str = "") -> dict[str, Any]:
+    """Wykonuje zadanie ZIP; zwraca stan zadania z polami ``names`` i ``files`` archiwum."""
+    job_id = _submit(client, f"?format=zip{query}", content)
+    service.worker.run_once()
+    response = client.get(f"/api/jobs/{job_id}")
+    state: dict[str, Any] = response.json()
+    assert state["state"] == "done" and state["results"] == ["zip", "md"], state
+    result = client.get(f"/api/jobs/{job_id}/result")
+    assert result.status_code == 200 and result.headers["content-type"] == MIME["zip"]
+    with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+        assert all(stat.S_ISREG(info.external_attr >> 16) for info in archive.infolist())
+        state["names"] = sorted(archive.namelist())
+        state["files"] = {name: archive.read(name) for name in archive.namelist()}
+    job_dir = service.job_dir(job_id)
+    state["left"] = sorted(p.relative_to(job_dir).as_posix() for p in job_dir.rglob("*"))
+    state["text"] = response.text
+    return state
+
+
+def test_zip_z_pdf_z_ilustracja_ma_dzialajacy_link_i_obraz_bez_skanow_stron(
+    service: Service, client: Client, tmp_path: Path
+) -> None:
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    state = _zip_job(service, client, _picture_pdf(tmp_path / "pdf"))
+
+    # Skany całych stron (w tym obrócona 2) pominięte, ilustracja ze strony 3 zostaje.
+    assert state["names"] == ["document.md", "document_images/page3_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.startswith("# Tytuł\n\nZażółć\n") and markdown.count("![](") == 1
+    assert markdown.rstrip().endswith(IMAGE_LINK)
+    assert client.get(f"/api/jobs/{state['id']}/result?format=md").content == ORIGINAL_MD
+    with pil_image.open(io.BytesIO(state["files"]["document_images/page3_img1.png"])) as image:
+        assert image.format == "PNG" and image.size == (140, 120)
+    # W katalogu zadania zostaje tylko wynik; pliki pośrednie ekstrakcji znikają.
+    assert state["left"] == ["document.md", "document.zip"]
+
+
+def test_zip_z_pdf_bez_obrazow_i_z_samymi_skanami_stron_ma_sam_markdown(
+    service: Service, client: Client, tmp_path: Path
+) -> None:
+    for content in (
+        _picture_pdf(tmp_path / "tekst", scans=False, picture=False),
+        _picture_pdf(tmp_path / "skan", picture=False),
+    ):
+        state = _zip_job(service, client, content)
+
+        assert state["names"] == ["document.md"] and state["warnings"] == []
+        assert state["files"]["document.md"] == ORIGINAL_MD
+        assert state["left"] == ["document.md", "document.zip"]
+
+
+def test_zip_z_obrazem_silnika_nie_dubluje_ilustracji_z_pdf(
+    service: Service, client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.core.image_extraction import extract_pdf_images
+
+    calls: list[object] = []
+    monkeypatch.setattr(
+        results_module,
+        "extract_pdf_images",
+        lambda *args, **kwargs: calls.append(args) or extract_pdf_images(*args, **kwargs),
+        raising=False,
+    )
+    content = _picture_pdf(tmp_path / "pdf")
+    state = _zip_job(service, client, content, "&engine=docling")
+
+    assert state["names"] == ["document.md", "images/p1.png"] and state["warnings"] == []
+    assert state["files"]["images/p1.png"] == PNG
+    assert "Obrazy z PDF" not in state["files"]["document.md"].decode("utf-8")
+    assert calls == []
+
+    # Pozostałe formaty i wejścia (obraz: atrapa silnika z OCR): bez ekstrakcji.
+    service.engine.supports_ocr = True
+    cases = [("", content), ("?format=zip", PNG)]
+    if results_module.available_formats()["epub"]:
+        cases.append(("?format=epub", content))
+    for query, body in cases:
+        job_id = _submit(client, query, body)
+        service.worker.run_once()
+        job = service.store.get(job_id)
+        assert job is not None and job.state is JobState.DONE, job
+        assert job.warnings == ()
+        assert "Obrazy z PDF" not in (service.job_dir(job_id) / "document.md").read_text("utf-8")
+        assert not list(service.job_dir(job_id).rglob("*.png"))
+    assert calls == []
+
+
+@pytest.mark.parametrize("cause", ["wyjatek", "brak_zaleznosci"])
+def test_zip_po_bledzie_ekstrakcji_ma_oryginalny_tekst_i_stale_ostrzezenie(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    from pdf2md.core import image_extraction
+
+    secret = secrets.token_urlsafe()
+    if cause == "wyjatek":
+
+        def broken(pdf_path: object, output_dir: Path, **kwargs: object) -> list[object]:
+            Path(output_dir).mkdir(parents=True, exist_ok=True)
+            (Path(output_dir) / "page1_img1.png").write_bytes(PNG[:20])  # plik częściowy
+            raise RuntimeError(f"/srv/obce/{secret}: uszkodzony obraz")
+
+        monkeypatch.setattr(results_module, "extract_pdf_images", broken, raising=False)
+    else:
+        real_import = image_extraction.importlib.import_module
+
+        def no_pymupdf(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "pymupdf":
+                raise ModuleNotFoundError(f"No module named 'pymupdf' /srv/obce/{secret}")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(image_extraction.importlib, "import_module", no_pymupdf)
+    _engine_warns(service, monkeypatch, SAFE_WARNINGS[:1])
+    state = _zip_job(service, client, PDF)
+
+    assert state["error"] is None
+    assert state["warnings"] == [SAFE_WARNINGS[0], IMAGE_WARNING]  # komunikat w całości
+    assert state["names"] == ["document.md"]  # bez pliku częściowego
+    assert state["files"]["document.md"] == ORIGINAL_MD  # bez linków
+    assert state["left"] == ["document.md", "document.zip"]
+    for text in (state["text"], client.get("/api/jobs").text):
+        assert secret not in text and "/srv/obce" not in text and "pip install" not in text
+    stored = service.store.get(state["id"])
+    assert stored is not None and stored.warnings == (SAFE_WARNINGS[0], IMAGE_WARNING)
+
+
+def test_zip_nie_pisze_obrazow_ani_nie_czyta_markdown_przez_dowiazania(
+    service: Service, client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    foreign = tmp_path / "obce"
+    foreign.mkdir()
+    content = _picture_pdf(tmp_path / "pdf")
+    original = ConversionRunner.__call__
+    swap_markdown = False
+
+    def planted(self: ConversionRunner, job: Job, ctx: Any) -> list[Path]:
+        outputs = original(self, job, ctx)
+        if swap_markdown:
+            outputs[0].unlink()
+            linked = _symlink(outputs[0], service.outside)
+        else:
+            linked = _symlink(outputs[0].parent / "document_images", foreign)
+        if not linked:
+            pytest.skip("brak dowiązań symbolicznych")
+        return outputs
+
+    monkeypatch.setattr(ConversionRunner, "__call__", planted)
+
+    # Nazwa katalogu obrazów zajęta przez dowiązanie poza katalog zadania.
+    state = _zip_job(service, client, content)
+    assert state["names"] == ["document.md", "document_images/page3_img1.png"]
+    assert IMAGE_LINK in state["files"]["document.md"].decode("utf-8")
+    assert list(foreign.iterdir()) == []  # nic nie zapisano przez dowiązanie
+
+    # Markdown podmieniony na dowiązanie: treść jego celu nie trafia do archiwum.
+    swap_markdown = True
+    job_id = _submit(client, "?format=zip", content)
+    service.worker.run_once()
+    for path in service.job_dir(job_id).rglob("*.zip"):
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                assert "poza katalogiem" not in archive.read(name).decode("utf-8", "replace")
+    assert service.outside.read_text(encoding="utf-8") == "poza katalogiem zadania"
+
+
+def test_zip_ostrzezenie_o_obrazach_jest_bezpiecznym_szablonem_tylko_w_calosci() -> None:
+    from pdf2md.service.safe_warnings import GENERIC_WARNING, safe_warnings
+
+    assert safe_warnings([IMAGE_WARNING]) == [IMAGE_WARNING]
+    for unsafe in (f"{IMAGE_WARNING} /srv/obce/plik.pdf", "image_extraction_failed: RuntimeError"):
+        assert safe_warnings([unsafe]) == [GENERIC_WARNING]
+
+
 def test_wydawane_sa_tylko_formaty_wytworzone_dla_zadania(service: Service, client: Client) -> None:
     job_id = _submit(client, "?format=zip&engine=docling")  # silnik zostawia też PDF i EPUB
     service.worker.run_once()

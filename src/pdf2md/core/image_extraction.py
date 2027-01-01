@@ -69,8 +69,12 @@ def extract_pdf_images(
     output_dir: str | Path,
     *,
     min_size: int = 100,
+    skip_page_scans: bool = False,
 ) -> list[ExtractedImage]:
     """Wyciąga obrazy z PDF do PNG, pomijając elementy mniejsze niż `min_size` x `min_size`.
+
+    Z ``skip_page_scans`` pomijane są obrazy zajmujące całą stronę (skany), ale nie
+    mniejsze ilustracje na tej samej stronie.
 
     Importy PyMuPDF i Pillow są leniwe, żeby moduł CLI/core nadal importował się bez ciężkich
     zależności zainstalowanych w środowisku.
@@ -96,6 +100,8 @@ def extract_pdf_images(
             saved_on_page = 0
             for image in page.get_images(full=True):
                 xref = int(image[0])
+                if skip_page_scans and _fills_page(page, xref):
+                    continue
                 info = doc.extract_image(xref)
                 width = int(info.get("width") or image[2])
                 height = int(info.get("height") or image[3])
@@ -144,6 +150,17 @@ def append_image_references(
     if body:
         return f"{body}\n\n{image_section}\n"
     return f"{image_section}\n"
+
+
+#: Jaką część strony musi zakrywać obraz, żeby uznać go za skan całej strony.
+_PAGE_SCAN_COVERAGE = 0.9
+
+
+def _fills_page(page: Any, xref: int) -> bool:
+    """PyMuPDF podaje położenia obrazów we współrzędnych strony przed obrotem."""
+    frame = page.rect * page.derotation_matrix
+    threshold = _PAGE_SCAN_COVERAGE * frame.get_area()
+    return any((rect & frame).get_area() >= threshold for rect in page.get_image_rects(xref))
 
 
 def _save_png(pil_image: Any, image_bytes: bytes, image_path: Path) -> None:

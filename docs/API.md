@@ -118,9 +118,21 @@ Opcje w adresie żądania:
 | Format | Co można pobrać |
 |---|---|
 | `md` | Markdown |
-| `zip` | Markdown wraz z obrazami rastrowymi, jeśli silnik je zapisał; osobno także Markdown. Archiwum pomija dowiązania, pliki ukryte i nietypowe nazwy (dozwolone litery ASCII, cyfry, `_`, kropka, spacja i łącznik; początek od litery, cyfry lub `_`). |
+| `zip` | Markdown wraz z obrazami rastrowymi; osobno także Markdown. Archiwum pomija dowiązania, pliki ukryte i nietypowe nazwy (dozwolone litery ASCII, cyfry, `_`, kropka, spacja i łącznik; początek od litery, cyfry lub `_`). |
 | `epub` | EPUB z tekstu Markdown oraz osobno Markdown. Serwer nie otwiera plików ani adresów wskazanych w tekście, nie osadza ilustracji. Wymaga np. `--extra scan` (natywny eksporter). |
 | `pdf` | PDF z warstwą tekstu. Tylko wejście PDF i opcja `lang` (domyślnie `pol+eng`), bez `engine`. Wymaga `--extra ocr-pdf` i [programów systemowych](USAGE.md#pdf-z-warstwą-tekstu-cli). |
+
+Przy `format=zip` usługa najpierw korzysta z obrazów zapisanych przez silnik. Jeśli nie ma
+żadnego do spakowania, a wejściem jest PDF, usługa wyciąga osadzone obrazy tak jak
+`convert --extract-images` i dopisuje względne odnośniki do kopii Markdownu w archiwum.
+Osobny wynik `?format=md` pozostaje bez zmian. Usługa pomija przy wyciąganiu obrazy
+zajmujące co najmniej 90% powierzchni strony (skany) i obrazy mniejsze niż 100 pikseli
+w którymkolwiek wymiarze. Gdy nie ma ilustracji, ZIP zawiera tylko `document.md`.
+
+Jeśli wyciąganie obrazów się nie uda (np. na serwerze brakuje PyMuPDF), zadanie nadal
+kończy się stanem `done`. Można pobrać tekst, a w `warnings` pojawia się komunikat
+`image_extraction_failed: Nie udało się dołączyć obrazów z PDF.` Widać go także w MCP
+w odpowiedziach `job_status` i `job_result`.
 
 | Żądanie | Wynik |
 |---|---|

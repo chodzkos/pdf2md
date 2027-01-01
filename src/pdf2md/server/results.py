@@ -4,7 +4,9 @@
 ``format``:
 
 - ``md`` — Markdown z silnika (plus pliki towarzyszące, np. obrazy);
-- ``zip`` — archiwum z Markdown i plikami towarzyszącymi z katalogu zadania;
+- ``zip`` — archiwum z Markdown i plikami towarzyszącymi z katalogu zadania; gdy silnik nie
+  zostawił żadnego obrazu do spakowania, a wejściem jest PDF, do archiwum trafiają ilustracje
+  wyciągnięte z PDF-a (bez skanów całych stron) i kopia Markdown z odnośnikami do nich;
 - ``epub`` — EPUB zbudowany natywnym builderem wyłącznie z tekstu Markdown: żaden plik ani
   adres wskazany w treści dokumentu nie jest otwierany (ilustracje nie są pakowane);
 - ``pdf`` — PDF z warstwą tekstu przez OCRmyPDF (E13), bez silnika konwersji.
@@ -22,13 +24,25 @@ import zipfile
 from dataclasses import replace
 from pathlib import Path
 
+from pdf2md.core.image_extraction import (
+    append_image_references,
+    extract_pdf_images,
+    image_output_dir,
+)
+from pdf2md.core.input_types import is_pdf_input
 from pdf2md.core.ocr_pdf import DEFAULT_LANG, ocrmypdf_version, run_ocr_pdf
 from pdf2md.core.staging import atomic_write_file
 from pdf2md.service.jobs import Job
 from pdf2md.service.runner import ConversionRunner
 from pdf2md.service.worker import JobContext
 
-__all__ = ["FORMATS", "ResultRunner", "available_formats", "job_format"]
+__all__ = [
+    "FORMATS",
+    "IMAGE_EXTRACTION_WARNING",
+    "ResultRunner",
+    "available_formats",
+    "job_format",
+]
 
 #: Formaty wyniku; rozszerzenie pliku jest takie samo jak nazwa formatu.
 FORMATS: tuple[str, ...] = ("md", "epub", "pdf", "zip")
@@ -38,6 +52,8 @@ OCR_PDF_ENGINE = "ocrmypdf"
 # Do archiwum ZIP trafiają tylko obrazy rastrowe o prostych nazwach (bez kropki na początku).
 _IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"})
 _SAFE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_. -]*")
+#: Stałe ostrzeżenie zadania ``zip``; w całości znane ``service/safe_warnings.py``.
+IMAGE_EXTRACTION_WARNING = "image_extraction_failed: Nie udało się dołączyć obrazów z PDF."
 
 
 def job_format(job: Job) -> str:
@@ -112,7 +128,7 @@ class ResultRunner:
             if fmt == "epub":
                 return [self._epub(outputs[0], job.input_path), *outputs]
             if fmt == "zip":
-                return [self._zip(outputs), *outputs]
+                return [self._zip(outputs, job.input_path, ctx), *outputs]
             return outputs
         finally:
             self.discard_upload(job)
@@ -140,26 +156,60 @@ class ResultRunner:
         )
 
     @staticmethod
-    def _zip(outputs: list[Path]) -> Path:
-        """Archiwum: Markdown i obrazy — zwykłe pliki katalogu zadania o bezpiecznych nazwach."""
-        root, real_root = outputs[0].parent, outputs[0].parent.resolve()
+    def _zip(outputs: list[Path], input_path: Path, ctx: JobContext) -> Path:
+        """Archiwum: Markdown i obrazy — zwykłe pliki katalogu zadania o bezpiecznych nazwach.
 
-        def member(path: Path) -> str | None:
-            if path != outputs[0] and path.suffix.lower() not in _IMAGE_SUFFIXES:
+        Bez obrazów silnika do spakowania ilustracje PDF-a powstają w prywatnym katalogu
+        tymczasowym i trafiają tylko do archiwum, razem z kopią Markdown z odnośnikami;
+        plik Markdown zadania zostaje bez zmian. Nieudana ekstrakcja daje archiwum z samym
+        Markdown i ostrzeżenie ``IMAGE_EXTRACTION_WARNING``.
+        """
+        document = outputs[0]
+
+        def member(path: Path, root: Path) -> str | None:
+            if path != document and path.suffix.lower() not in _IMAGE_SUFFIXES:
                 return None
             if not path.is_relative_to(root):
                 return None
             relative = path.relative_to(root)
             safe = all(_SAFE_PART.fullmatch(part) for part in relative.parts)
             # Dowiązanie (pliku albo katalogu po drodze) rozwiązuje się poza oczekiwaną ścieżkę.
-            regular = path.resolve() == real_root / relative and path.is_file()
+            regular = path.resolve() == root.resolve() / relative and path.is_file()
             return relative.as_posix() if safe and regular else None
 
-        def write(staged: Path) -> None:
-            with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
-                for path in outputs:
-                    name = member(path)
-                    if name is not None:
-                        archive.write(path, name)
+        members = [
+            (path, name) for path in outputs if (name := member(path, document.parent)) is not None
+        ]
+        # Jest Markdown (zwykły plik, nie dowiązanie) i nie ma żadnego obrazu silnika.
+        fallback = len(members) == 1 and members[0][0] == document and is_pdf_input(input_path)
 
-        return atomic_write_file(outputs[0].with_suffix(".zip"), write)
+        def extracted(stage: Path) -> list[tuple[Path, str]]:
+            """Markdown z odnośnikami i ilustracje PDF-a zapisane w ``stage``."""
+            copy = stage / document.name
+            images = extract_pdf_images(input_path, image_output_dir(copy), skip_page_scans=True)
+            if not images:
+                return members
+            packed = [(copy, copy.name)]
+            for image in images:
+                name = member(image.path, stage)
+                if name is None:
+                    raise OSError("Ekstrakcja zwróciła nieoczekiwany plik obrazu.")
+                packed.append((image.path, name))
+            text = document.read_text(encoding="utf-8")
+            copy.write_bytes(append_image_references(text, images, copy).encode("utf-8"))
+            return packed
+
+        def write(staged: Path) -> None:
+            entries = members
+            if fallback:
+                try:
+                    # atomic_write_file tworzy prywatny katalog i sprząta też częściowe pliki.
+                    entries = extracted(staged.parent)
+                except Exception:
+                    # Treść wyjątku (ścieżki, brak zależności) nie trafia do ostrzeżeń.
+                    ctx.add_warnings([IMAGE_EXTRACTION_WARNING])
+            with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED) as archive:
+                for path, name in entries:
+                    archive.write(path, name)
+
+        return atomic_write_file(document.with_suffix(".zip"), write)

@@ -20,11 +20,13 @@ może od nich zależeć. LIMIT: kod wierszowy musi się mieścić w jednym wiers
 from __future__ import annotations
 
 import re
-from html import escape, unescape
+from html import escape
 from html.parser import HTMLParser
 from itertools import groupby
 
 from markdown_it import MarkdownIt
+
+from pdf2md.core.entities import decode_entities
 
 # ── znaczniki ugruntowania i rozumowania ──────────────────────────────────────
 
@@ -97,6 +99,8 @@ def _neutralize(text: str) -> str:
 _FENCE_RE = re.compile(r"( {0,3})(`{3,}|~{3,})([^`]*)")
 _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
 _COMMENT_RE = re.compile(r"<!--.*?-->")
+# Koniec komentarza w tym samym wierszu, bez nowego komentarza i kodu po drodze.
+_COMMENT_END_RE = re.compile(r"(?:(?!<!--)[^`\n])*?-->")
 _PRE_TAG_RE = re.compile(r"<(/?)pre(?=[\s/>])", re.I)
 # Poza `<pre>` kod wierszowy i jednowierszowy komentarz nie zawierają prawdziwego tagu `<pre>`.
 _NOT_MARKUP_RE = re.compile(_COMMENT_RE.pattern + "|" + _SPAN_RE.pattern)
@@ -105,8 +109,6 @@ _NOT_MARKUP_RE = re.compile(_COMMENT_RE.pattern + "|" + _SPAN_RE.pattern)
 _PRE_OR_SPAN_RE = re.compile(r"(?s:<!--.*?-->)|(?is:<pre[ >].*?</pre>)|" + _SPAN_RE.pattern)
 # Granica elementów: zamknięcie i zaraz po nim otwarcie następnego.
 _ELEMENT_EDGE_RE = re.compile(r"</([A-Za-z][\w-]*)\s*>\s*<[A-Za-z]")
-# Tylko ze średnikiem: `?a=1&copy=2` w poleceniu to nie encja.
-_ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _CODE_TAG = "pdf2md-kod"
 # Cała odpowiedź w jednym ogrodzeniu wyraźnie oznaczonym `html`, której treść po białych
 # znakach zaczyna się od `<` (dowolny tag albo komentarz): to strona, a nie przykład kodu,
@@ -168,21 +170,31 @@ def _mark_fences(text: str) -> str:
     return "\n".join(done + block)
 
 
+def _is_open(tag: str, match: re.Match[str]) -> bool:
+    """Czy element `tag` jest otwarty w miejscu, w którym zaczyna się kod."""
+    before = match.string[max(0, match.start() - 20_000) : match.start()].lower()
+    opened = max(before.rfind(f"<{tag.lower()}{end}") for end in (">", " ", "\n", "\t"))
+    return opened > before.rfind(f"</{tag.lower()}")
+
+
 def _mark_span(match: re.Match[str]) -> str:
     if match[1] is None:  # cały komentarz albo `<pre>…</pre>` — bez zmian, dla parsera HTML
         return match[0]
-    # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Samotne
-    # zamknięcie tagu (`echo '</div>'`) granicą nie jest — dopiero z otwarciem kolejnego elementu.
-    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija; kodem jest też
-    # `<!--` na końcu albo bez dalszego `-->`, bo niczego ukrytego nie odsłania.
+    # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Granicą jest
+    # `</li><li>` tylko wtedy, gdy `<li>` otwarto przed grawisem; inaczej to przykład kodu.
+    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija. Samo `<!--` też jest
+    # kodem, chyba że grawis zamykający leży wewnątrz komentarza, czyli zaraz za nim jest `-->`.
     code = _COMMENT_RE.sub("", match[2])
-    edge = _ELEMENT_EDGE_RE.search(code)
-    hidden = "<!--" in code.rstrip().removesuffix("<!--") and "-->" in match.string[match.end() :]
-    if hidden or (edge and f"<{edge[1]}" not in code[: edge.start()]):
+    hidden = "<!--" in code.rstrip().removesuffix("<!--") and _COMMENT_END_RE.match(
+        match.string, match.end()
+    )
+    if hidden or any(
+        f"<{edge[1]}" not in code[: edge.start()] and _is_open(edge[1], match)
+        for edge in _ELEMENT_EDGE_RE.finditer(code)
+    ):
         return match[0]
     # W HTML `&lt;cel&gt;` to zapis `<cel>`, a w kodzie Markdown encja byłaby widoczna dosłownie.
-    code = _ENTITY_RE.sub(lambda entity: unescape(entity[0]), match[2])
-    return f"<{_CODE_TAG}>{escape(code)}</{_CODE_TAG}>"
+    return f"<{_CODE_TAG}>{escape(decode_entities(match[2]))}</{_CODE_TAG}>"
 
 
 def _fence_for(code: str, shortest: int) -> str:
@@ -238,21 +250,28 @@ def _escape_table_code(plain: str, escaped: str) -> str:
 
 
 # Kod wierszowy z takim HTML nigdy nie trafia do wyniku w grawisach: czytniki Markdown różnie
-# wyznaczają granice kodu, więc tekst obok mógłby go uruchomić. Tag bez atrybutów i spoza listy
-# (`<cel>`, `<plik wejściowy>`, `<b>`) jest nieszkodliwy także poza kodem.
+# wyznaczają granice kodu, więc tekst obok mógłby go uruchomić. Po kolei: komentarz i podobne,
+# tag z atrybutem, tag z atrybutem aktywnym nawet przy niepoprawnym zapisie, tagi zmieniające
+# sposób czytania dalszego tekstu. Zwykły kod (`i<n; i+=2`, `<input.txt`) i tag bez atrybutów
+# (`<cel>`, `<plik wejściowy>`, `<input>`) są nieszkodliwe także poza kodem.
 _UNSAFE_CODE_RE = re.compile(
-    r"<(?:[!?]|(?:javascript|vbscript|data):|/?[A-Za-z][^<>]*=|/?(?:script|style|iframe|frame|frameset|object|embed|applet|svg|math"
-    r"|template|noscript|noembed|noframes|xmp|plaintext|textarea|title|select|form|input|button"
-    r"|base|meta|link|video|audio|dialog|marquee)(?![\w-]))",
+    r"<(?:!--|!\[|!doctype|\?|(?:javascript|vbscript|data):"
+    r"|[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*)*\s+[a-z_:][\w.:-]*\s*="
+    r"|[a-z][^<>]*[\s/\"'](?:on[a-z]+|src|srcdoc|srcset|href|xlink:href|action|formaction|style"
+    r"|poster|background)\s*="
+    r"|/?(?:script|style|iframe|noscript|noembed|noframes|xmp|plaintext|textarea|svg|math)"
+    r"(?=[\s/>]|\Z))",
     re.I,
 )
-# Znaki, z których czytnik Markdown buduje odnośniki, tagi, tabele i inne konstrukcje.
-_SYNTAX_RE = re.compile(r"[\\`*_\[\]()<>&|~!#:=+.@\"'$-]")
+# Znaki, które w środku tekstu budują składnię Markdown, i te, które robią to na jego początku.
+_SYNTAX_RE = re.compile(r"[\\`*_\[\]()|~]|\A[#+=:-]")
 
 
 def _literal(text: str) -> str:
-    """Zapisz encjami każdy znak składni: czytnik pokaże to samo, ale niczego nie zbuduje."""
-    return _SYNTAX_RE.sub(lambda match: f"&#{ord(match[0])};", text)
+    """Zapisz składnię encjami: czytnik pokaże to samo, ale niczego nie zbuduje."""
+    text = text.replace("&", "&amp;")
+    text = _SYNTAX_RE.sub(lambda match: f"&#{ord(match[0])};", text)
+    return text.replace("<", "&lt;").replace(">", "&gt;")
 
 
 class _MarkdownBuilder(HTMLParser):
@@ -401,6 +420,9 @@ class _MarkdownBuilder(HTMLParser):
             return
         if self._code is not None:  # w kodzie `<br>` i granice bloków dzielą wiersze, reszta znika
             if tag == "br":
+                if self._code_sep == "\n" and not self._pre_line_start:
+                    self._code.append("\n")  # `<br>` w osobnym bloku to pusty wiersz
+                self._code_sep = ""
                 self._code.append("\n")
                 self._pre_line_start = True
             else:
@@ -591,6 +613,7 @@ def clean_page(raw: str, mode: str) -> str:
         raise ValueError(
             f"nieznany tryb czyszczenia: {mode!r} (dozwolone: {', '.join(CLEAN_MODES)})"
         )
+    raw = raw.replace("\r\n", "\n")
     text = _trim_blank_edges(strip_grounding(strip_empty_think(raw)))
     if mode == "html":
         text = html_to_markdown(text)

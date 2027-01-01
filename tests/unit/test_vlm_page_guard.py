@@ -792,7 +792,8 @@ def test_fenced_examples_stay_code(raw: str) -> None:
 
 
 _UNSAFE_TAG = re.compile(
-    r"<(?:[!?]|(?:javascript|data):|/?[a-z][\w-]*(?:\s[^<>`]*)?=|/?(?:script|style|iframe|svg|form)\b)",
+    r"<(?:!--|!\[|\?|(?:javascript|data):|/?[a-z][\w-]*\s(?:[^<>`]*\s)?[a-z_:][\w.:-]*\s*="
+    r"|[a-z][^<>`]*[\s/](?:on[a-z]+|src|href|style)\s*=|/?(?:script|style|iframe|svg)[\s/>])",
     re.I,
 )
 _WRAPS = ["<p>{}</p>", "<h2>{}</h2>", "<ul><li>{}</li></ul>", "<table><tr><td>{}</td></tr></table>"]
@@ -924,3 +925,55 @@ def test_random_pages_never_have_unsafe_tag_outside_code_block() -> None:
         markdown = clean_page(raw, "html")
         outside = re.sub(r"(?ms)^(`{3,})[^\n`]*\n.*?^\1$", "", markdown)
         assert not _UNSAFE_TAG.search(outside), raw
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "for (int i=0; i<n; i+=2)",
+        "a<b && c==d",
+        "sort <input.txt >output.txt",
+        "ffmpeg -i <input> <output>",
+        "x <= y",
+        "&copyCount; &notFound;",
+        "std::vector<int> v = {}",
+    ],
+)
+def test_ordinary_code_with_angle_keeps_formatting(code: str) -> None:
+    assert clean_page(f"<p>Wpisz `{code}`.</p>", "html") == f"Wpisz `{code}`."
+
+
+def test_comment_start_in_code_is_not_closed_by_later_comment() -> None:
+    raw = "<p>Uruchom `grep -n '<!--' x.html`.</p>\n<h2>Wynik</h2>\n<!-- stopka -->\n<p>Koniec</p>"
+    page = clean_page(raw, "html")
+    assert page == "Uruchom grep -n '&lt;!--' x.html.\n\n## Wynik\n\nKoniec"
+    page = clean_page("<p>`echo '<!--' x` i `echo '-->' y`</p><p>Dalej</p>", "html")
+    assert _shown(page) == "echo '<!--' x i echo '-->' y\nDalej"
+
+
+def test_loose_backticks_ignore_neighbouring_tags() -> None:
+    raw = "<p>znak ` <b>a</b><i>b</i></p><p>znak `</p>"
+    assert clean_page(raw, "html") == "znak &#96; ab\n\nznak &#96;"
+
+
+def test_empty_block_in_pre_is_empty_line() -> None:
+    raw = "<pre><div>a</div><div><br></div><div>b<br></div><div>c</div></pre>"
+    assert clean_page(raw, "html") == "```\na\n\nb\nc\n```"
+
+
+def test_windows_line_ends_give_the_same_page() -> None:
+    raw = '```html\n<img alt="x">\n<h1>A</h1>\n<pre>a\n  b</pre>\n```'
+    page = clean_page(raw, "html")
+    assert page == "# A\n\n```\na\n  b\n```"
+    assert clean_page(raw.replace("\n", "\r\n"), "html") == page
+
+
+@pytest.mark.parametrize("code", ["</span><span>", "</li><li>", "</td> <td>", "a</b><i>b"])
+def test_closing_and_opening_tag_example_stays_code(code: str) -> None:
+    raw = f"<ul><li>x</li></ul><p>Zamień `{code}` na spację.</p>"
+    assert clean_page(raw, "html") == f"- x\n\nZamień `{code}` na spację."
+
+
+def test_loose_backticks_in_elements_with_attributes_keep_structure() -> None:
+    raw = '<ul><LI class="a">znak `</LI><LI class="a">znak `</LI></ul>'
+    assert clean_page(raw, "html") == "- znak &#96;\n- znak &#96;"

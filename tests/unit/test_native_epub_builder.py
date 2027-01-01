@@ -217,3 +217,25 @@ def test_heading_entities_are_decoded_once_in_h1_and_nav(tmp_path: Path) -> None
     shown = "Znak ` grawisu i &lt;b&gt;"
     assert f"<h1>{shown}</h1>" in chapter
     assert f">{shown}</a>" in nav
+
+
+@pytest.mark.parametrize(
+    ("heading", "title"),
+    [
+        ("Encja `&lt;` w kodzie", "Encja &lt; w kodzie"),
+        ("Znak &#96; i &amp;", "Znak ` i &"),
+        ("Zmienna &copyCount; i `a_b`", "Zmienna &copyCount; i a_b"),
+        ("**Ważny** *tytuł*", "Ważny tytuł"),
+    ],
+)
+def test_chapter_title_decodes_entities_only_outside_code(heading: str, title: str) -> None:
+    source = from_markdown(f"# {heading}\n\ntekst", EpubMetadata(title="Próba"))
+    assert [chapter.title for chapter in source.chapters] == [title]
+
+
+@pytest.mark.parametrize("heading", ["A &#12; B", "A \x0c B", "A `\x01` B", "&nbsp;"])
+def test_chapter_title_with_control_character_builds_epub(tmp_path: Path, heading: str) -> None:
+    source = from_markdown(f"# {heading}\n\ntekst", EpubMetadata(title="Próba"))
+    assert source.chapters[0].title
+    build_epub(source, tmp_path / "znak.epub")
+    assert zipfile.is_zipfile(tmp_path / "znak.epub")

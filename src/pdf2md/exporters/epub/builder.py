@@ -12,7 +12,7 @@ import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
-from html import escape, unescape
+from html import escape
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -20,14 +20,18 @@ from uuid import uuid4
 from ebooklib import epub
 from markdown_it import MarkdownIt
 
+from pdf2md.core.entities import decode_entities
+
 _DEFAULT_CSS = (
     "body { font-family: serif; line-height: 1.5; margin: 1em; }\nimg { max-width: 100%; }"
 )
 _IMAGE_REF_RE = re.compile(r'(<img\s+[^>]*src=["\'])([^"\']+)(["\'][^>]*>)', re.IGNORECASE)
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
-# Tylko pełne encje, ze średnikiem: `&copy=1` w tytule to nie encja.
-_ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+# Znaki niedozwolone w XML, także z encji (`&#12;`): z nimi EPUB w ogóle nie powstanie.
+_XML_FORBIDDEN_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+# Kod wierszowy w tytule: taki sam ciąg grawisów po obu stronach.
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 
 
 @dataclass(frozen=True)
@@ -254,8 +258,17 @@ def _metadata_from_mapping(metadata: EpubMetadata | Mapping[str, object] | None)
 
 def _strip_inline_markup(text: str) -> str:
     # Encje dopiero po usunięciu składni: `&#96;` to znak grawisu z tytułu, a nie znacznik kodu.
-    text = re.sub(r"[*_`]+", "", text)
-    return _ENTITY_RE.sub(lambda entity: unescape(entity[0]), text).strip()
+    # W kodzie encja jest treścią (`&lt;` opisuje właśnie ten zapis), więc zostaje.
+    parts = _CODE_SPAN_RE.split(text)  # tekst, grawisy, kod, tekst, …
+    for index in range(0, len(parts), 3):
+        parts[index] = decode_entities(re.sub(r"[*_`]+", "", parts[index]))
+    for index in range(2, len(parts), 3):
+        code = parts[index]
+        padded = code[0] == code[-1] == " " and code.strip()
+        parts[index] = code[1:-1] if padded else code
+    del parts[1::3]
+    title = _XML_FORBIDDEN_RE.sub(" ", "".join(parts)).strip()
+    return title or _XML_FORBIDDEN_RE.sub(" ", text).strip()  # np. sam `&nbsp;`
 
 
 def _safe_uid(name: str) -> str:

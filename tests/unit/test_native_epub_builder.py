@@ -189,3 +189,31 @@ def test_indented_code_right_after_title_stays_one_code_element(tmp_path: Path) 
     assert len(chapters) == 1
     codes = re.findall(r"<code[^>]*>(.*?)</code>", chapters[0], re.S)
     assert [unescape(code).strip() for code in codes] == ["# krok\nrm <plik>"]
+
+
+def _built_files(tmp_path: Path, markdown: str, *parts: str) -> list[str]:
+    """Pliki jednego zbudowanego EPUB, których nazwa zawiera którąś z `parts`, wg nazwy."""
+    out = tmp_path / "wynik.epub"
+    build_epub(from_markdown(markdown, EpubMetadata(title="Próba")), out)
+    with zipfile.ZipFile(out) as archive:
+        return [
+            archive.read(name).decode()
+            for name in sorted(archive.namelist())
+            if any(part in name for part in parts)
+        ]
+
+
+def test_unclosed_fence_does_not_swallow_next_chapter(tmp_path: Path) -> None:
+    chapters = _built_files(tmp_path, "# A\n```\n# B", "chap_")
+    assert len(chapters) == 2
+    assert "<h1>A</h1>" in chapters[0]
+    assert "<h1>B</h1>" in chapters[1]
+
+
+def test_heading_entities_are_decoded_once_in_h1_and_nav(tmp_path: Path) -> None:
+    markdown = "# Znak &#96; grawisu i &lt;b&gt;\n\nTekst"
+    [chapter, nav] = _built_files(tmp_path, markdown, "chap_", "nav.xhtml")
+    # Dokładny tekst: `<b>` to tekst, nie znacznik, i bez podwójnego kodowania (`&amp;lt;`).
+    shown = "Znak ` grawisu i &lt;b&gt;"
+    assert f"<h1>{shown}</h1>" in chapter
+    assert f">{shown}</a>" in nav

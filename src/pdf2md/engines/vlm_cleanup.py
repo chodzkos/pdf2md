@@ -72,6 +72,10 @@ _BLOCK_TAGS = frozenset(
     }
 )  # fmt: skip
 _CELL_TAGS = frozenset({"td", "th"})
+#: Tagi, których początek i koniec wewnątrz `<pre>` dzielą kod na wiersze.
+_PRE_LINE_TAGS = (
+    _BLOCK_TAGS | frozenset(_HEADINGS) | {"li", "ul", "ol", "table", "tr", "caption", "hr"}
+)
 _MAX_COLSPAN = 50
 _WS_RE = re.compile(r"\s+")
 _TAG_OPEN_RE = re.compile(r"<(?=[A-Za-z/!?]|\Z)")  # na końcu: dalej może stać kod
@@ -104,11 +108,11 @@ _ELEMENT_EDGE_RE = re.compile(r"</([A-Za-z][\w-]*)\s*>\s*<[A-Za-z]")
 # Tylko ze średnikiem: `?a=1&copy=2` w poleceniu to nie encja.
 _ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _CODE_TAG = "pdf2md-kod"
-# Cała odpowiedź w jednym ogrodzeniu (```html), zaczynająca się od blokowego HTML: to strona,
-# a nie przykład kodu, więc ogrodzenie jest tylko opakowaniem dodanym przez model.
+# Cała odpowiedź w jednym ogrodzeniu wyraźnie oznaczonym `html`, której treść po białych
+# znakach zaczyna się od `<` (dowolny tag albo komentarz): to strona, a nie przykład kodu,
+# więc ogrodzenie jest tylko opakowaniem dodanym przez model.
 _WRAPPED_PAGE_RE = re.compile(
-    r"\s*(`{3,}|~{3,})html[ \t]*\n(?=\s*<(?:!doctype|html|body|h[1-6]|p|div|table|ul|ol|section"
-    r"|article|main|header|pre)\b)((?:(?!\n {0,3}\1).)*)\n {0,3}\1[`~]*\s*",
+    r"\s*(`{3,}|~{3,})html[ \t]*\n(?=\s*<)((?:(?!\n {0,3}\1).)*)\n {0,3}\1[`~]*\s*",
     re.I | re.S,
 )
 _LANG_RE = re.compile(r"[\w+#.-]{1,30}")
@@ -259,6 +263,9 @@ class _MarkdownBuilder(HTMLParser):
         self._skip_depth = 0
         self._code: list[str] | None = None  # treść otwartego `<pre>` albo kodu wierszowego
         self._pre_lang = ""
+        self._code_block = False  # otwarty kod to `<pre>`, a nie kod wierszowy
+        self._code_sep = ""  # odłożona granica elementu w `<pre>`: nowy wiersz albo spacja
+        self._pre_line_start = True  # koniec kodu w `<pre>` to początek wiersza albo jego wcięcie
         self._heading: int | None = None
         # listy
         self._lists: list[list[object]] = []  # [rodzaj, licznik]
@@ -307,6 +314,19 @@ class _MarkdownBuilder(HTMLParser):
         for idx in piped:
             done[idx] = done[idx].replace("|", "\\|")
         return _escape_table_code(result, "".join(done).strip())
+
+    def _code_edge(self, tag: str) -> None:
+        """W `<pre>` granica bloku to nowy wiersz, a komórki — spacja; dopisze je `handle_data`.
+
+        Separator czeka na następny tekst, więc stykające się granice dają jeden podział,
+        a granica na końcu wiersza (także po jego wcięciu) albo kodu — żadnego.
+        """
+        if not self._code_block:
+            return
+        if tag in _PRE_LINE_TAGS:
+            self._code_sep = "\n"
+        elif tag in _CELL_TAGS and not self._code_sep:
+            self._code_sep = " "
 
     def _end_code(self, block: bool) -> None:
         if self._code is None:
@@ -379,9 +399,12 @@ class _MarkdownBuilder(HTMLParser):
         if tag in _SKIP_TAGS:
             self._skip_depth = 1
             return
-        if self._code is not None:  # wewnątrz kodu tagi są przezroczyste
+        if self._code is not None:  # w kodzie `<br>` i granice bloków dzielą wiersze, reszta znika
             if tag == "br":
                 self._code.append("\n")
+                self._pre_line_start = True
+            else:
+                self._code_edge(tag)
             return
         if self._table_depth > 1 or (self._table_depth == 1 and tag == "table"):
             if tag == "table":
@@ -390,12 +413,17 @@ class _MarkdownBuilder(HTMLParser):
             return
         if tag == _CODE_TAG:
             self._code = []
+            self._code_block = False
+            self._code_sep = ""  # granica odłożona na końcu wcześniejszego `<pre>` tu nie dzieli
         elif tag == "pre":
             if self._heading is not None:
                 self._buf.append(" ")  # kod zostaje w tym samym nagłówku co tekst przed nim
             else:
                 self._flush()
             self._code = []
+            self._code_block = True
+            self._code_sep = ""
+            self._pre_line_start = True
             lang = dict(attrs).get("data-lang") or ""
             self._pre_lang = lang if _LANG_RE.fullmatch(lang) else ""
         elif tag == "br":
@@ -468,6 +496,8 @@ class _MarkdownBuilder(HTMLParser):
         if self._code is not None:
             if tag in ("pre", _CODE_TAG):
                 self._end_code(block=tag == "pre")
+            else:
+                self._code_edge(tag)
             return
         if self._table_depth > 1:
             if tag == "table":
@@ -498,10 +528,25 @@ class _MarkdownBuilder(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
             return
-        if self._code is not None:
-            self._code.append(data)
-        else:
+        if self._code is None:
             self._buf.append(_WS_RE.sub(" ", data))
+            return
+        if not data:
+            return
+        sep, self._code_sep = self._code_sep, ""
+        if sep == "\n":
+            # Bez podziału na początku wiersza (także po wcięciu) i przed końcem wiersza.
+            if not self._pre_line_start and not data.lstrip(" \t").startswith(("\r", "\n")):
+                self._code.append("\n")
+                self._pre_line_start = True
+        elif (
+            sep and self._code and self._code[-1][-1] not in " \t\r\n" and data[0] not in " \t\r\n"
+        ):
+            # komórki: bez spacji obok istniejącego odstępu
+            self._code.append(" ")
+        self._code.append(data)
+        if tail := data.rstrip(" \t"):  # samo wcięcie nie zmienia stanu wiersza
+            self._pre_line_start = tail[-1] in "\r\n"
 
     def finish(self) -> str:
         self.close()

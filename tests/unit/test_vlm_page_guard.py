@@ -333,6 +333,39 @@ def test_clean_page_pre_cannot_close_its_own_fence() -> None:
     assert clean_page(raw, "html") == "````\n  a < b\n\n```\n````"
 
 
+def test_clean_page_pre_keeps_block_elements_on_separate_lines() -> None:
+    raw = (
+        "<pre><div>kopia a b</div><div>    kopia c d</div>\n<div>koniec</div>"
+        "<ul><li>jeden</li><li>dwa</li></ul>"
+        "<table><tr><th>Rok</th><th>Ile</th></tr><tr><td>2024</td><td>3</td></tr></table></pre>"
+    )
+    rows = ["kopia a b", "    kopia c d", "koniec", "jeden", "dwa", "Rok Ile", "2024 3"]
+    assert clean_page(raw, "html") == "```\n" + "\n".join(rows) + "\n```"
+
+
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        ("<pre><div>a</div>\n<div>b</div></pre>", "a\nb"),
+        ("<pre><div>a</div>\n  <div>b</div></pre>", "a\n  b"),
+        ("<pre><div>a</div>\r\n\t<div>b</div></pre>", "a\n\tb"),
+        ("<pre><div>a</div>\n  <span> </span><div>b</div></pre>", "a\n   b"),
+        ("<pre>a<span> </span><div>b</div></pre>", "a \nb"),
+        ("<pre><div>a</div>  \n<div>b</div></pre>", "a  \nb"),
+    ],
+    ids=[
+        "bez-wciecia",
+        "wciecie",
+        "crlf-tabulator",
+        "wciecie-dzielone",
+        "spacja-w-wierszu",
+        "spacje-przed-koncem-wiersza",
+    ],
+)
+def test_clean_page_pre_block_edge_keeps_line_indent(raw: str, code: str) -> None:
+    assert clean_page(raw, "html") == f"```\n{code}\n```"
+
+
 @pytest.mark.parametrize("fence", ["```", "~~~"])
 def test_clean_page_keeps_markdown_block(fence: str) -> None:
     code = 'const tag = "<script>";\n\n    <p>  <cel></p>'
@@ -727,6 +760,21 @@ def test_page_wrapped_in_single_fence_is_cleaned(fence: str) -> None:
     close = fence[:3]
     raw = f"{fence}\n<h1>Faktura</h1>\n<p><b>100</b></p>\n{close}\n"
     assert clean_page(raw, "html") == "# Faktura\n\n100"
+
+
+@pytest.mark.parametrize(
+    ("first", "kept"),
+    [
+        ('<img src="logo.png" alt="logo">', ""),
+        ("<!-- strona 3 -->", ""),
+        ('<figure><img src="r.png"><figcaption>Rycina 1</figcaption></figure>', "Rycina 1\n\n"),
+        ("<b>Uwaga</b>", "Uwaga\n\n"),
+    ],
+    ids=["obraz", "komentarz", "figure", "pogrubienie"],
+)
+def test_wrapped_page_may_start_with_other_html_after_whitespace(first: str, kept: str) -> None:
+    raw = f"```html\n \n\t{first}\n<h1>Faktura</h1>\n<p>100</p>\n```"
+    assert clean_page(raw, "html") == f"{kept}# Faktura\n\n100"
 
 
 @pytest.mark.parametrize(

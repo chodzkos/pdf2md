@@ -12,7 +12,7 @@ import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
-from html import escape
+from html import escape, unescape
 from pathlib import Path
 from typing import cast
 from uuid import uuid4
@@ -26,6 +26,8 @@ _DEFAULT_CSS = (
 _IMAGE_REF_RE = re.compile(r'(<img\s+[^>]*src=["\'])([^"\']+)(["\'][^>]*>)', re.IGNORECASE)
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+# Tylko pełne encje, ze średnikiem: `&copy=1` w tytule to nie encja.
+_ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 
 
 @dataclass(frozen=True)
@@ -178,7 +180,13 @@ def _split_markdown_chapters(md_text: str, fallback_title: str) -> list[tuple[st
     lines = re.split(r"\r\n|\r|\n", md_text)  # te same wiersze, które liczy MarkdownIt
     code_lines: set[int] = set()
     for token in MarkdownIt("commonmark", {"html": True}).disable("inline").parse(md_text):
-        if token.type in ("fence", "code_block") and token.map:
+        if token.type not in ("fence", "code_block") or not token.map:
+            continue
+        # Domknięte ogrodzenie zajmuje dwa wiersze więcej niż jego treść (o domknięciu decyduje
+        # MarkdownIt). Niedomknięte sięga końca dokumentu, więc połknęłoby dalsze rozdziały.
+        content = token.content
+        rows = content.count("\n") + bool(content and not content.endswith("\n"))
+        if token.type == "code_block" or token.map[1] - token.map[0] == rows + 2:
             code_lines.update(range(*token.map))
     for number, line in enumerate(lines):
         match = None if number in code_lines else _HEADING_RE.match(line)
@@ -245,7 +253,9 @@ def _metadata_from_mapping(metadata: EpubMetadata | Mapping[str, object] | None)
 
 
 def _strip_inline_markup(text: str) -> str:
-    return re.sub(r"[*_`]+", "", text).strip()
+    # Encje dopiero po usunięciu składni: `&#96;` to znak grawisu z tytułu, a nie znacznik kodu.
+    text = re.sub(r"[*_`]+", "", text)
+    return _ENTITY_RE.sub(lambda entity: unescape(entity[0]), text).strip()
 
 
 def _safe_uid(name: str) -> str:

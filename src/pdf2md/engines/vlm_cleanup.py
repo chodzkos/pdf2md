@@ -13,7 +13,9 @@ Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły
 
 Kod (`` `…` ``, blok ogrodzony, `<pre>`) zostaje dosłownie, także gdy wygląda jak HTML: trafia do
 wyniku wyłącznie jako kod Markdown, więc niczego nie uruchomi. LIMIT: kod wierszowy musi się
-mieścić w jednym wierszu i w jednym elemencie HTML.
+mieścić w jednym wierszu i w jednym elemencie HTML. WYJĄTEK: kod w tabeli z nieparzystą liczbą
+ukośników przed `|` jest zapisywany encjami jako zwykły tekst, gdy on sam albo inny kod tej samej
+komórki HTML lub tego samego wiersza tabeli Markdown ma `<` (zob. `_join`).
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from __future__ import annotations
 import re
 from html import escape, unescape
 from html.parser import HTMLParser
-from itertools import groupby
+from itertools import accumulate, groupby
 
 from markdown_it import MarkdownIt
 
@@ -277,17 +279,17 @@ def _table_rows(text: str) -> set[int]:
     return rows
 
 
-def _escape_table_code(plain: str, escaped: str) -> str:
+def _escape_table_code(plain: str, escaped: str, rows: set[int]) -> str:
     """Wybierz wiersze z `\\|` w kodzie tam, gdzie akapit jest tabelą Markdown.
 
-    `plain` i `escaped` różnią się tylko kreskami w kodzie wierszowym. Tabele są rozpoznawane
-    w `escaped`, bo kreska w kodzie nagłówka zmienia liczbę kolumn, a z nią rozpoznanie tabeli.
+    `plain` i `escaped` różnią się tylko zapisem kodu wierszowego z kreską. Wiersze tabel (`rows`)
+    są rozpoznawane w `escaped`, bo kreska w kodzie nagłówka zmienia liczbę kolumn, a z nią
+    rozpoznanie tabeli.
     Poza tabelą kod wraca do `plain`, ale goła kreska mogłaby zrobić z wiersza nagłówek, jeśli
     następny wygląda jak separator. Pierwsze `|` separatora staje się wtedy encją: czytnik
     pokaże to samo, a wiersz z `&` separatorem nie jest. Separator bez `|` nie wymaga zmiany,
     bo nie da dwóch kolumn, a tylko wtedy kreska w kodzie tworzy nagłówek.
     """
-    rows = _table_rows(escaped)
     plain_lines = plain.split("\n")
     lines = list(plain_lines)
     for idx, (line, safe) in enumerate(zip(plain_lines, escaped.split("\n"), strict=True)):
@@ -309,21 +311,30 @@ _READER = MarkdownIt("commonmark", {"html": True}).enable("table")
 _SYNTAX_RE = re.compile(r"[\\`*_\[\]()<>&|~!#:=+.@\"'$-]")
 # Qt i GFM czytają to inaczej niż markdown-it, więc `_reads_as` tego nie wykryje: `<` w tekście
 # przed kodem oraz goły adres www lub e-mail sklejony z kodem (dołączają do niego grawis).
-_ANGLE_RE = re.compile(r"(\]\(<[^<>\n]*>)|<")
+# Etykieta prostego odnośnika lub obrazu: `[` nie po `\` ani `]`, bez zagnieżdżeń i `<>`,
+# a `\` wyłącza następny znak, więc `\]` etykiety nie zamyka.
+_LABEL = r"(?<![\\\]])\[(?:[^\[\]\\<>]|\\.)*\]"
+_ANGLE_RE = re.compile(rf"({_LABEL}\(<[^<>\n]*>)|<")
 _GLUED_RE = re.compile(r"[^\s<>]*")
-_LINK_OR_URL_RE = re.compile(r"(\]\([^\s()]*\))|(?<=www)\.|:(?=//)|@", re.I)
+_LINK_OR_URL_RE = re.compile(rf"({_LABEL}\([^\s()<>\\]*\))|(?<=www)\.|:(?=//)|@", re.I)
+# Nieparzysta liczba ukośników przed kreską: po dopisaniu ukośnika w tabeli byłaby parzysta.
+_ODD_SLASHES_PIPE_RE = re.compile(r"(?<!\\)\\(?:\\\\)*\|")
 
 
 def _unglue(text: str) -> str:
     """Zapisz encją znak, od którego czytnik mógłby zacząć adres sięgający w głąb kodu obok.
 
-    Reszta tekstu, także zamknięte odnośniki, zostaje bez zmian, a czytnik pokaże to samo.
+    Bez zmian zostaje tylko pełny prosty odnośnik lub obraz (etykieta i cel); pozorny zapis,
+    np. `[x][y](adres)` albo samo `](adres)`, nie chroni adresu. Reszta tekstu zostaje, a czytnik
+    pokaże to samo. Każde wyrażenie czyta tekst raz, więc koszt jest liniowy.
     """
     text = _ANGLE_RE.sub(lambda m: m[1] or "&lt;", text)
     glued = _GLUED_RE.match(text[::-1])  # od końca, więc koszt jest liniowy
     split = len(text) - (glued.end() if glued else 0)
-    tail = _LINK_OR_URL_RE.sub(lambda m: m[1] or f"&#{ord(m[0])};", text[split:])
-    return text[:split] + tail
+    # Adres grozi tylko w ogonie sklejonym z kodem, ale odnośnik może zaczynać się wcześniej.
+    return _LINK_OR_URL_RE.sub(
+        lambda m: m[0] if m[1] or m.start() < split else f"&#{ord(m[0])};", text
+    )
 
 
 def _literal(text: str) -> str:
@@ -370,12 +381,15 @@ class _MarkdownBuilder(HTMLParser):
         if block:
             self.blocks.append(block)
 
-    def _finish_inline(self, parts: list[str], single_line: bool = False) -> str:
+    def _finish_inline(
+        self, parts: list[str], single_line: bool = False, table: bool = False
+    ) -> str:
         """Złóż akapit; `single_line` (nagłówek, lista, komórka) zamienia nowe wiersze na spacje.
 
         Gotowy akapit z kodem jest odczytywany czytnikiem Markdown. Jeśli tekst obok zmienił
         granice kodu (niedomknięty odnośnik, `<` przed kodem itp.), składnia Markdown w tekście
-        tego akapitu jest zapisywana dosłownie, więc kod na pewno zostaje kodem.
+        tego akapitu jest zapisywana dosłownie, więc kod na pewno zostaje kodem. `table` oznacza
+        komórkę tabeli HTML (zob. `_join`).
         """
         groups: list[tuple[bool, str]] = []
         line_end = " " if single_line else "\n"
@@ -384,8 +398,10 @@ class _MarkdownBuilder(HTMLParser):
             if not is_code:
                 text = re.sub(r" *\n[ \n]*", line_end, re.sub(r" {2,}", " ", text))
             groups.append((is_code, text))
+        result, literal = self._join(groups, single_line, table)
+        # Kod zapisany dosłownie jest odtąd tekstem — także dla sprawdzenia i zapisu niżej.
+        groups = [(is_code and idx not in literal, t) for idx, (is_code, t) in enumerate(groups)]
         codes = [text for is_code, text in groups if is_code]
-        result = self._join(groups, single_line)
         if not codes:
             return result
         # Czytnik zdejmuje po jednej spacji z obu stron kodu.
@@ -394,34 +410,58 @@ class _MarkdownBuilder(HTMLParser):
             return result
         return "".join(_code_span(t) if code else _literal(t) for code, t in groups).strip()
 
-    def _join(self, groups: list[tuple[bool, str]], single_line: bool) -> str:
+    def _join(
+        self, groups: list[tuple[bool, str]], single_line: bool, table: bool
+    ) -> tuple[str, set[int]]:
         """Złóż tekst i kod, zachowując składnię Markdown w tekście.
 
         W akapicie wielowierszowym `|` w kodzie na wierszu tabeli Markdown dostaje ukośnik, jak
-        w komórce tabeli HTML — inaczej kreska podzieliłaby kod między komórki.
+        w komórce tabeli HTML — inaczej kreska podzieliłaby kod między komórki. WYJĄTEK: kod
+        z nieparzystą liczbą ukośników przed kreską miałby ich potem parzyście, a taki wiersz
+        czytniki dzielą różnie i znacznik mógłby wyjść poza kod. Gdy `<` jest w nim albo w innym
+        kodzie tej samej komórki HTML (`table`) lub tego samego wiersza tabeli Markdown, jego
+        tekst jest więc zapisywany encjami, bez grawisów: widać to samo w tej samej komórce.
+        Pozostały kod zachowuje grawisy. Drugi element wyniku to numery grup zapisanych encjami.
         """
-        done: list[str] = []
-        piped: list[int] = []  # pozycje grup kodu z kreską
-        for is_code, text in groups:
+        done: list[str] = []  # `done[i]` to zapis `groups[i]`
+        piped: list[int] = []  # numery grup kodu z kreską
+        for idx, (is_code, text) in enumerate(groups):
             if not is_code:
                 done.append(_neutralize(text))
                 continue
             if done:
                 # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
-                # Niedomknięty adres odnośnika wchłonąłby początek kodu.
-                before = _close_link_targets(done[-1])
-                if "<" in text:
-                    before = _unglue(before)
+                # Adres (niedomknięty w odnośniku albo goły) wchłonąłby grawis i przesunął
+                # granice także następnych przykładów w akapicie.
+                before = _unglue(_close_link_targets(done[-1]))
                 done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
             if "|" in text:
-                piped.append(len(done))
+                piped.append(idx)
             done.append(_code_span(text))  # jedno ogrodzenie na całą grupę sąsiadującego kodu
         result = "".join(done).strip()
-        if single_line or not piped or "\n" not in result:
-            return result  # bez kodu z kreską albo bez nowych wierszy nie ma czego parsować
+        if not piped or (not table and (single_line or "\n" not in result)):
+            return result, set()  # bez kodu z kreską albo możliwej tabeli nie ma czego zmieniać
+        done[0] = done[0].lstrip()  # wiersze liczone jak w `result`
+        # Kod nie ma nowych wierszy; w komórce HTML wszystkie numery to 0.
+        starts = list(accumulate(part.count("\n") for part in done))
+        angled = {  # wiersze, na których jakikolwiek kod ma `<`
+            starts[idx] for idx, (is_code, text) in enumerate(groups) if is_code and "<" in text
+        }
+        unsafe = {
+            idx: _literal(groups[idx][1])
+            for idx in piped
+            if starts[idx] in angled and _ODD_SLASHES_PIPE_RE.search(groups[idx][1])
+        }
+        if table:
+            for idx, shown in unsafe.items():
+                done[idx] = shown
+            return "".join(done).strip(), set(unsafe)
         for idx in piped:
-            done[idx] = done[idx].replace("|", "\\|")
-        return _escape_table_code(result, "".join(done).strip())
+            done[idx] = unsafe.get(idx) or done[idx].replace("|", "\\|")
+        escaped = "".join(done).strip()
+        rows = _table_rows(escaped)
+        literal = {idx for idx in unsafe if starts[idx] in rows}
+        return _escape_table_code(result, escaped, rows), literal
 
     def _end_code(self, block: bool) -> None:
         if self._code is None:
@@ -464,7 +504,7 @@ class _MarkdownBuilder(HTMLParser):
     def _end_cell(self) -> None:
         if self._cell is None:
             return
-        text = self._finish_inline(self._cell, single_line=True).replace("|", "\\|")
+        text = self._finish_inline(self._cell, single_line=True, table=True).replace("|", "\\|")
         if self._rows:
             self._rows[-1].extend([text] + [""] * (self._cell_span - 1))
         self._cell = None

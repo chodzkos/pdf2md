@@ -9,6 +9,7 @@ dopisze właściciel (zob. `docs/ENGINES.md`, sekcja „VLM-endpoint: straznik s
 from __future__ import annotations
 
 import random
+import re
 from html import escape
 from typing import Any
 
@@ -599,6 +600,7 @@ def test_random_pages_never_give_active_html() -> None:
     ]
     pieces += ["\n", "\n\n", "\r", " ", "    ", "[opis](", _ACTIVE, _HELD]
     pieces += ["<_", "@", ">", "](", "[a]: ", '"', f"`@b.c>{_ACTIVE}`", f"`){_ACTIVE}`"]
+    pieces += ["https://a.pl/", "`x y`", f"`a {_ACTIVE}`"]
     rng = random.Random(171)
     for _ in range(1500):
         raw = "".join(rng.choices(pieces, k=rng.randint(3, 14)))
@@ -710,6 +712,115 @@ def test_bare_address_glued_to_code_with_tag_is_not_a_link(before: str) -> None:
     assert before not in markdown  # znak zaczynający adres jest encją
     rendered = MarkdownIt("commonmark", {"html": True}).render(markdown)
     assert rendered == f"<p>{before}<code>{escape(_ACTIVE)}</code></p>\n"
+
+
+@pytest.mark.parametrize("before", ["https://a.pl/", "www.a.pl/"])
+def test_bare_address_before_harmless_code_cannot_shift_next_code(before: str) -> None:
+    """Goły adres z doklejonym grawisem przesuwa pary grawisów — drugi kod przestaje być kodem."""
+    from markdown_it import MarkdownIt
+
+    markdown = clean_page(f"<p>{before}`x y` `{_ACTIVE}`</p>", "html")
+    head = markdown.split("`")[0]
+    assert before not in markdown and "&#" in head  # adres rozbrojony encją
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).render(markdown)
+    assert rendered == f"<p>{before}<code>x y</code> <code>{escape(_ACTIVE)}</code></p>\n"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        "](https://a.pl/)",
+        "\\[opis](https://a.pl/)",
+        "[opis\\](https://a.pl/)",
+        "[[x](y)](https://a.pl/)",
+    ],
+    ids=["sam-koniec", "ukosnik-na-poczatku", "ukosnik-przed-zamknieciem", "zagniezdzony"],
+)
+def test_apparent_link_address_before_inline_code_is_disarmed(before: str) -> None:
+    """To nie odnośnik, więc czytnik z automatycznymi odnośnikami dokleja grawis do adresu."""
+    from markdown_it import MarkdownIt
+
+    markdown = clean_page(f"<p>{before}`a {_ACTIVE}`</p>", "html")
+    assert "https:" not in markdown and "&#" in markdown.split("`")[0]
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).render(markdown)
+    assert rendered.count("<code>") == 1
+    assert f"](https://a.pl/)<code>a {escape(_ACTIVE)}</code></p>" in rendered
+    assert 'href="https' not in rendered
+
+
+@pytest.mark.parametrize(
+    ("link", "attribute"),
+    [
+        ("[opis](https://a.pl/)", "href"),
+        ("![opis](https://a.pl/)", "src"),
+        ("[dłuższy opis](https://a.pl/)", "href"),
+    ],
+    ids=["odnosnik", "obrazek", "odstep-w-etykiecie"],
+)
+def test_real_link_or_image_glued_to_inline_code_is_kept(link: str, attribute: str) -> None:
+    from markdown_it import MarkdownIt
+
+    markdown = clean_page(f"<p>{link}`a {_ACTIVE}`</p>", "html")
+    assert markdown == f"{link}`a {_ACTIVE}`"
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).render(markdown)
+    assert f'{attribute}="https://a.pl/"' in rendered
+    assert f"<code>a {escape(_ACTIVE)}</code></p>" in rendered
+
+
+_PIPE_CODE = f"`a\\|{_ACTIVE}`"
+_PIPE_SHOWN = f"a\\|{_ACTIVE}"
+#: Parzysta, niezerowa liczba ukośników przed kreską: czytniki dzielą taki wiersz różnie.
+_EVEN_SLASHES_BEFORE_PIPE = re.compile(r"(?<!\\)(?:\\\\)+\|")
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"<table><tr><th>A</th><th>B</th></tr><tr><td>{_PIPE_CODE}</td><td>x</td></tr></table>",
+        f"<p>| A | B |<br>| --- | --- |<br>| {_PIPE_CODE} | x |</p>",
+    ],
+    ids=["html", "markdown"],
+)
+def test_table_code_with_slash_pipe_and_tag_has_no_parity_dependent_form(raw: str) -> None:
+    from markdown_it import MarkdownIt
+
+    markdown = clean_page(raw, "html")
+    assert not ("<img" in markdown and _EVEN_SLASHES_BEFORE_PIPE.search(markdown)), markdown
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)
+    assert "<th>A</th>\n<th>B</th>" in rendered
+    # zwykły tekst zamiast kodu, ale cała treść z ukośnikiem i kreską jest w tej samej komórce
+    assert f"<tr>\n<td>{escape(_PIPE_SHOWN)}</td>\n<td>x</td>\n</tr>" in rendered
+    assert rendered.count("<td>") == 2
+
+
+_TWO_CODES = "`a\\|b` i `<b>opis</b>`"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"<table><tr><th>A</th><th>B</th></tr><tr><td>{_TWO_CODES}</td><td>x</td></tr></table>",
+        f"<p>| A | B |<br>| --- | --- |<br>| {_TWO_CODES} | x |</p>",
+    ],
+    ids=["html", "markdown"],
+)
+def test_table_cell_with_slash_pipe_code_keeps_next_code_in_same_cell(raw: str) -> None:
+    from markdown_it import MarkdownIt
+
+    markdown = clean_page(raw, "html")
+    assert not _EVEN_SLASHES_BEFORE_PIPE.search(markdown), markdown
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)
+    assert "<th>A</th>\n<th>B</th>" in rendered
+    # pierwszy fragment zostaje zwykłym tekstem, ale nie zabiera grawisów drugiemu
+    cell = "a\\|b i <code>&lt;b&gt;opis&lt;/b&gt;</code>"
+    assert f"<tr>\n<td>{cell}</td>\n<td>x</td>\n</tr>" in rendered
+    assert rendered.count("<td>") == 2
+    assert rendered.count("<code>") == 1
 
 
 def test_text_markdown_next_to_harmless_code_is_kept() -> None:

@@ -630,3 +630,45 @@ def test_table_cell_code_keeps_whole_command_after_reading() -> None:
     row = "<tr>\n<td><code>grep  a\\|b *foo*</code></td>\n<td>szuka wzorca</td>\n</tr>"
     assert row in rendered
     assert rendered.count("<td>") == 2
+
+
+def test_pipe_table_in_paragraph_keeps_code_with_pipe_in_one_cell() -> None:
+    from markdown_it import MarkdownIt
+
+    command = "`cat plik | grep <mark>test</mark>`"
+    code = "<code>cat plik | grep &lt;mark&gt;test&lt;/mark&gt;</code>"
+    parser = MarkdownIt("commonmark", {"html": True}).enable("table")
+
+    raw = f"<p>| Komenda | Opis |<br>| --- | --- |<br>| {command} | ok |</p>"
+    markdown = clean_page(raw, "html")
+    assert _active_html(markdown) == []
+    rendered = parser.render(markdown)
+    assert "<th>Komenda</th>\n<th>Opis</th>" in rendered
+    assert rendered.count("<th>") == 2
+    assert f"<tr>\n<td>{code}</td>\n<td>ok</td>\n</tr>" in rendered
+    assert rendered.count("<td>") == 2
+    assert rendered.count("<code>") == 1
+    assert "<mark>" not in rendered
+
+    # poza tabelą kreska w kodzie zostaje bez zmian — ukośnik byłby tu widoczny w poleceniu
+    plain = clean_page(f"<p>Wpisz:<br>{command} | ok</p>", "html")
+    assert "\\" not in plain
+    assert command in plain
+    rendered = parser.render(plain)
+    assert "<table>" not in rendered
+    assert f"{code} | ok</p>" in rendered
+    assert "<mark>" not in rendered
+
+
+def test_header_separator_only_inside_code_is_not_a_table() -> None:
+    from markdown_it import MarkdownIt
+
+    raw = "<p>`a|<mark>b</mark>`<br>---|---<br># Wpisz `x | y`</p>"
+    markdown = clean_page(raw, "html")
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)
+    assert "<table>" not in rendered
+    assert rendered.count("<code>") == 2
+    assert "<code>a|&lt;mark&gt;b&lt;/mark&gt;</code>" in rendered  # bez dopisanych ukośników
+    assert "<code>x | y</code>" in rendered
+    assert "<mark>" not in rendered

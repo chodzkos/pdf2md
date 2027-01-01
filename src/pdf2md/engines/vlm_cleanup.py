@@ -23,6 +23,8 @@ from html import escape
 from html.parser import HTMLParser
 from itertools import groupby
 
+from markdown_it import MarkdownIt
+
 # ── znaczniki ugruntowania i rozumowania ──────────────────────────────────────
 
 # Zawartość ograniczona długością i bez `<`, żeby niedomknięte znaczniki nie dawały
@@ -254,6 +256,47 @@ def _link_target_closed(rest: str) -> bool:
     return rest.startswith(")", after)
 
 
+# Tylko bloki: do rozpoznania wierszy tabel treść wierszowa nie jest potrzebna.
+_TABLE_PARSER = MarkdownIt("commonmark").enable("table").disable("inline")
+# Wiersz, który czytnik mógłby uznać za separator tabeli (także w cytacie).
+_SEPARATOR_LIKE_RE = re.compile(r"[ >|:-]*")
+
+
+def _table_rows(text: str) -> set[int]:
+    """Numery wierszy `text`, które czytnik Markdown uzna za tabelę."""
+    rows: set[int] = set()
+    for token in _TABLE_PARSER.parse(text):
+        if token.type == "table_open" and token.map:
+            rows.update(range(*token.map))
+    return rows
+
+
+def _escape_table_code(plain: str, escaped: str) -> str:
+    """Wybierz wiersze z `\\|` w kodzie tam, gdzie akapit jest tabelą Markdown.
+
+    `plain` i `escaped` różnią się tylko kreskami w kodzie wierszowym. Tabele są rozpoznawane
+    w `escaped`, bo kreska w kodzie nagłówka zmienia liczbę kolumn, a z nią rozpoznanie tabeli.
+    Poza tabelą kod wraca do `plain`, ale goła kreska mogłaby zrobić z wiersza nagłówek, jeśli
+    następny wygląda jak separator. Pierwsze `|` separatora staje się wtedy encją: czytnik
+    pokaże to samo, a wiersz z `&` separatorem nie jest. Separator bez `|` nie wymaga zmiany,
+    bo nie da dwóch kolumn, a tylko wtedy kreska w kodzie tworzy nagłówek.
+    """
+    rows = _table_rows(escaped)
+    plain_lines = plain.split("\n")
+    lines = list(plain_lines)
+    for idx, (line, safe) in enumerate(zip(plain_lines, escaped.split("\n"), strict=True)):
+        if idx in rows:
+            lines[idx] = safe
+        elif (
+            line != safe
+            and idx + 1 < len(lines)
+            and idx + 1 not in rows
+            and _SEPARATOR_LIKE_RE.fullmatch(lines[idx + 1])
+        ):
+            lines[idx + 1] = lines[idx + 1].replace("|", "&#124;", 1)
+    return "\n".join(lines)
+
+
 class _MarkdownBuilder(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -283,9 +326,12 @@ class _MarkdownBuilder(HTMLParser):
         """Złóż akapit; `single_line` (nagłówek, lista, komórka) zamienia nowe wiersze na spacje.
 
         Odstępy tekstu są porządkowane przed badaniem odnośników i ukośników, żeby oceniały
-        dokładnie to, co trafi do wyniku; treść kodu zostaje nietknięta.
+        dokładnie to, co trafi do wyniku; treść kodu zostaje nietknięta. Wyjątek: w akapicie
+        wielowierszowym `|` w kodzie na wierszu tabeli Markdown dostaje ukośnik, jak w komórce
+        tabeli HTML — inaczej kreska podzieliłaby kod między komórki.
         """
         done: list[str] = []
+        piped: list[int] = []  # pozycje grup kodu z kreską
         line_end = " " if single_line else "\n"
         for is_code, group in groupby(parts, key=lambda part: isinstance(part, _Code)):
             text = "".join(group)
@@ -298,9 +344,16 @@ class _MarkdownBuilder(HTMLParser):
                     # Niedomknięty adres odnośnika wchłonąłby początek kodu.
                     before = _close_link_targets(done[-1])
                     done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
+                if "|" in text:
+                    piped.append(len(done))
                 text = _code_span(text)  # jedno ogrodzenie na całą grupę sąsiadującego kodu
             done.append(text)
-        return "".join(done).strip()
+        result = "".join(done).strip()
+        if single_line or not piped or "\n" not in result:
+            return result  # bez kodu z kreską albo bez nowych wierszy nie ma czego parsować
+        for idx in piped:
+            done[idx] = done[idx].replace("|", "\\|")
+        return _escape_table_code(result, "".join(done).strip())
 
     def _end_code(self, block: bool) -> None:
         if self._code is None:

@@ -310,7 +310,8 @@ Czyszczenie: `text` usuwa znaczniki pozycji `<|ref|>…<|/ref|><|det|>…<|/det|
 adresow obrazow i linkow); `none` zostawia surowy wynik. Kod w backtickach i
 ogrodzonych blokach Markdown zostaje doslowny (np. `kopia <zrodlo> <cel>`), a tryb `html`
 zamienia `<pre>` na blok kodu z zachowaniem wciec. W tabeli, liscie i naglowku kod miesci sie
-w jednym wierszu.
+w jednym wierszu. Kod w tekscie z HTML, ktory moglby zadzialac (tag z atrybutem,
+`<script>`, `<!--`), jest zapisywany jako zwykly tekst o tej samej tresci; bloki kodu bez zmian.
 
 `max_tokens` domyslnie **nie jest wysylany** (limit serwera): wartosc wieksza niz pozwala
 `--max-model-len` serwera konczy sie w vLLM bledem HTTP 400. Uciecie i tak jest wykrywane przez

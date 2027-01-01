@@ -147,3 +147,29 @@ def test_build_epub_rejects_invalid_container(
 
     with pytest.raises(OSError, match="EPUB"):
         build_epub(EpubInput(chapters=(EpubChapter("A", "<p>a</p>"),)), tmp_path / "x.epub")
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "```bash\n# krok\nrm <plik>\n<script>alert(1)</script>\n```",
+        "~~~\n## krok\nrm <plik>\n<script>alert(1)</script>\n~~~",
+        "    # krok\n    rm <plik>\n    <script>alert(1)</script>",
+    ],
+    ids=["ogrodzenie", "tyldy", "wciecie"],
+)
+def test_hash_line_in_code_block_does_not_split_chapter(tmp_path: Path, block: str) -> None:
+    source = from_markdown(
+        f"# Pierwszy\n\nOpis\n\n{block}\n\n# Drugi\n\nKoniec", EpubMetadata(title="Próba")
+    )
+    out = tmp_path / "kod.epub"
+    build_epub(source, out)
+    with zipfile.ZipFile(out) as archive:
+        chapters = [
+            archive.read(name).decode() for name in sorted(archive.namelist()) if "chap" in name
+        ]
+    assert len(chapters) == 2
+    assert "rm &lt;plik&gt;" in chapters[0]
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in chapters[0]
+    assert "<script" not in "".join(chapters)
+    assert "Koniec" in chapters[1]

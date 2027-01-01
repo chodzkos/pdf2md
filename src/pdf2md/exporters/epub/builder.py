@@ -173,8 +173,15 @@ def _split_markdown_chapters(md_text: str, fallback_title: str) -> list[tuple[st
     chapters: list[tuple[str, list[str]]] = []
     current_title = fallback_title
     current_lines: list[str] = []
-    for line in md_text.splitlines():
-        match = _HEADING_RE.match(line)
+    # `#` w bloku kodu to treść (np. komentarz powłoki): podział rozciąłby blok, a jego reszta
+    # stałaby się zwykłym tekstem z działającymi znacznikami HTML.
+    lines = re.split(r"\r\n|\r|\n", md_text)  # te same wiersze, które liczy MarkdownIt
+    code_lines: set[int] = set()
+    for token in MarkdownIt("commonmark", {"html": True}).disable("inline").parse(md_text):
+        if token.type in ("fence", "code_block") and token.map:
+            code_lines.update(range(*token.map))
+    for number, line in enumerate(lines):
+        match = None if number in code_lines else _HEADING_RE.match(line)
         if match:
             if current_lines or chapters:
                 chapters.append((current_title, current_lines))

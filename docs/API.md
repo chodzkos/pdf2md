@@ -123,12 +123,14 @@ Opcje w adresie żądania:
 | `pdf` | PDF z warstwą tekstu. Tylko wejście PDF i opcja `lang` (domyślnie `pol+eng`), bez `engine`. Wymaga `--extra ocr-pdf` i [programów systemowych](USAGE.md#pdf-z-warstwą-tekstu-cli). |
 
 Przy `format=zip` usługa najpierw korzysta z obrazów zapisanych przez silnik. Jeśli nie ma
-żadnego do spakowania, a wejściem jest PDF, usługa wyciąga osadzone obrazy tak jak
-`convert --extract-images` i dopisuje względne odnośniki do kopii Markdownu w archiwum.
-Osobny wynik `?format=md` pozostaje bez zmian. Usługa pomija przy wyciąganiu obrazy
-zajmujące co najmniej 90% powierzchni strony (skany) i obrazy mniejsze niż 100 pikseli
-w którymkolwiek wymiarze. Serwer zachowuje przezroczystość ilustracji z osobnej maski PDF
-(także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko `document.md`.
+żadnego do spakowania, a wejściem jest PDF, usługa wyciąga obrazy narysowane na stronach,
+także inline, i dopisuje względne odnośniki do kopii Markdownu w archiwum.
+Osobny wynik `?format=md` pozostaje bez zmian. Usługa ocenia każde umieszczenie obrazu
+osobno: pomija te, które zajmują co najmniej 90% powierzchni strony (skany), oraz obrazy
+mniejsze niż 100 pikseli w którymkolwiek wymiarze. Obraz użyty jako skan strony i jako
+mniejsza rycina trafia do archiwum raz. Serwer zachowuje przezroczystość ilustracji
+z osobnej maski PDF (także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko
+`document.md`.
 
 Jeśli wyciąganie obrazów się nie uda (np. na serwerze brakuje PyMuPDF), zadanie nadal
 kończy się stanem `done`. Można pobrać tekst, a w `warnings` pojawia się komunikat

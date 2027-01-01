@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -75,8 +76,10 @@ def extract_pdf_images(
     """Wyciąga obrazy z PDF do PNG, pomijając elementy mniejsze niż `min_size` x `min_size`.
 
     Z ``skip_page_scans`` zapisywane są tylko obrazy rzeczywiście umieszczone na stronie
-    jako ilustracja mniejsza niż cała strona. Pomijane są skany całych stron oraz zasoby
-    nieużyte na danej stronie (np. ze wspólnej listy zasobów kilku stron).
+    jako ilustracja mniejsza niż cała strona, także obrazy inline (bez XObject) — jeden PNG
+    na każde takie umieszczenie. Pomijane są skany całych stron oraz zasoby nieużyte na danej
+    stronie (np. ze wspólnej listy zasobów kilku stron). Brak danych kwalifikującego się
+    obrazu przerywa ekstrakcję.
 
     Z ``preserve_appearance`` zapisywany obraz wygląda jak w PDF-ie: obraz z osobną maską PDF
     dostaje ją jako kanał alfa (także półprzezroczystość), a obraz CMYK jest przeliczany na
@@ -104,44 +107,18 @@ def extract_pdf_images(
     doc = pymupdf.open(str(pdf_path))
     try:
         for page_number, page in enumerate(doc, start=1):
-            saved_on_page = 0
-            for image in page.get_images(full=True):
-                xref = int(image[0])
-                if skip_page_scans and not _placed_as_illustration(page, xref):
-                    continue
-                info = doc.extract_image(xref)
-                width = int(info.get("width") or image[2])
-                height = int(info.get("height") or image[3])
-                if width < min_size or height < min_size:
-                    continue
-
-                image_bytes = info.get("image")
-                if not isinstance(image_bytes, bytes):
-                    continue
-                if preserve_appearance and info.get("colorspace") == 4:  # CMYK
-                    image_bytes = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.Pixmap(doc, xref)).tobytes(
-                        "png"
-                    )
-
-                mask_bytes: bytes | None = None
-                mask_xref = int(image[1]) if preserve_appearance else 0
-                if mask_xref > 0:
-                    mask_info = doc.extract_image(mask_xref)
-                    mask_bytes = mask_info.get("image") if isinstance(mask_info, dict) else None
-                    if not isinstance(mask_bytes, bytes):
-                        raise ValueError("Brak danych maski obrazu PDF.")
-
-                saved_on_page += 1
+            images = (
+                _placed_illustrations(pymupdf, page, min_size, preserve_appearance)
+                if skip_page_scans
+                else _resource_images(pymupdf, doc, page, min_size, preserve_appearance)
+            )
+            for index, (image_bytes, mask_bytes, width, height) in enumerate(images, start=1):
                 destination.mkdir(parents=True, exist_ok=True)
-                image_path = destination / f"page{page_number}_img{saved_on_page}.png"
+                image_path = destination / f"page{page_number}_img{index}.png"
                 _save_png(pil_image, image_bytes, image_path, mask_bytes)
                 extracted_images.append(
                     ExtractedImage(
-                        path=image_path,
-                        page=page_number,
-                        index=saved_on_page,
-                        width=width,
-                        height=height,
+                        path=image_path, page=page_number, index=index, width=width, height=height
                     )
                 )
     finally:
@@ -175,15 +152,74 @@ def append_image_references(
 _PAGE_SCAN_COVERAGE = 0.9
 
 
-def _placed_as_illustration(page: Any, xref: int) -> bool:
-    """Czy obraz ma na stronie umieszczenie widoczne, ale mniejsze niż skan całej strony.
+#: Dane jednego obrazu do zapisu: ``(bajty obrazu, bajty maski albo None, szerokość, wysokość)``.
+_ImageData = tuple[bytes, bytes | None, int, int]
 
-    Zasób bez umieszczenia na stronie (np. ze wspólnej listy zasobów) nie jest ilustracją.
-    PyMuPDF podaje położenia obrazów we współrzędnych strony przed obrotem.
+
+def _resource_images(
+    pymupdf: Any, doc: Any, page: Any, min_size: int, preserve_appearance: bool
+) -> Iterator[_ImageData]:
+    """Obrazy XObject z listy zasobów strony (domyślna ścieżka CLI/GUI)."""
+    for image in page.get_images(full=True):
+        xref, mask_xref = int(image[0]), int(image[1])
+        info = doc.extract_image(xref)
+        width = int(info.get("width") or image[2])
+        height = int(info.get("height") or image[3])
+        image_bytes = info.get("image")
+        if width < min_size or height < min_size or not isinstance(image_bytes, bytes):
+            continue
+        mask_bytes = None
+        if preserve_appearance:
+            if info.get("colorspace") == 4:  # CMYK
+                pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.Pixmap(doc, xref))
+                image_bytes = pixmap.tobytes("png")
+            if mask_xref > 0:
+                mask_bytes = (doc.extract_image(mask_xref) or {}).get("image")
+                if not isinstance(mask_bytes, bytes):
+                    raise ValueError("Brak danych maski obrazu PDF.")
+        yield image_bytes, mask_bytes, width, height
+
+
+def _placed_illustrations(
+    pymupdf: Any, page: Any, min_size: int, preserve_appearance: bool
+) -> Iterator[_ImageData]:
+    """Obrazy narysowane na stronie jako ilustracja: widoczne, ale mniejsze niż skan strony.
+
+    Każde umieszczenie (XObject albo obraz inline) jest oceniane i zwracane osobno, w kolejności
+    rysowania, z danymi własnego bloku obrazu — dwa obrazy o tych samych pikselach i różnych
+    maskach to dwie ilustracje. Zasób bez umieszczenia na stronie (np. ze wspólnej listy
+    zasobów) nie jest ilustracją. PyMuPDF podaje położenia we współrzędnych strony przed obrotem.
     """
+    textpage = page.get_textpage(flags=pymupdf.TEXT_PRESERVE_IMAGES, clip=pymupdf.INFINITE_RECT())
     frame = page.rect * page.derotation_matrix
     threshold = _PAGE_SCAN_COVERAGE * frame.get_area()
-    return any(0 < (rect & frame).get_area() < threshold for rect in page.get_image_rects(xref))
+    blocks: dict[int, Any] | None = None
+    for item in textpage.extractIMGINFO():
+        width, height = int(item["width"]), int(item["height"])
+        if width < min_size or height < min_size:
+            continue
+        if not 0 < (pymupdf.Rect(item["bbox"]) & frame).get_area() < threshold:
+            continue
+        if blocks is None:  # bajty obrazów czytane raz, dopiero gdy strona ma ilustrację
+            blocks = {
+                int(block["number"]): block
+                for block in textpage.extractDICT()["blocks"]
+                if block.get("type") == 1
+            }
+        block = blocks.get(int(item["number"])) or {}
+        image_bytes = block.get("image")
+        if not isinstance(image_bytes, bytes | bytearray):
+            raise ValueError("Brak danych obrazu PDF.")
+        mask_bytes = None
+        if preserve_appearance:
+            mask_bytes = block.get("mask")
+            if item.get("has-mask") and not isinstance(mask_bytes, bytes | bytearray):
+                raise ValueError("Brak danych maski obrazu PDF.")
+            if block.get("colorspace") == 4:  # CMYK
+                pixmap = pymupdf.Pixmap(image_bytes)
+                if pixmap.n - pixmap.alpha == 4:  # PNG z bloku bywa już RGB
+                    image_bytes = pymupdf.Pixmap(pymupdf.csRGB, pixmap).tobytes("png")
+        yield bytes(image_bytes), mask_bytes, width, height
 
 
 def _save_png(

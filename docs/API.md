@@ -127,7 +127,8 @@ Przy `format=zip` usługa najpierw korzysta z obrazów zapisanych przez silnik. 
 `convert --extract-images` i dopisuje względne odnośniki do kopii Markdownu w archiwum.
 Osobny wynik `?format=md` pozostaje bez zmian. Usługa pomija przy wyciąganiu obrazy
 zajmujące co najmniej 90% powierzchni strony (skany) i obrazy mniejsze niż 100 pikseli
-w którymkolwiek wymiarze. Gdy nie ma ilustracji, ZIP zawiera tylko `document.md`.
+w którymkolwiek wymiarze. Serwer zachowuje przezroczystość ilustracji z osobnej maski PDF
+(także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko `document.md`.
 
 Jeśli wyciąganie obrazów się nie uda (np. na serwerze brakuje PyMuPDF), zadanie nadal
 kończy się stanem `done`. Można pobrać tekst, a w `warnings` pojawia się komunikat

@@ -186,7 +186,9 @@ class ResultRunner:
         def extracted(stage: Path) -> list[tuple[Path, str]]:
             """Markdown z odnośnikami i ilustracje PDF-a zapisane w ``stage``."""
             copy = stage / document.name
-            images = extract_pdf_images(input_path, image_output_dir(copy), skip_page_scans=True)
+            images = extract_pdf_images(
+                input_path, image_output_dir(copy), skip_page_scans=True, preserve_masks=True
+            )
             if not images:
                 return members
             packed = [(copy, copy.name)]

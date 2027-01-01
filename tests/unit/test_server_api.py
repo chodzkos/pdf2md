@@ -374,6 +374,72 @@ def test_zip_z_pdf_o_wspolnych_resources_ma_ilustracje_tylko_ze_strony_z_obrazem
     assert "![](<document_images/page2_img1.png>)" in markdown
 
 
+def _masked_picture_pdf() -> tuple[bytes, int]:
+    """PDF z czarnym rysunkiem na przezroczystym tle (PNG RGBA) i xref jego osobnej maski."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    figure = pil_image.new("RGBA", (140, 120), (0, 0, 0, 0))  # tło: czerń o alfie 0
+    figure.paste((0, 0, 0, 255), (30, 30, 110, 90))
+    figure.putpixel((5, 5), (0, 0, 0, 128))
+    png = io.BytesIO()
+    figure.save(png, format="PNG")
+    doc = pymupdf.open()
+    page = doc.new_page(width=210, height=297)
+    page.insert_text((20, 40), "Tekst obok ryciny")
+    page.insert_image(pymupdf.Rect(20, 60, 160, 180), stream=png.getvalue())
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    with pymupdf.open(stream=content, filetype="pdf") as saved:
+        ((_, smask, width, height, *_rest),) = saved.get_page_images(0)
+    assert smask > 0 and (width, height) == (140, 120)  # przezroczystość w osobnej masce
+    return content, int(smask)
+
+
+def test_zip_z_pdf_z_ilustracja_z_maska_zachowuje_przezroczystosc(
+    service: Service, client: Client
+) -> None:
+    """Bez maski (smask) przezroczyste tło staje się czarne i zlewa się z rysunkiem."""
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    content, _ = _masked_picture_pdf()
+
+    state = _zip_job(service, client, content)
+
+    assert state["names"] == ["document.md", "document_images/page1_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.count("![](") == 1
+    assert markdown.rstrip().endswith("![](<document_images/page1_img1.png>)")
+    with pil_image.open(io.BytesIO(state["files"]["document_images/page1_img1.png"])) as image:
+        assert image.format == "PNG" and image.size == (140, 120)
+        pixels = image.convert("RGBA")
+    assert pixels.getpixel((0, 0))[3] == 0 and pixels.getpixel((120, 100))[3] == 0  # tło
+    assert pixels.getpixel((30, 30)) == pixels.getpixel((70, 60)) == (0, 0, 0, 255)  # rysunek
+    assert pixels.getpixel((109, 89)) == (0, 0, 0, 255)
+    assert pixels.getpixel((5, 5)) == (0, 0, 0, 128)  # alfa pośrednia bez zmian
+
+
+def test_zip_po_bledzie_ekstrakcji_maski_ma_oryginalny_tekst_i_ostrzezenie(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    content, smask = _masked_picture_pdf()
+    extract_image = pymupdf.Document.extract_image
+
+    def broken(self: Any, xref: int, *args: Any, **kwargs: Any) -> Any:
+        if xref == smask:
+            raise RuntimeError("uszkodzona maska")
+        return extract_image(self, xref, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Document, "extract_image", broken)
+    state = _zip_job(service, client, content)
+
+    # Obraz bez maski byłby czarnym prostokątem — lepiej brak ilustracji i ostrzeżenie.
+    assert state["error"] is None and state["warnings"] == [IMAGE_WARNING]
+    assert state["names"] == ["document.md"]
+    assert state["files"]["document.md"] == ORIGINAL_MD
+    assert state["left"] == ["document.md", "document.zip"]
+
+
 def test_zip_z_pdf_bez_obrazow_i_z_samymi_skanami_stron_ma_sam_markdown(
     service: Service, client: Client, tmp_path: Path
 ) -> None:

@@ -70,12 +70,16 @@ def extract_pdf_images(
     *,
     min_size: int = 100,
     skip_page_scans: bool = False,
+    preserve_masks: bool = False,
 ) -> list[ExtractedImage]:
     """Wyciąga obrazy z PDF do PNG, pomijając elementy mniejsze niż `min_size` x `min_size`.
 
     Z ``skip_page_scans`` zapisywane są tylko obrazy rzeczywiście umieszczone na stronie
     jako ilustracja mniejsza niż cała strona. Pomijane są skany całych stron oraz zasoby
     nieużyte na danej stronie (np. ze wspólnej listy zasobów kilku stron).
+
+    Z ``preserve_masks`` zapisywany obraz z osobną maską PDF dostaje ją jako kanał alfa
+    (także półprzezroczystość). Błąd odczytu maski albo brak jej danych przerywa ekstrakcję.
 
     Importy PyMuPDF i Pillow są leniwe, żeby moduł CLI/core nadal importował się bez ciężkich
     zależności zainstalowanych w środowisku.
@@ -113,10 +117,18 @@ def extract_pdf_images(
                 if not isinstance(image_bytes, bytes):
                     continue
 
+                mask_bytes: bytes | None = None
+                mask_xref = int(image[1]) if preserve_masks else 0
+                if mask_xref > 0:
+                    mask_info = doc.extract_image(mask_xref)
+                    mask_bytes = mask_info.get("image") if isinstance(mask_info, dict) else None
+                    if not isinstance(mask_bytes, bytes):
+                        raise ValueError("Brak danych maski obrazu PDF.")
+
                 saved_on_page += 1
                 destination.mkdir(parents=True, exist_ok=True)
                 image_path = destination / f"page{page_number}_img{saved_on_page}.png"
-                _save_png(pil_image, image_bytes, image_path)
+                _save_png(pil_image, image_bytes, image_path, mask_bytes)
                 extracted_images.append(
                     ExtractedImage(
                         path=image_path,
@@ -168,11 +180,16 @@ def _placed_as_illustration(page: Any, xref: int) -> bool:
     return any(0 < (rect & frame).get_area() < threshold for rect in page.get_image_rects(xref))
 
 
-def _save_png(pil_image: Any, image_bytes: bytes, image_path: Path) -> None:
+def _save_png(
+    pil_image: Any, image_bytes: bytes, image_path: Path, mask_bytes: bytes | None = None
+) -> None:
     with pil_image.open(BytesIO(image_bytes)) as image:
         mode = "RGBA" if image.mode in {"RGBA", "LA"} or "transparency" in image.info else "RGB"
         converted = image.convert(mode)
         try:
+            if mask_bytes is not None:
+                with pil_image.open(BytesIO(mask_bytes)) as mask:
+                    converted.putalpha(mask.convert("L"))
             converted.save(image_path, format="PNG")
         finally:
             converted.close()

@@ -149,7 +149,9 @@ def test_forms_cli_writes_output_file(cli_env: Path) -> None:
 
 def _symlink(link: Path, target: str) -> None:
     try:
-        link.symlink_to(target)
+        # Path(target): Windows zapisuje względny cel dosłownie, więc "nowy/cel.csv"
+        # musi trafić do dowiązania z natywnym separatorem.
+        link.symlink_to(Path(target))
     except (OSError, NotImplementedError):  # Windows bez uprawnień do dowiązań
         pytest.skip("brak uprawnień lub obsługi dowiązań symbolicznych")
 
@@ -200,6 +202,7 @@ def test_forms_cli_writes_through_relative_symlink(cli_env: Path, target: str) -
     assert result.exit_code == 0, result.output
     assert "Zapisano" in result.output
     assert link.is_symlink()
+    assert link.samefile(real)
     expected = to_csv([FormField("imie", "Jan", "text")]).replace("\n", os.linesep)
     assert real.read_bytes() == expected.encode("utf-8")
 

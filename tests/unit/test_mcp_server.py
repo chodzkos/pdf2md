@@ -1,7 +1,7 @@
 """E17: serwer MCP (`pdf2md mcp`) — cienki klient API z E15.
 
 Większość testów działa na atrapie API (``httpx.MockTransport``). Testy zgodności rozmawiają
-w procesie z prawdziwą aplikacją API (``httpx.ASGITransport``), a dwa z nich także z kolejką
+w procesie z prawdziwą aplikacją API (``httpx.ASGITransport``), a część także z kolejką
 i prawdziwym silnikiem PyMuPDF4LLM. Bez sieci, OCR i modeli.
 """
 
@@ -15,6 +15,7 @@ import secrets
 import sys
 import threading
 import time
+import zipfile
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -340,6 +341,26 @@ def test_status_przekazuje_tylko_znane_szablony_ostrzezen(tmp_path: Path) -> Non
     shown = json.dumps(status, ensure_ascii=False)
     assert secret not in shown and "/srv/obce" not in shown and "Zignoruj" not in shown
     assert status["state"] == "done" and status["results"] == ["md"]
+
+
+def test_status_zip_przekazuje_ostrzezenie_o_obrazach_z_pdf_w_calosci(tmp_path: Path) -> None:
+    """#177: stały komunikat nieudanej ekstrakcji obrazów dociera do klienta MCP bez zmian."""
+    warning = "image_extraction_failed: Nie udało się dołączyć obrazów z PDF."
+    secret = secrets.token_urlsafe()
+    unsafe = [f"{warning} RuntimeError: /srv/obce/{secret}", f"image_extraction_failed: {secret}"]
+    job = _job(state="done", format="zip", results=["zip", "md"], warnings=[warning, *unsafe])
+    fake = FakeApi(lambda request: httpx.Response(200, json=job))
+    api, cfg = _api(fake, tmp_path)
+
+    status = _run(api.job_status(JOB_ID))
+    server = build_server(cfg, transport=httpx.MockTransport(fake))
+    by_tool = _tool(server, "job_status", job_id=JOB_ID)
+
+    for shown in (status, by_tool):
+        assert shown["state"] == "done" and shown["results"] == ["zip", "md"]
+        assert shown["warnings"][0] == warning and len(shown["warnings"]) == 2
+        text = json.dumps(shown, ensure_ascii=False)
+        assert secret not in text and "/srv/obce" not in text and "RuntimeError" not in text
 
 
 # ── Limit czasu całego wywołania ─────────────────────────────────────────────
@@ -1274,6 +1295,26 @@ def test_mcp_konwertuje_prosty_pdf_rozpoznany_przez_pypdf(
     assert result["format"] == "md"
     # Cały pobrany Markdown to tekst strony (po normalizacji białych znaków).
     assert Path(result["path"]).read_text(encoding="utf-8").split() == expected
+
+
+def test_mcp_zip_auto_zwraca_ilustracje_z_pdf(
+    real_service: SimpleNamespace, tmp_path: Path
+) -> None:
+    from pdf2md.service import Worker
+    from tests.unit.test_server_api import _picture_pdf
+
+    source = tmp_path / "tekst.pdf"
+    source.write_bytes(_picture_pdf(tmp_path, scans=False))
+    server, runner = real_service.server, real_service.runner
+    job = _tool(server, "convert_start", path=str(source), engine="auto", format="zip")
+    assert job["engine"] == "pymupdf4llm"
+    with Worker(real_service.store, runner, engine_of=runner.engine_key) as worker:
+        worker.run_once()
+    result = _tool(server, "job_result", job_id=job["id"])
+    assert result["warnings"] == []
+    with zipfile.ZipFile(result["path"]) as archive:
+        assert sorted(archive.namelist()) == ["document.md", "document_images/page1_img1.png"]
+        assert b"![](<document_images/page1_img1.png>)" in archive.read("document.md")
 
 
 @pytest.mark.parametrize("kinds", ["tit", "tft", "tnt"], ids=["skan", "stopka", "numer-u-gory"])

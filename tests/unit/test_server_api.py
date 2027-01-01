@@ -15,7 +15,8 @@ import sqlite3
 import stat
 import threading
 import zipfile
-from collections.abc import Iterable, Iterator
+import zlib
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -279,6 +280,613 @@ def test_zip_zawiera_tylko_markdown_i_obrazy_o_bezpiecznych_nazwach(
         assert archive.read("images/p1.png") == PNG
         assert all(stat.S_ISREG(info.external_attr >> 16) for info in archive.infolist())
     assert client.get(f"/api/jobs/{job_id}/result?format=md").text.startswith("# Tytuł")
+
+
+IMAGE_WARNING = "image_extraction_failed: Nie udało się dołączyć obrazów z PDF."
+IMAGE_LINK = "![](<document_images/page3_img1.png>)"
+ORIGINAL_MD = "# Tytuł\n\nZażółć\n".replace("\n", os.linesep).encode("utf-8")
+
+
+def _picture_pdf(tmp_path: Path, *, scans: bool = True, picture: bool = True) -> bytes:
+    """PDF: skan całej strony, skan na stronie obróconej i strona z tekstem oraz ilustracją."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    scan, figure = tmp_path / "skan.png", tmp_path / "rycina.png"
+    pil_image.new("RGB", (210, 297), "white").save(scan)
+    pil_image.new("RGB", (140, 120), "red").save(figure)
+    doc = pymupdf.open()
+    if scans:
+        for rotation in (0, 90):
+            page = doc.new_page(width=210, height=297)
+            page.insert_image(page.rect, filename=str(scan))
+            page.set_rotation(rotation)
+    page = doc.new_page(width=210, height=297)
+    if scans and picture:  # Skan i mniejsza ilustracja na tej samej stronie.
+        page.insert_image(page.rect, filename=str(scan))
+    page.insert_text((20, 40), "Tekst obok ryciny")
+    if picture:
+        page.insert_image(pymupdf.Rect(20, 60, 160, 180), filename=str(figure))
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    assert len(content) < LIMIT
+    return content
+
+
+def _zip_job(service: Service, client: Client, content: bytes, query: str = "") -> dict[str, Any]:
+    """Wykonuje zadanie ZIP; zwraca stan zadania z polami ``names`` i ``files`` archiwum."""
+    job_id = _submit(client, f"?format=zip{query}", content)
+    service.worker.run_once()
+    response = client.get(f"/api/jobs/{job_id}")
+    state: dict[str, Any] = response.json()
+    assert state["state"] == "done" and state["results"] == ["zip", "md"], state
+    result = client.get(f"/api/jobs/{job_id}/result")
+    assert result.status_code == 200 and result.headers["content-type"] == MIME["zip"]
+    with zipfile.ZipFile(io.BytesIO(result.content)) as archive:
+        assert all(stat.S_ISREG(info.external_attr >> 16) for info in archive.infolist())
+        state["names"] = sorted(archive.namelist())
+        state["files"] = {name: archive.read(name) for name in archive.namelist()}
+    job_dir = service.job_dir(job_id)
+    state["left"] = sorted(p.relative_to(job_dir).as_posix() for p in job_dir.rglob("*"))
+    state["text"] = response.text
+    return state
+
+
+def test_zip_z_pdf_z_ilustracja_ma_dzialajacy_link_i_obraz_bez_skanow_stron(
+    service: Service, client: Client, tmp_path: Path
+) -> None:
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    state = _zip_job(service, client, _picture_pdf(tmp_path / "pdf"))
+
+    # Skany całych stron (w tym obrócona 2) pominięte, ilustracja ze strony 3 zostaje.
+    assert state["names"] == ["document.md", "document_images/page3_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.startswith("# Tytuł\n\nZażółć\n") and markdown.count("![](") == 1
+    assert markdown.rstrip().endswith(IMAGE_LINK)
+    assert client.get(f"/api/jobs/{state['id']}/result?format=md").content == ORIGINAL_MD
+    with pil_image.open(io.BytesIO(state["files"]["document_images/page3_img1.png"])) as image:
+        assert image.format == "PNG" and image.size == (140, 120)
+    # W katalogu zadania zostaje tylko wynik; pliki pośrednie ekstrakcji znikają.
+    assert state["left"] == ["document.md", "document.zip"]
+
+
+def test_zip_z_pdf_o_wspolnych_resources_ma_ilustracje_tylko_ze_strony_z_obrazem(
+    service: Service, client: Client
+) -> None:
+    """Obraz widoczny w Resources obu stron, ale narysowany tylko na stronie 2."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    figure = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 140, 120))
+    figure.set_rect(figure.irect, (255, 0, 0))
+    doc = pymupdf.open()
+    for number in (1, 2):
+        doc.new_page(width=210, height=297).insert_text((20, 40), f"Tekst strony {number}")
+    doc[1].insert_image(pymupdf.Rect(20, 60, 160, 180), pixmap=figure)
+    doc.xref_set_key(doc[0].xref, "Resources", doc.xref_get_key(doc[1].xref, "Resources")[1])
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+
+    state = _zip_job(service, client, content)
+
+    assert state["names"] == ["document.md", "document_images/page2_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.count("![](") == 1
+    assert "![](<document_images/page2_img1.png>)" in markdown
+
+
+def _masked_picture_pdf() -> bytes:
+    """PDF z czarnym rysunkiem na przezroczystym tle (PNG RGBA) — alfa w osobnej masce PDF."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    figure = pil_image.new("RGBA", (140, 120), (0, 0, 0, 0))  # tło: czerń o alfie 0
+    figure.paste((0, 0, 0, 255), (30, 30, 110, 90))
+    figure.putpixel((5, 5), (0, 0, 0, 128))
+    png = io.BytesIO()
+    figure.save(png, format="PNG")
+    doc = pymupdf.open()
+    page = doc.new_page(width=210, height=297)
+    page.insert_text((20, 40), "Tekst obok ryciny")
+    page.insert_image(pymupdf.Rect(20, 60, 160, 180), stream=png.getvalue())
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    with pymupdf.open(stream=content, filetype="pdf") as saved:
+        ((_, smask, width, height, *_rest),) = saved.get_page_images(0)
+    assert smask > 0 and (width, height) == (140, 120)  # przezroczystość w osobnej masce
+    return content
+
+
+def test_zip_z_pdf_z_ilustracja_z_maska_zachowuje_przezroczystosc(
+    service: Service, client: Client
+) -> None:
+    """Bez maski (smask) przezroczyste tło staje się czarne i zlewa się z rysunkiem."""
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    state = _zip_job(service, client, _masked_picture_pdf())
+
+    assert state["names"] == ["document.md", "document_images/page1_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.count("![](") == 1
+    assert markdown.rstrip().endswith("![](<document_images/page1_img1.png>)")
+    with pil_image.open(io.BytesIO(state["files"]["document_images/page1_img1.png"])) as image:
+        assert image.format == "PNG" and image.size == (140, 120)
+        pixels = image.convert("RGBA")
+    assert pixels.getpixel((0, 0))[3] == 0 and pixels.getpixel((120, 100))[3] == 0  # tło
+    assert pixels.getpixel((30, 30)) == pixels.getpixel((70, 60)) == (0, 0, 0, 255)  # rysunek
+    assert pixels.getpixel((109, 89)) == (0, 0, 0, 255)
+    assert pixels.getpixel((5, 5)) == (0, 0, 0, 128)  # alfa pośrednia bez zmian
+
+
+def test_zip_z_pdf_z_dwoma_obrazami_o_tym_samym_rgb_i_roznych_maskach_ma_oba(
+    service: Service, client: Client, tmp_path: Path
+) -> None:
+    """Identyczne piksele RGB, różne maski: to dwie ilustracje, nie duplikat jednego xref."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    doc = pymupdf.open()
+    page = doc.new_page(width=210, height=297)
+    page.insert_text((20, 30), "Tekst obok rycin")
+    for index, opaque in enumerate([(0, 0, 70, 120), (70, 0, 140, 120)]):  # lewa, prawa połowa
+        figure = pil_image.new("RGBA", (140, 120), (0, 0, 0, 0))
+        figure.paste((0, 0, 0, 255), opaque)
+        path = tmp_path / f"maska{index}.png"
+        figure.save(path)
+        top = 40 + 130 * index
+        page.insert_image(pymupdf.Rect(20, top, 160, top + 120), filename=str(path))
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+
+    state = _zip_job(service, client, content)
+
+    assert state["warnings"] == []
+    names = [name for name in state["names"] if name != "document.md"]
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert len(names) == 2 and markdown.count("![](") == 2, (names, markdown)
+    alphas: set[tuple[int, int]] = set()
+    for name in names:  # kolejność plików dowolna — obrazy rozpoznawane po masce
+        assert name.startswith("document_images/page1_") and name.endswith(".png"), name
+        assert markdown.count(f"![](<{name}>)") == 1, markdown
+        with pil_image.open(io.BytesIO(state["files"][name])) as image:
+            assert image.format == "PNG" and image.size == (140, 120)
+            pixels = image.convert("RGBA")
+        alphas.add((pixels.getpixel((35, 60))[3], pixels.getpixel((105, 60))[3]))
+    assert alphas == {(255, 0), (0, 255)}
+
+
+def test_zip_z_pdf_z_ilustracja_cmyk_zachowuje_kontrast(service: Service, client: Client) -> None:
+    """Naiwna konwersja CMYK→RGB zlewa czerń K z pełnym nadrukiem w jednolitą czerń."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    figure = pil_image.new("CMYK", (160, 120), (0, 0, 0, 255))  # tło: sama czerń K
+    figure.paste((255, 255, 255, 255), (40, 32, 120, 88))  # prostokąt: pełny nadruk CMYK
+    jpeg = io.BytesIO()
+    figure.save(jpeg, format="JPEG", quality=95)
+    points = [(16, 60), (80, 60)]  # tło i środek prostokąta
+    rect = pymupdf.Rect(20, 60, 180, 180)
+    doc = pymupdf.open()
+    page = doc.new_page(width=210, height=297)
+    page.insert_text((20, 40), "Tekst obok ryciny")
+    page.insert_image(rect, stream=jpeg.getvalue())
+    render = page.get_pixmap(clip=rect, colorspace=pymupdf.csRGB, alpha=False)
+    assert (render.width, render.height) == (160, 120)
+    background, ink = (render.pixel(*point) for point in points)
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    assert sum(background) > sum(ink)  # render PDF rozróżnia oba kolory, tło jest jaśniejsze
+
+    state = _zip_job(service, client, content)
+
+    assert state["names"] == ["document.md", "document_images/page1_img1.png"]
+    assert state["warnings"] == []
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.count("![](") == 1
+    assert markdown.rstrip().endswith("![](<document_images/page1_img1.png>)")
+    with pil_image.open(io.BytesIO(state["files"]["document_images/page1_img1.png"])) as image:
+        assert image.format == "PNG" and image.size == (160, 120)
+        pixels = image.convert("RGB")
+    found_background, found_ink = (pixels.getpixel(point) for point in points)
+    assert sum(found_background) > sum(found_ink)  # kontrast zachowany, tło jaśniejsze
+    assert found_background == pytest.approx(background, abs=2)  # kolory jak w renderze PDF
+    assert found_ink == pytest.approx(ink, abs=2)
+
+
+LIGHT, BLUE, GREEN = (240, 240, 240), (0, 0, 255), (0, 160, 0)
+
+
+def _blue_figure(pymupdf: Any, side: int = 128) -> Any:
+    """Kwadratowy raster: niebieski prostokąt w lewym górnym rogu jasnego tła."""
+    figure = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, side, side))
+    figure.set_rect(figure.irect, LIGHT)
+    figure.set_rect(pymupdf.IRect(side // 8, side // 8, side * 5 // 8, side // 2), BLUE)
+    return figure
+
+
+def _inline_picture_pdf(
+    *, side: int = 128, matrix: str = "128 0 0 128 30 30", clip: str = "", xobject: bool = False
+) -> bytes:
+    """Strona 400x400 z tekstem i obrazem inline (BI…EI w strumieniu tekstu, bez XObject).
+
+    ``clip`` ("x y szerokość wysokość") przycina obraz ramką: ``re W n`` przed jego macierzą.
+    """
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    figure = _blue_figure(pymupdf, side)
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((20, 20), "Tekst obok ryciny")
+    xref = page.get_contents()[-1]
+    frame = f"{clip} re W n " if clip else ""
+    header = f"\nq {frame}{matrix} cm BI /W {side} /H {side} /BPC 8 /CS /RGB /F /Fl ID\n".encode()
+    doc.update_stream(
+        xref, doc.xref_stream(xref) + header + zlib.compress(figure.samples) + b"\nEI Q\n"
+    )
+    if xobject:  # Zwykły obraz (XObject) innego koloru obok obrazu inline.
+        other = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 140, 120))
+        other.set_rect(other.irect, GREEN)
+        page.insert_image(pymupdf.Rect(200, 40, 340, 160), pixmap=other)
+    assert len(page.get_images()) == int(xobject)
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    assert len(content) < LIMIT
+    return content
+
+
+def _zip_pictures(state: dict[str, Any]) -> dict[tuple[int, int], Any]:
+    """ZIP bez ostrzeżeń, każdy PNG z dokładnie jednym odnośnikiem; obrazy RGB wg rozmiaru."""
+    pil_image: Any = pytest.importorskip("PIL.Image")
+    assert state["warnings"] == []
+    names = [name for name in state["names"] if name != "document.md"]
+    markdown = state["files"]["document.md"].decode("utf-8")
+    assert markdown.startswith("# Tytuł\n\nZażółć\n")
+    assert markdown.count("![](") == len(names), markdown
+    pictures: dict[tuple[int, int], Any] = {}
+    for name in names:
+        assert name.startswith("document_images/page1_") and name.endswith(".png"), name
+        assert markdown.count(f"![](<{name}>)") == 1, markdown
+        with pil_image.open(io.BytesIO(state["files"][name])) as image:
+            assert image.format == "PNG"
+            pictures[image.size] = image.convert("RGB")
+    assert len(pictures) == len(names)  # w tych testach każdy obraz ma inny rozmiar
+    assert state["left"] == ["document.md", "document.zip"]
+    return pictures
+
+
+def _assert_blue_figure(picture: Any) -> None:
+    assert picture.getpixel((40, 40)) == pytest.approx(BLUE, abs=2)
+    assert picture.getpixel((100, 100)) == pytest.approx(LIGHT, abs=2)
+    assert picture.getpixel((40, 100)) == pytest.approx(LIGHT, abs=2)  # bez odbicia w pionie
+    assert picture.getpixel((100, 40)) == pytest.approx(LIGHT, abs=2)  # ani w poziomie
+
+
+@pytest.mark.parametrize("xobject", [False, True], ids=["inline", "inline+xobject"])
+def test_zip_z_pdf_z_obrazem_inline_ma_ilustracje_i_link(
+    service: Service, client: Client, xobject: bool
+) -> None:
+    """Obraz inline (BI…EI) nie jest XObject-em, a też jest ilustracją strony."""
+    pictures = _zip_pictures(_zip_job(service, client, _inline_picture_pdf(xobject=xobject)))
+
+    expected = [(128, 128), (140, 120)] if xobject else [(128, 128)]
+    assert sorted(pictures) == expected
+    _assert_blue_figure(pictures[(128, 128)])
+    if xobject:  # kolejność plików dowolna — obrazy rozpoznawane po rozmiarze
+        assert pictures[(140, 120)].getpixel((70, 60)) == pytest.approx(GREEN, abs=2)
+
+
+@pytest.mark.parametrize(
+    ("side", "matrix"),
+    [(128, "400 0 0 400 0 0"), (32, "128 0 0 128 30 30")],
+    ids=["skan-strony", "maly-raster"],
+)
+def test_zip_z_pdf_pomija_obraz_inline_bedacy_skanem_strony_lub_malym_rastrem(
+    service: Service, client: Client, side: int, matrix: str
+) -> None:
+    state = _zip_job(service, client, _inline_picture_pdf(side=side, matrix=matrix))
+
+    assert state["names"] == ["document.md"] and state["warnings"] == []
+    assert state["files"]["document.md"] == ORIGINAL_MD
+    assert state["left"] == ["document.md", "document.zip"]
+
+
+@pytest.mark.parametrize(
+    ("matrix", "clip", "kept"),
+    [
+        # Obraz pod kątem 45° bez ramki: pole na stronie, nie prostokąt otaczający.
+        ("195 195 -195 195 200 5", "", True),  # 47,53% strony, bbox 95,06%
+        ("285 285 -285 285 200 -85", "", True),  # po przycięciu 83,47%, pełne pole ponad 100%
+        ("320 320 -320 320 200 -120", "", False),  # po przycięciu 92%
+        ("100 100 -100 100 460 360", "", False),  # na stronę nachodzi tylko bbox
+        # Obraz przycięty ramką (``re W n``): pole widoczne w ramce, nie pole obrazu.
+        ("400 0 0 400 0 0", "100 100 150 150", True),  # obraz 100% strony, w ramce 14,06%
+        ("320 320 -320 320 200 -120", "125 125 150 150", True),  # bez ramki 92% strony
+        ("400 0 0 400 0 0", "20 0 360 400", False),  # w ramce 90% strony: nadal skan
+    ],
+    ids=[
+        "ukosny-pol-strony",
+        "ukosny-przyciety-83",
+        "ukosny-przyciety-92",
+        "ukosny-tylko-bbox",
+        "ramka-osiowy",
+        "ramka-ukosny",
+        "ramka-90",
+    ],
+)
+def test_zip_filtruje_obraz_ukosny_lub_w_ramce_wedlug_pola_widocznego_na_stronie(
+    service: Service, client: Client, matrix: str, clip: str, kept: bool
+) -> None:
+    """Skanem jest obraz, którego widoczna część (na stronie i w ramce) zajmuje 90% strony."""
+    state = _zip_job(service, client, _inline_picture_pdf(matrix=matrix, clip=clip))
+
+    assert state["warnings"] == []
+    if kept:
+        pictures = _zip_pictures(state)
+        assert list(pictures) == [(128, 128)]  # PNG z pikselami oryginału, nie wycinek
+        _assert_blue_figure(pictures[(128, 128)])
+    else:
+        assert state["names"] == ["document.md"]
+        assert state["files"]["document.md"] == ORIGINAL_MD
+        assert state["left"] == ["document.md", "document.zip"]
+    # Odnośnik tylko w archiwum: wynik Markdown zadania pozostaje bez zmian.
+    assert client.get(f"/api/jobs/{state['id']}/result?format=md").content == ORIGINAL_MD
+
+
+@pytest.mark.parametrize("small_first", [False, True], ids=["skan-rycina", "rycina-skan"])
+def test_zip_z_pdf_z_tym_samym_obrazem_jako_skan_i_rycina_ma_jedna_ilustracje(
+    service: Service, client: Client, small_first: bool
+) -> None:
+    """Jeden xref umieszczony na 100% i na 6,25% strony to jedna ilustracja, nie dwie."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((20, 20), "Tekst obok ryciny")
+    rects = [page.rect, pymupdf.Rect(40, 60, 140, 160)]
+    if small_first:
+        rects.reverse()
+    xref = page.insert_image(rects[0], pixmap=_blue_figure(pymupdf))
+    assert page.insert_image(rects[1], xref=xref) == xref
+    assert {int(image[0]) for image in page.get_images()} == {xref}
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+
+    pictures = _zip_pictures(_zip_job(service, client, content))
+
+    assert list(pictures) == [(128, 128)]
+    _assert_blue_figure(pictures[(128, 128)])
+
+
+@pytest.mark.parametrize(
+    ("make_pdf", "key"),
+    [(_masked_picture_pdf, "mask"), (_inline_picture_pdf, "image")],
+    ids=["maska", "obraz-inline"],
+)
+def test_zip_po_bledzie_ekstrakcji_maski_ma_oryginalny_tekst_i_ostrzezenie(
+    service: Service,
+    client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    make_pdf: Callable[[], bytes],
+    key: str,
+) -> None:
+    """Blok obrazu strony bez bajtów maski albo (obraz inline) bez bajtów samego obrazu."""
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    extract_dict = pymupdf.TextPage.extractDICT
+    removed: list[int] = []
+
+    def broken(self: Any, *args: Any, **kwargs: Any) -> Any:
+        result = extract_dict(self, *args, **kwargs)
+        for block in result["blocks"]:
+            if block["type"] == 1 and block.get(key):  # rzeczywisty blok ma te dane
+                block[key] = None
+                removed.append(block["number"])
+        return result
+
+    monkeypatch.setattr(pymupdf.TextPage, "extractDICT", broken)
+    state = _zip_job(service, client, make_pdf())
+
+    # Obraz bez maski byłby czarnym prostokątem — lepiej brak ilustracji i ostrzeżenie;
+    # tak samo przy braku danych samego obrazu.
+    assert len(removed) == 1
+    assert state["error"] is None and state["warnings"] == [IMAGE_WARNING]
+    assert state["names"] == ["document.md"]
+    assert state["files"]["document.md"] == ORIGINAL_MD
+    assert state["left"] == ["document.md", "document.zip"]
+
+
+def test_zip_przy_zbyt_duzych_obrazach_strony_nie_czyta_ich_danych(
+    service: Service, client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Limit liczy każde narysowanie obrazu, także pominiętego skanu, przed odczytem danych."""
+    from pdf2md.core import image_extraction
+
+    content = _picture_pdf(tmp_path / "pdf")
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    with pymupdf.open(stream=content) as doc:
+        textpage = doc[2].get_textpage(flags=pymupdf.TEXT_PRESERVE_IMAGES)
+        total = sum(info["size"] for info in textpage.extractIMGINFO())
+    extract_dict, calls = pymupdf.TextPage.extractDICT, []
+    monkeypatch.setattr(
+        pymupdf.TextPage,
+        "extractDICT",
+        lambda self, *args, **kwargs: calls.append(1) or extract_dict(self, *args, **kwargs),
+    )
+
+    monkeypatch.setattr(image_extraction, "_MAX_PAGE_IMAGE_BYTES", total - 1)
+    state = _zip_job(service, client, content)
+    assert calls == []
+    assert state["names"] == ["document.md"] and state["warnings"] == [IMAGE_WARNING]
+    assert state["files"]["document.md"] == ORIGINAL_MD
+
+    monkeypatch.setattr(image_extraction, "_MAX_PAGE_IMAGE_BYTES", total)
+    state = _zip_job(service, client, content)
+    assert len(calls) == 1
+    assert state["names"] == ["document.md", "document_images/page3_img1.png"]
+
+
+def test_zip_nie_czyta_sciezek_wektorowych(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zwykła ilustracja bez obróconej ramki: lista ścieżek strony nie jest do niczego potrzebna."""
+    from unittest.mock import Mock
+
+    pymupdf: Any = pytest.importorskip("pymupdf")
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=400)
+    page.insert_text((20, 20), "Tekst obok ryciny")
+    page.insert_image(pymupdf.Rect(30, 30, 158, 158), pixmap=_blue_figure(pymupdf))
+    for y in (200, 220, 240):
+        page.draw_line((20, y), (380, y))
+    page.draw_line((20, 260), (380, 380))
+    assert len(page.get_drawings()) == 4  # PDF rzeczywiście ma ścieżki wektorowe
+    content: bytes = doc.tobytes(deflate=True)
+    doc.close()
+    assert len(content) < LIMIT
+
+    traps = {
+        name: Mock(side_effect=AssertionError(f"odczyt ścieżek wektorowych: Page.{name}"))
+        for name in ("get_cdrawings", "get_drawings")
+    }
+    for name, trap in traps.items():
+        monkeypatch.setattr(pymupdf.Page, name, trap)
+
+    state = _zip_job(service, client, content)
+
+    for trap in traps.values():
+        trap.assert_not_called()
+    pictures = _zip_pictures(state)  # bez ostrzeżeń, PNG z dokładnie jednym odnośnikiem
+    assert list(pictures) == [(128, 128)]  # pełny PNG z pikselami oryginału
+    _assert_blue_figure(pictures[(128, 128)])
+
+
+def test_zip_z_pdf_bez_obrazow_i_z_samymi_skanami_stron_ma_sam_markdown(
+    service: Service, client: Client, tmp_path: Path
+) -> None:
+    for content in (
+        _picture_pdf(tmp_path / "tekst", scans=False, picture=False),
+        _picture_pdf(tmp_path / "skan", picture=False),
+    ):
+        state = _zip_job(service, client, content)
+
+        assert state["names"] == ["document.md"] and state["warnings"] == []
+        assert state["files"]["document.md"] == ORIGINAL_MD
+        assert state["left"] == ["document.md", "document.zip"]
+
+
+def test_zip_z_obrazem_silnika_nie_dubluje_ilustracji_z_pdf(
+    service: Service, client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.core.image_extraction import extract_pdf_images
+
+    calls: list[object] = []
+    monkeypatch.setattr(
+        results_module,
+        "extract_pdf_images",
+        lambda *args, **kwargs: calls.append(args) or extract_pdf_images(*args, **kwargs),
+        raising=False,
+    )
+    content = _picture_pdf(tmp_path / "pdf")
+    state = _zip_job(service, client, content, "&engine=docling")
+
+    assert state["names"] == ["document.md", "images/p1.png"] and state["warnings"] == []
+    assert state["files"]["images/p1.png"] == PNG
+    assert "Obrazy z PDF" not in state["files"]["document.md"].decode("utf-8")
+    assert calls == []
+
+    # Pozostałe formaty i wejścia (obraz: atrapa silnika z OCR): bez ekstrakcji.
+    service.engine.supports_ocr = True
+    cases = [("", content), ("?format=zip", PNG)]
+    if results_module.available_formats()["epub"]:
+        cases.append(("?format=epub", content))
+    for query, body in cases:
+        job_id = _submit(client, query, body)
+        service.worker.run_once()
+        job = service.store.get(job_id)
+        assert job is not None and job.state is JobState.DONE, job
+        assert job.warnings == ()
+        assert "Obrazy z PDF" not in (service.job_dir(job_id) / "document.md").read_text("utf-8")
+        assert not list(service.job_dir(job_id).rglob("*.png"))
+    assert calls == []
+
+
+@pytest.mark.parametrize("cause", ["wyjatek", "brak_zaleznosci"])
+def test_zip_po_bledzie_ekstrakcji_ma_oryginalny_tekst_i_stale_ostrzezenie(
+    service: Service, client: Client, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    from pdf2md.core import image_extraction
+
+    secret = secrets.token_urlsafe()
+    if cause == "wyjatek":
+
+        def broken(pdf_path: object, output_dir: Path, **kwargs: object) -> list[object]:
+            Path(output_dir).mkdir(parents=True, exist_ok=True)
+            (Path(output_dir) / "page1_img1.png").write_bytes(PNG[:20])  # plik częściowy
+            raise RuntimeError(f"/srv/obce/{secret}: uszkodzony obraz")
+
+        monkeypatch.setattr(results_module, "extract_pdf_images", broken, raising=False)
+    else:
+        real_import = image_extraction.importlib.import_module
+
+        def no_pymupdf(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name == "pymupdf":
+                raise ModuleNotFoundError(f"No module named 'pymupdf' /srv/obce/{secret}")
+            return real_import(name, *args, **kwargs)
+
+        monkeypatch.setattr(image_extraction.importlib, "import_module", no_pymupdf)
+    _engine_warns(service, monkeypatch, SAFE_WARNINGS[:1])
+    state = _zip_job(service, client, PDF)
+
+    assert state["error"] is None
+    assert state["warnings"] == [SAFE_WARNINGS[0], IMAGE_WARNING]  # komunikat w całości
+    assert state["names"] == ["document.md"]  # bez pliku częściowego
+    assert state["files"]["document.md"] == ORIGINAL_MD  # bez linków
+    assert state["left"] == ["document.md", "document.zip"]
+    for text in (state["text"], client.get("/api/jobs").text):
+        assert secret not in text and "/srv/obce" not in text and "pip install" not in text
+    stored = service.store.get(state["id"])
+    assert stored is not None and stored.warnings == (SAFE_WARNINGS[0], IMAGE_WARNING)
+
+
+def test_zip_nie_pisze_obrazow_ani_nie_czyta_markdown_przez_dowiazania(
+    service: Service, client: Client, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    foreign = tmp_path / "obce"
+    foreign.mkdir()
+    content = _picture_pdf(tmp_path / "pdf")
+    original = ConversionRunner.__call__
+    swap_markdown = False
+
+    def planted(self: ConversionRunner, job: Job, ctx: Any) -> list[Path]:
+        outputs = original(self, job, ctx)
+        if swap_markdown:
+            outputs[0].unlink()
+            linked = _symlink(outputs[0], service.outside)
+        else:
+            linked = _symlink(outputs[0].parent / "document_images", foreign)
+        if not linked:
+            pytest.skip("brak dowiązań symbolicznych")
+        return outputs
+
+    monkeypatch.setattr(ConversionRunner, "__call__", planted)
+
+    # Nazwa katalogu obrazów zajęta przez dowiązanie poza katalog zadania.
+    state = _zip_job(service, client, content)
+    assert state["names"] == ["document.md", "document_images/page3_img1.png"]
+    assert IMAGE_LINK in state["files"]["document.md"].decode("utf-8")
+    assert list(foreign.iterdir()) == []  # nic nie zapisano przez dowiązanie
+
+    # Markdown podmieniony na dowiązanie: treść jego celu nie trafia do archiwum.
+    swap_markdown = True
+    job_id = _submit(client, "?format=zip", content)
+    service.worker.run_once()
+    for path in service.job_dir(job_id).rglob("*.zip"):
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                assert "poza katalogiem" not in archive.read(name).decode("utf-8", "replace")
+    assert service.outside.read_text(encoding="utf-8") == "poza katalogiem zadania"
+
+
+def test_zip_ostrzezenie_o_obrazach_jest_bezpiecznym_szablonem_tylko_w_calosci() -> None:
+    from pdf2md.service.safe_warnings import GENERIC_WARNING, safe_warnings
+
+    assert safe_warnings([IMAGE_WARNING]) == [IMAGE_WARNING]
+    for unsafe in (f"{IMAGE_WARNING} /srv/obce/plik.pdf", "image_extraction_failed: RuntimeError"):
+        assert safe_warnings([unsafe]) == [GENERIC_WARNING]
 
 
 def test_wydawane_sa_tylko_formaty_wytworzone_dla_zadania(service: Service, client: Client) -> None:

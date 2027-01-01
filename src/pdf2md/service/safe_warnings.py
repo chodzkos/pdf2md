@@ -7,7 +7,8 @@ kodu (``image_pages_without_text:`` itd.) nie wystarcza. Każde inne ostrzeżeni
 stały opis :data:`GENERIC_WARNING`; szczegóły zostają w bazie zadań.
 
 Szablony odpowiadają komunikatom z ``engines/pymupdf4llm_engine.py``, ``core/converter.py``
-(``empty_output_warning``), ``scan/correction.py`` i ``engines/vlm_endpoint_engine.py``. Po
+(``empty_output_warning``), ``scan/correction.py``, ``engines/vlm_endpoint_engine.py``
+i ``server/results.py`` (``IMAGE_EXTRACTION_WARNING``, stały tekst bez treści wyjątku). Po
 zmianie komunikatu w silniku klient zobaczy opis ogólny, dopóki szablon nie zostanie poprawiony.
 
 Moduł korzysta wyłącznie z biblioteki standardowej i katalogu silników.
@@ -38,6 +39,7 @@ _SAFE = tuple(
         r"dostawca LLM zwrócił pustą korektę — zachowano tekst OCR\.",
         rf"(?:{_ENGINE}): {_NUMBER} z {_NUMBER} stron nieudanych \(strony: {_PAGES}\) — "
         r"brak ich treści w wyniku",
+        r"image_extraction_failed: Nie udało się dołączyć obrazów z PDF\.",
     )
 )
 

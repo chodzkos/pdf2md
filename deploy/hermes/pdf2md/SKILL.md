@@ -61,7 +61,7 @@ Markdownu; limit operatora może go wyłączyć całkowicie. Nie obchodź tego o
 | Brak OCR w `auto` | pokaż tylko dozwolone i dostępne silniki z `ocr: true`; nie wybieraj sam |
 | PDF z warstwą tekstu (przeszukiwalny) | `format="pdf"`, wejście PDF, opcjonalnie `lang`, bez `engine` |
 | Książka do czytnika | `format="epub"` (bez ilustracji) |
-| Markdown z obrazami | `format="zip"`: Markdown i obrazy, jeśli silnik je zapisał; bez gwarancji ilustracji |
+| Markdown z obrazami | `format="zip"`: jeśli silnik nie zapisał obrazów do spakowania, usługa wyciąga ilustracje z PDF i dopisuje odnośniki do Markdownu. Pomija przy tym skany całych stron. |
 
 Język OCR: `lang="pol+eng"` (domyślny usługi) albo podany przez użytkownika.
 
@@ -120,6 +120,8 @@ Zanim zgłosisz sukces, sprawdź:
    Przekaż ostrzeżenia użytkownikowi także przy `done`. Przy `image_pages_without_text`
    podaj numery stron i zaproponuj OCR, ale nie ponawiaj konwersji bez zgody. Nawet przy
    pustej liście mały wynik wielostronicowego skanu może świadczyć o brakach OCR.
+   Przy `image_extraction_failed` powiedz, że tekst jest dostępny, ale nie udało się
+   dołączyć obrazów z PDF.
 4. Gdy użytkownik wymaga obrazów, sprawdź lokalnie po nazwach plików w ZIP, czy są w nim
    oczekiwane ilustracje, a gdy znasz ich liczbę — czy są wszystkie. Stan `done`, rozmiar
    i poprawność archiwum nie wystarczają: ZIP może zawierać sam Markdown. Zgłoś braki albo

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -69,8 +70,21 @@ def extract_pdf_images(
     output_dir: str | Path,
     *,
     min_size: int = 100,
+    skip_page_scans: bool = False,
+    preserve_appearance: bool = False,
 ) -> list[ExtractedImage]:
     """Wyciąga obrazy z PDF do PNG, pomijając elementy mniejsze niż `min_size` x `min_size`.
+
+    Z ``skip_page_scans`` zapisywane są tylko obrazy rzeczywiście umieszczone na stronie
+    jako ilustracja mniejsza niż cała strona, także obrazy inline (bez XObject) — jeden PNG
+    na każde takie umieszczenie. Pomijane są skany całych stron oraz zasoby nieużyte na danej
+    stronie (np. ze wspólnej listy zasobów kilku stron). Brak danych kwalifikującego się
+    obrazu przerywa ekstrakcję.
+
+    Z ``preserve_appearance`` zapisywany obraz wygląda jak w PDF-ie: obraz z osobną maską PDF
+    dostaje ją jako kanał alfa (także półprzezroczystość), a obraz CMYK jest przeliczany na
+    RGB przez PyMuPDF, co zachowuje kontrast między czernią K a pełnym nadrukiem. Błąd
+    odczytu maski albo brak jej danych przerywa ekstrakcję.
 
     Importy PyMuPDF i Pillow są leniwe, żeby moduł CLI/core nadal importował się bez ciężkich
     zależności zainstalowanych w środowisku.
@@ -93,30 +107,18 @@ def extract_pdf_images(
     doc = pymupdf.open(str(pdf_path))
     try:
         for page_number, page in enumerate(doc, start=1):
-            saved_on_page = 0
-            for image in page.get_images(full=True):
-                xref = int(image[0])
-                info = doc.extract_image(xref)
-                width = int(info.get("width") or image[2])
-                height = int(info.get("height") or image[3])
-                if width < min_size or height < min_size:
-                    continue
-
-                image_bytes = info.get("image")
-                if not isinstance(image_bytes, bytes):
-                    continue
-
-                saved_on_page += 1
+            images = (
+                _placed_illustrations(pymupdf, page, min_size, preserve_appearance)
+                if skip_page_scans
+                else _resource_images(pymupdf, doc, page, min_size, preserve_appearance)
+            )
+            for index, (image_bytes, mask_bytes, width, height) in enumerate(images, start=1):
                 destination.mkdir(parents=True, exist_ok=True)
-                image_path = destination / f"page{page_number}_img{saved_on_page}.png"
-                _save_png(pil_image, image_bytes, image_path)
+                image_path = destination / f"page{page_number}_img{index}.png"
+                _save_png(pil_image, image_bytes, image_path, mask_bytes)
                 extracted_images.append(
                     ExtractedImage(
-                        path=image_path,
-                        page=page_number,
-                        index=saved_on_page,
-                        width=width,
-                        height=height,
+                        path=image_path, page=page_number, index=index, width=width, height=height
                     )
                 )
     finally:
@@ -146,11 +148,145 @@ def append_image_references(
     return f"{image_section}\n"
 
 
-def _save_png(pil_image: Any, image_bytes: bytes, image_path: Path) -> None:
+#: Jaką część strony musi zakrywać obraz, żeby uznać go za skan całej strony.
+_PAGE_SCAN_COVERAGE = 0.9
+
+#: Najwięcej bajtów obrazów czytanych naraz z jednej strony. Mały PDF może narysować ten sam
+#: obraz tysiące razy, a PyMuPDF podaje dane każdego narysowania osobno.
+_MAX_PAGE_IMAGE_BYTES = 256 * 1024 * 1024
+
+
+#: Dane jednego obrazu do zapisu: ``(bajty obrazu, bajty maski albo None, szerokość, wysokość)``.
+_ImageData = tuple[bytes, bytes | None, int, int]
+
+
+def _resource_images(
+    pymupdf: Any, doc: Any, page: Any, min_size: int, preserve_appearance: bool
+) -> Iterator[_ImageData]:
+    """Obrazy XObject z listy zasobów strony (domyślna ścieżka CLI/GUI)."""
+    for image in page.get_images(full=True):
+        xref, mask_xref = int(image[0]), int(image[1])
+        info = doc.extract_image(xref)
+        width = int(info.get("width") or image[2])
+        height = int(info.get("height") or image[3])
+        image_bytes = info.get("image")
+        if width < min_size or height < min_size or not isinstance(image_bytes, bytes):
+            continue
+        mask_bytes = None
+        if preserve_appearance:
+            if info.get("colorspace") == 4:  # CMYK
+                pixmap = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.Pixmap(doc, xref))
+                image_bytes = pixmap.tobytes("png")
+            if mask_xref > 0:
+                mask_bytes = (doc.extract_image(mask_xref) or {}).get("image")
+                if not isinstance(mask_bytes, bytes):
+                    raise ValueError("Brak danych maski obrazu PDF.")
+        yield image_bytes, mask_bytes, width, height
+
+
+def _placed_illustrations(
+    pymupdf: Any, page: Any, min_size: int, preserve_appearance: bool
+) -> Iterator[_ImageData]:
+    """Obrazy narysowane na stronie jako ilustracja: widoczne, ale mniejsze niż skan strony.
+
+    Każde umieszczenie (XObject albo obraz inline) jest oceniane i zwracane osobno, w kolejności
+    rysowania, z danymi własnego bloku obrazu — dwa obrazy o tych samych pikselach i różnych
+    maskach to dwie ilustracje. Zasób bez umieszczenia na stronie (np. ze wspólnej listy
+    zasobów) nie jest ilustracją. PyMuPDF podaje położenia we współrzędnych strony przed obrotem.
+    Liczy się pole widoczne: w granicach strony i prostokątnej ramki przycinającej PDF
+    (``re W n``) równoległej do osi strony. Dla obrazu ukośnego to pole jego równoległoboku
+    w tych granicach, nie pole prostokąta otaczającego. Ramka obrócona jest przybliżana
+    prostokątem, który ją otacza (tyle podaje PyMuPDF w ``bbox``), więc pole bywa zawyżone
+    i filtr może pominąć widoczną ilustrację jako skan. Zwracane piksele to zawsze pełny
+    raster źródłowy, nie wycinek.
+    """
+    # TEXT_CLIP: PyMuPDF podaje wtedy ``bbox`` obrazu przycięty ramką przycinającą PDF, więc
+    # widoczny obszar znamy bez własnego parsera strumienia i bez czytania ścieżek wektorowych;
+    # ``transform`` i piksele zostają. Dla ramki obróconej ``bbox`` to jej prostokąt otaczający.
+    flags = pymupdf.TEXT_PRESERVE_IMAGES | pymupdf.TEXT_CLIP
+    textpage = page.get_textpage(flags=flags, clip=pymupdf.INFINITE_RECT())
+    frame = page.rect * page.derotation_matrix
+    threshold = _PAGE_SCAN_COVERAGE * frame.get_area()
+    blocks: dict[int, Any] | None = None
+    infos = textpage.extractIMGINFO()
+    page_bytes = sum(int(info["size"]) for info in infos)
+    for item in infos:
+        width, height = int(item["width"]), int(item["height"])
+        if width < min_size or height < min_size:
+            continue
+        visible = pymupdf.Rect(item["bbox"]) & frame  # bbox przycięty ramką PDF i stroną
+        if visible.is_empty:
+            continue
+        a, b, c, d = item["transform"][:4]
+        if b == c == 0 or a == d == 0:  # osiowy: wystarczy prostokąt otaczający
+            area = visible.get_area()
+        else:
+            area = _area_within(item["transform"], visible)
+        if not 0 < area < threshold:
+            continue
+        if blocks is None:  # bajty obrazów czytane raz, dopiero gdy strona ma ilustrację
+            if page_bytes > _MAX_PAGE_IMAGE_BYTES:
+                raise ValueError("Obrazy na stronie PDF są łącznie za duże.")
+            blocks = {
+                int(block["number"]): block
+                for block in textpage.extractDICT()["blocks"]
+                if block.get("type") == 1
+            }
+        block = blocks.get(int(item["number"])) or {}
+        image_bytes = block.get("image")
+        if not isinstance(image_bytes, bytes | bytearray):
+            raise ValueError("Brak danych obrazu PDF.")
+        mask_bytes = None
+        if preserve_appearance:
+            mask_bytes = block.get("mask")
+            if item.get("has-mask") and not isinstance(mask_bytes, bytes | bytearray):
+                raise ValueError("Brak danych maski obrazu PDF.")
+            if block.get("colorspace") == 4:  # CMYK
+                pixmap = pymupdf.Pixmap(image_bytes)
+                if pixmap.n - pixmap.alpha == 4:  # PNG z bloku bywa już RGB
+                    image_bytes = pymupdf.Pixmap(pymupdf.csRGB, pixmap).tobytes("png")
+        yield bytes(image_bytes), mask_bytes, width, height
+
+
+def _area_within(transform: Any, frame: Any) -> float:
+    """Pole części obrazu o macierzy ``transform`` (a, b, c, d, e, f) leżącej w ``frame``.
+
+    Równoległobok obrazu (obraz kwadratu jednostkowego) jest przycinany kolejno do czterech
+    krawędzi osiowego prostokąta ``frame`` (Sutherland-Hodgman); pole wyniku liczy wzór
+    sznurowadłowy.
+    """
+    a, b, c, d, e, f = (float(value) for value in transform)
+    polygon = [(e, f), (a + e, b + f), (a + c + e, b + d + f), (c + e, d + f)]
+    x0, y0, x1, y1 = (float(value) for value in frame)
+    # półpłaszczyzny ``nx * x + ny * y >= bound``
+    edges = ((1.0, 0.0, x0), (-1.0, 0.0, -x1), (0.0, 1.0, y0), (0.0, -1.0, -y1))
+    for nx, ny, bound in edges:
+        clipped: list[tuple[float, float]] = []
+        for start, end in zip(polygon[-1:] + polygon[:-1], polygon, strict=True):
+            before = nx * start[0] + ny * start[1] - bound  # >= 0: po wewnętrznej stronie krawędzi
+            after = nx * end[0] + ny * end[1] - bound
+            if (before >= 0) != (after >= 0):
+                t = before / (before - after)
+                clipped.append(
+                    (start[0] + t * (end[0] - start[0]), start[1] + t * (end[1] - start[1]))
+                )
+            if after >= 0:
+                clipped.append(end)
+        polygon = clipped
+    pairs = zip(polygon[-1:] + polygon[:-1], polygon, strict=True)
+    return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in pairs)) / 2
+
+
+def _save_png(
+    pil_image: Any, image_bytes: bytes, image_path: Path, mask_bytes: bytes | None = None
+) -> None:
     with pil_image.open(BytesIO(image_bytes)) as image:
         mode = "RGBA" if image.mode in {"RGBA", "LA"} or "transparency" in image.info else "RGB"
         converted = image.convert(mode)
         try:
+            if mask_bytes is not None:
+                with pil_image.open(BytesIO(mask_bytes)) as mask:
+                    converted.putalpha(mask.convert("L"))
             converted.save(image_path, format="PNG")
         finally:
             converted.close()

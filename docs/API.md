@@ -118,9 +118,30 @@ Opcje w adresie żądania:
 | Format | Co można pobrać |
 |---|---|
 | `md` | Markdown |
-| `zip` | Markdown wraz z obrazami rastrowymi, jeśli silnik je zapisał; osobno także Markdown. Archiwum pomija dowiązania, pliki ukryte i nietypowe nazwy (dozwolone litery ASCII, cyfry, `_`, kropka, spacja i łącznik; początek od litery, cyfry lub `_`). |
+| `zip` | Markdown wraz z obrazami rastrowymi; osobno także Markdown. Archiwum pomija dowiązania, pliki ukryte i nietypowe nazwy (dozwolone litery ASCII, cyfry, `_`, kropka, spacja i łącznik; początek od litery, cyfry lub `_`). |
 | `epub` | EPUB z tekstu Markdown oraz osobno Markdown. Serwer nie otwiera plików ani adresów wskazanych w tekście, nie osadza ilustracji. Wymaga np. `--extra scan` (natywny eksporter). |
 | `pdf` | PDF z warstwą tekstu. Tylko wejście PDF i opcja `lang` (domyślnie `pol+eng`), bez `engine`. Wymaga `--extra ocr-pdf` i [programów systemowych](USAGE.md#pdf-z-warstwą-tekstu-cli). |
+
+Przy `format=zip` usługa najpierw korzysta z obrazów zapisanych przez silnik. Jeśli nie ma
+żadnego do spakowania, a wejściem jest PDF, usługa wyciąga obrazy narysowane na stronach,
+także inline, i dopisuje względne odnośniki do kopii Markdownu w archiwum.
+Osobny wynik `?format=md` pozostaje bez zmian. Usługa ocenia każde umieszczenie obrazu
+osobno: pomija te, które zajmują co najmniej 90% powierzchni strony (skany), oraz obrazy
+mniejsze niż 100 pikseli w którymkolwiek wymiarze. Dla obrazu obróconego liczy się pole
+samego obrazu w granicach strony, nie jego prostokąt otaczający. Gdy PDF przycina obraz
+prostokątną ramką równoległą do osi strony, liczy się pole widoczne w tej ramce. Dla ramki
+obróconej filtr używa prostokąta, który ją otacza, więc może pominąć widoczną ilustrację.
+PNG w archiwum to zawsze pełny obraz źródłowy, nie wycinek. Obraz użyty jako skan strony
+i jako mniejsza rycina trafia do archiwum raz. Serwer zachowuje przezroczystość ilustracji
+z osobnej maski PDF (także półprzezroczystość). Gdy nie ma ilustracji, ZIP zawiera tylko
+`document.md`.
+
+Wyciąganie obrazów może się nie udać, np. gdy na serwerze brakuje PyMuPDF albo gdy obrazy na
+jednej stronie mają łącznie ponad 256 MiB (suma rozmiarów zgłoszonych przez PyMuPDF, z każdym
+narysowaniem liczonym osobno). Zadanie nadal kończy się wtedy stanem `done` i można pobrać tekst.
+W `warnings` pojawia się komunikat
+`image_extraction_failed: Nie udało się dołączyć obrazów z PDF.` Widać go także w MCP
+w odpowiedziach `job_status` i `job_result`.
 
 | Żądanie | Wynik |
 |---|---|

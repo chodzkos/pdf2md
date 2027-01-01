@@ -64,6 +64,8 @@ MAX_RESULT_BYTES = 2 * 1024 * 1024 * 1024
 _UPLOAD_CHUNK = 1024 * 1024
 #: Część limitu czasu wywołania na lokalną detekcję typu PDF i (równolegle) listę silników.
 _SURVEY_SHARE = 0.6
+#: Część czasu pozostałego po zapisie na odczyt ostrzeżeń, z zapasem na zwrot wyniku.
+_WARNINGS_SHARE = 0.5
 
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 _LANG = re.compile(r"[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*")
@@ -119,6 +121,11 @@ _BAD_RESPONSE = "Nieoczekiwana odpowiedź usługi pdf2md."
 _NO_ENGINE = (
     "Usługa nie ma dostępnego lokalnego silnika dla tego dokumentu (skan lub obraz wymaga "
     "OCR). Sprawdź dostępne silniki w list_engines."
+)
+#: Zastępuje ostrzeżenia w ``job_result``, gdy wynik jest zapisany, a stanu zadania nie da się
+#: odczytać (np. odpowiedź ponad ``MAX_JSON_BYTES``). Stały tekst, bez szczegółów błędu.
+_WARNINGS_UNREADABLE = (
+    "Nie udało się odczytać ostrzeżeń konwersji. Wynik został zapisany, ale może być niepełny."
 )
 _SAVE_FAILED = "Nie można zapisać wyniku. Sprawdź katalog mcp_output_dir i uprawnienia do zapisu."
 #: Rozszerzenie pliku roboczego: niedokończony wynik nie wygląda jak gotowy dokument.
@@ -757,9 +764,25 @@ class PdfApi:
                 handle.close()
         return _job_view(data)
 
+    async def _result_warnings(self, job_id: str, started: float) -> list[str]:
+        """Ostrzeżenia gotowego zadania; gdy stanu nie da się odczytać — stała informacja (#186).
+
+        ``job_status`` zamienia błędy HTTP i odpowiedzi na ``McpError``. Limit całego
+        wywołania i anulowanie działają bez zmian (nie są tu przechwytywane).
+        """
+        left = self.config.timeout - (asyncio.get_running_loop().time() - started)
+        try:
+            async with asyncio.timeout(max(left, 0.0) * _WARNINGS_SHARE):
+                warnings: list[str] = (await self.job_status(job_id))["warnings"]
+                return warnings
+        except (McpError, TimeoutError) as exc:
+            logger.warning("MCP: nie odczytano ostrzeżeń zadania ({})", type(exc).__name__)
+            return [_WARNINGS_UNREADABLE]
+
     async def _job_result(
         self, job_id: str, fmt: str | None, max_chars: int | None
     ) -> dict[str, Any]:
+        started = asyncio.get_running_loop().time()
         _check_job_id(job_id)
         if fmt is not None and fmt not in FORMATS:
             raise McpError(f"Nieznany format wyniku. Dozwolone: {', '.join(FORMATS)}.")
@@ -782,9 +805,6 @@ class PdfApi:
                 got = _MEDIA_FORMATS.get(media)
                 if got is None or (fmt is not None and got != fmt):
                     raise McpError(_BAD_RESPONSE)
-                # Dopiero 200 z /result gwarantuje, że wykonawca zapisał już ostrzeżenia.
-                # Wcześniejszy odczyt mógłby jeszcze zwrócić stan „running” i pustą listę.
-                warnings = (await self._job("GET", job_id, ""))["warnings"]
                 writer.start(f".{got}")
                 async for chunk in response.aiter_bytes():
                     size += len(chunk)
@@ -794,6 +814,9 @@ class PdfApi:
                     if got == "md":
                         preview.feed(chunk)
                 saved = await writer.finish()
+            # Po /result ostrzeżenia są już w bazie. Wolny odczyt stanu nie zabiera
+            # czasu na pobieranie pliku, a anulowanie nadal uruchamia sprzątanie.
+            warnings = await self._result_warnings(job_id, started)
         except BaseException:  # także anulowanie po limicie czasu: wątek usunie plik
             writer.settle(keep=False)
             raise

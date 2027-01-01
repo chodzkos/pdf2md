@@ -2,16 +2,17 @@
 
 ``Job.warnings`` to surowy tekst silnika: może zawierać ścieżki serwera albo treść wyjątku.
 Klient dostaje ostrzeżenie bez zmian tylko wtedy, gdy **w całości** pasuje do jednego ze
-znanych szablonów poniżej — stały tekst, numery stron i nazwa silnika z katalogu. Sam prefiks
-kodu (``image_pages_without_text:`` itd.) nie wystarcza. Każde inne ostrzeżenie zastępuje
-stały opis :data:`GENERIC_WARNING`; szczegóły zostają w bazie zadań.
+znanych szablonów poniżej — stały tekst, numery stron (pojedyncze, zakresy z półpauzą, końcówka
+``… i jeszcze 312 stron``; także dawny zapis każdej strony osobno, dowolnie długi) i nazwa
+silnika z katalogu. Sam prefiks kodu (``image_pages_without_text:`` itd.) nie wystarcza.
+Każde inne ostrzeżenie zastępuje stały opis :data:`GENERIC_WARNING`; szczegóły zostają w bazie.
 
 Szablony odpowiadają komunikatom z ``engines/pymupdf4llm_engine.py``, ``core/converter.py``
 (``empty_output_warning``), ``scan/correction.py``, ``engines/vlm_endpoint_engine.py``
 i ``server/results.py`` (``IMAGE_EXTRACTION_WARNING``, stały tekst bez treści wyjątku). Po
 zmianie komunikatu w silniku klient zobaczy opis ogólny, dopóki szablon nie zostanie poprawiony.
 
-Moduł korzysta wyłącznie z biblioteki standardowej i katalogu silników.
+Moduł korzysta wyłącznie z biblioteki standardowej, katalogu silników i ``core/page_numbers.py``.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import re
 
 from pdf2md.core.engine_catalog import ENGINE_CATALOG
+from pdf2md.core.page_numbers import RANGE_DASH
 
 __all__ = ["GENERIC_WARNING", "safe_warnings"]
 
@@ -26,7 +28,10 @@ __all__ = ["GENERIC_WARNING", "safe_warnings"]
 GENERIC_WARNING = "Konwersja zgłosiła ostrzeżenie. Szczegóły zna operator usługi."
 
 _NUMBER = r"[0-9]{1,7}"
-_PAGES = rf"{_NUMBER}(?:, {_NUMBER})*"
+_RANGE = rf"{_NUMBER}(?:{RANGE_DASH}{_NUMBER})?"
+# Zapis z ``core/page_numbers.py``: numery i zakresy, po limicie znaków liczba pominiętych stron.
+# Obejmuje też starszy zapis z bazy zadań — same numery po przecinku, dowolnie długi.
+_PAGES = rf"{_RANGE}(?:, {_RANGE})*(?: … i jeszcze {_NUMBER} (?:strona|strony|stron))?"
 _ENGINE = "|".join(re.escape(str(item["name"])) for item in ENGINE_CATALOG)
 _SAFE = tuple(
     re.compile(pattern)

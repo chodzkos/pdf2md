@@ -133,7 +133,12 @@ def test_cli_convert_does_not_warn_about_image_page_with_other_text(
 
 @pytest.mark.parametrize(
     ("pages", "expected"),
-    [(None, "strony: 2, 3)"), ([2, 0], "strony: 3)"), (-4, "strony: 2)"), ([0, 3, 4], None)],
+    [
+        (None, "strony: 2–3)"),  # noqa: RUF001 — zakres zapisuje półpauza (#186)
+        ([2, 0], "strony: 3)"),
+        (-4, "strony: 2)"),
+        ([0, 3, 4], None),
+    ],
 )
 def test_image_page_warning_respects_page_selection(
     tmp_path: Path, pages: object, expected: str | None

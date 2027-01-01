@@ -1227,6 +1227,8 @@ SAFE_WARNINGS = [
     "llm_empty_correction: strona o nieznanym numerze: dostawca LLM zwrócił pustą korektę — "
     "zachowano tekst OCR.",
     "VLM Endpoint: 2 z 9 stron nieudanych (strony: 4, 7) — brak ich treści w wyniku",
+    "VLM Endpoint: 315 z 400 stron nieudanych (strony: 2–3, 5 … i jeszcze 312 stron) — "  # noqa: RUF001
+    "brak ich treści w wyniku",
 ]
 
 
@@ -1248,7 +1250,10 @@ def test_zadanie_ma_liste_ostrzezen_takze_pusta(
     quiet = client.post("/api/jobs", content=PDF)
     assert quiet.status_code == 201 and quiet.json()["warnings"] == []
     service.worker.run_once()
-    _engine_warns(service, monkeypatch, SAFE_WARNINGS)
+    # W bazie mogą też pozostać długie listy kolejnych stron zapisane przed #186.
+    legacy = SAFE_WARNINGS[0].replace("2, 14", ", ".join(map(str, range(1, 501))))
+    warnings = [*SAFE_WARNINGS, legacy]
+    _engine_warns(service, monkeypatch, warnings)
     warned = _submit(client)
     service.worker.run_once()
 
@@ -1258,10 +1263,10 @@ def test_zadanie_ma_liste_ostrzezen_takze_pusta(
     state = client.get(f"/api/jobs/{warned}")
     assert state.status_code == 200 and state.json()["state"] == "done"
     assert state.json()["results"] == ["md"] and state.json()["error"] is None
-    assert state.json()["warnings"] == SAFE_WARNINGS  # znane szablony i numery stron bez zmian
+    assert state.json()["warnings"] == warnings  # znane szablony i numery stron bez zmian
     listed = client.get("/api/jobs")
     assert listed.status_code == 200
-    assert [job["warnings"] for job in listed.json()] == [[], SAFE_WARNINGS]
+    assert [job["warnings"] for job in listed.json()] == [[], warnings]
     assert client.get(f"/api/jobs/{warned}/result").status_code == 200
 
 

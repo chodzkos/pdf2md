@@ -51,6 +51,7 @@ from typing import Any
 from loguru import logger
 from packaging.version import InvalidVersion, Version
 
+from pdf2md.core.page_numbers import format_page_numbers
 from pdf2md.detection.pdf_type import is_scan_page_with_only_footer_or_page_number
 from pdf2md.engines.base import ConversionEngine, ConversionResult
 
@@ -256,9 +257,8 @@ class PyMuPDF4LLMEngine(ConversionEngine):
                 if image_pages:
                     message = (
                         f"{IMAGE_PAGES_WITHOUT_TEXT_CODE}: bez OCR nie odczytano tekstu "
-                        "z obrazów (strony: "
-                        f"{', '.join(map(str, image_pages))}). Użyj silnika z OCR albo "
-                        "zainstaluj dodatek ocr-lite."
+                        f"z obrazów (strony: {format_page_numbers(image_pages)}). "
+                        "Użyj silnika z OCR albo zainstaluj dodatek ocr-lite."
                     )
                     logger.warning(f"PyMuPDF4LLM: {message}")
                     warnings.append(message)

@@ -337,6 +337,23 @@ def test_loop_twice_page_failed_never_appended(
     assert "markdown" not in record
 
 
+def test_failed_pages_summary_joins_consecutive_pages_into_range(
+    monkeypatch: pytest.MonkeyPatch, pages: Callable[[int], list[Path]], tmp_path: Path
+) -> None:
+    """#186: ten sam zapis listy stron co w PyMuPDF4LLM; metadane zostają pełną listą."""
+    pages(4)
+    loops = [_completion(SYNTH_LOOP)] * 4  # strony 2 i 3: próba + ponowienie
+    server = FakeServer([_completion(SYNTH_PAGE_1), *loops, _completion(SYNTH_PAGE_3)])
+    engine = _engine(monkeypatch, server)
+
+    result = engine.convert(str(tmp_path / "doc.pdf"), output_dir=str(tmp_path / "work"))
+
+    assert result.metadata["failed_pages"] == [2, 3]
+    pages_text = "strony: 2–3"  # noqa: RUF001 — zakres zapisuje półpauza
+    summary = f"{engine.name}: 2 z 4 stron nieudanych ({pages_text}) — brak ich treści w wyniku"
+    assert summary in result.warnings
+
+
 def test_token_limit_retried_then_success(
     monkeypatch: pytest.MonkeyPatch, pages: Callable[[int], list[Path]], tmp_path: Path
 ) -> None:

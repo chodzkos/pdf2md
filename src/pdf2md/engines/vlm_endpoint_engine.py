@@ -42,6 +42,7 @@ from typing import Any, cast
 from loguru import logger
 
 from pdf2md.core.config import get_settings
+from pdf2md.core.page_numbers import format_page_numbers
 from pdf2md.engines.base import ConversionCancelled, ConversionResult
 from pdf2md.engines.page_guard import (
     PageRejected,
@@ -465,7 +466,7 @@ class VLMEndpointEngine(VLMEngine):
         if failed_pages:
             summary = (
                 f"{self.name}: {len(failed_pages)} z {page_index} stron nieudanych "
-                f"(strony: {', '.join(map(str, failed_pages))}) — brak ich treści w wyniku"
+                f"(strony: {format_page_numbers(failed_pages)}) — brak ich treści w wyniku"
             )
             warnings.append(summary)
         # Treść sprawdzana PRZED złożeniem: strony z samymi białymi znakami nie dokładają

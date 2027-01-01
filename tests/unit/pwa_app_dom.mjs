@@ -300,7 +300,7 @@ const scenarios = {
   // pusta lista i zadanie w toku nie dają listy. Po odświeżeniu karta pokazuje nowy stan.
   async warnings() {
     const texts = [
-      "image_pages_without_text: bez OCR nie odczytano tekstu z obrazów (strony: 2).",
+      "image_pages_without_text: bez OCR nie odczytano tekstu z obrazów (strony: 2–41, 58, 60–61 … i jeszcze 312 stron). Użyj silnika z OCR albo zainstaluj dodatek ocr-lite.",
       '<img src=x onerror="alert(1)"> **nie** [znacznik](javascript:alert(2))',
     ];
     const cards = () =>

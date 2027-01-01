@@ -93,7 +93,13 @@ from pdf2md.core.retired_engines import (
     retired_engine_notice,
     retired_engine_replacement,
 )
-from pdf2md.core.staging import SAME_FILE_MESSAGE, StagedOutput, commit_output, same_file
+from pdf2md.core.staging import (
+    SAME_FILE_MESSAGE,
+    StagedOutput,
+    atomic_write_file,
+    commit_output,
+    same_file,
+)
 from pdf2md.detection.dependencies import check_all
 from pdf2md.detection.hardware import HardwareInfo, detect_hardware, is_compute_cap_too_old
 from pdf2md.detection.pdf_type import detect_pdf_type
@@ -366,15 +372,66 @@ def _resolve_output_paths(
     return {path: path.with_suffix(".md") for path in files}
 
 
-def _reject_output_collisions(output_paths: dict[Path, Path]) -> None:
+def _real_output_target(path: Path) -> Path:
+    """Rzeczywista ścieżka celu zapisu; końcowe nieistniejące nazwy są dozwolone.
+
+    O tym, czy ścieżkę da się przejść, rozstrzyga `stat()`: `realpath` skraca
+    `brak/../cel.md` do `cel.md`, choć system takiej ścieżki nie otworzy. Błąd inny niż
+    brak pliku (pętla, składnik niebędący katalogiem) oraz `..` za brakującą nazwą to `OSError`.
+    """
+    missing: list[str] = []
+    while True:
+        try:
+            path.stat()
+        except FileNotFoundError:
+            if os.path.islink(path):
+                # Zerwane dowiązanie: jeden krok względem jego katalogu.
+                path = path.parent / path.readlink()
+            elif path.name in ("", ".."):
+                raise
+            else:
+                missing.append(path.name)
+                path = path.parent
+        else:
+            return path.resolve(strict=True).joinpath(*reversed(missing))
+
+
+def _resolve_output_symlinks(output_paths: dict[Path, Path]) -> dict[Path, Path]:
+    """Rzeczywiste cele zapisu dla wyników podanych jako dowiązanie symboliczne.
+
+    Zwraca tylko wpisy, w których wynik jest dowiązaniem: zapis idzie do pliku, na który
+    ono wskazuje (także jeszcze nieistniejącego), a samo dowiązanie zostaje.
+    """
+    real_paths: dict[Path, Path] = {}
+    for source, target in output_paths.items():
+        if not os.path.islink(target):
+            continue
+        try:
+            real = _real_output_target(target)
+        except OSError:
+            raise CliUsageError(
+                f"Nie można ustalić pliku wynikowego: {target} to dowiązanie zapętlone albo "
+                "niedostępne. Podaj inną ścieżkę wyjściową.",
+                "usage_error",
+            ) from None
+        if real.exists() and not real.is_file():
+            raise CliUsageError(f"Dowiązanie {target} nie wskazuje zwykłego pliku.", "usage_error")
+        for candidate in output_paths:
+            if same_file(candidate, real):
+                raise CliUsageError(SAME_FILE_MESSAGE.format(path=candidate), "usage_error")
+        real_paths[source] = real
+    return real_paths
+
+
+def _reject_output_collisions(output_paths: dict[Path, Path], real_paths: dict[Path, Path]) -> None:
     """Dwa wejścia nie mogą trafić do jednego pliku wynikowego."""
     if len(output_paths) < 2:
         return
     system = platform.system()
     owners: dict[str, Path] = {}
     for source, target in output_paths.items():
-        # os.replace podmienia ostatni człon, więc rozwijamy dowiązania tylko w katalogu.
-        key = os.path.join(os.path.realpath(target.parent), target.name)
+        # Dla dowiązania porównujemy ten sam cel, który dostanie eksporter.
+        key = str(real_paths[source]) if source in real_paths else os.path.realpath(target)
         # Normalizowany jest tylko klucz porównania; ścieżki zostają dosłowne.
         if system == "Darwin":
             # macOS domyślnie utożsamia wielkość liter i postać Unicode (NFC/NFD).
@@ -958,18 +1015,35 @@ def _export_result(
     output_path: Path,
     epub_backend: str = "pandoc",
     source: Path | None = None,
+    real_path: Path | None = None,
 ) -> Path:
+    """Zapisuje wynik; ``real_path`` to cel dowiązania podanego jako ``output_path``.
+
+    Format wynika z podanej nazwy, zapis (atomowy, obok rzeczywistego pliku) idzie do
+    ``real_path``, a zwracana jest ścieżka podana przez użytkownika. Tytuł EPUB pochodzi
+    z pliku wejściowego (``source``), nie z nazwy wyniku.
+    """
     if output_path.suffix.lower() == ".epub":
-        # Obrazy inline leżą obok wyniku — wskaż katalog źródłowy, żeby temp .md
-        # nie trafił do /tmp i względne referencje ![](obraz.png) się rozwiązały.
-        # Tytuł pochodzi z pliku wejściowego (``source``), nie z nazwy wyniku.
-        return build_epub_exporter(epub_backend).export(
+        export_epub = partial(
+            build_epub_exporter(epub_backend).export,
             markdown,
-            output_path,
             source_dir=output_path.parent,
             title=document_title(source) if source is not None else None,
         )
-    return MarkdownExporter().export(markdown, output_path)
+        if real_path is None:
+            return export_epub(output_path)
+
+        def write_epub(tmp: Path) -> None:
+            # Pandoc i Calibre wybierają format po rozszerzeniu i zapisują w miejscu.
+            epub = tmp.with_suffix(".epub")
+            export_epub(epub)
+            if epub != tmp:
+                epub.replace(tmp)
+
+        atomic_write_file(real_path, write_epub)
+    else:
+        MarkdownExporter().export(markdown, real_path or output_path)
+    return output_path
 
 
 def _detect_os_label() -> str:
@@ -1287,7 +1361,18 @@ def convert(
         _validate_input_formats(input_files)
 
         output_paths = _resolve_output_paths(input_files, output, output_dir)
-        _reject_output_collisions(output_paths)
+        real_output_paths = _resolve_output_symlinks(output_paths)
+        _reject_output_collisions(output_paths, real_output_paths)
+        for source in real_output_paths:
+            # Za dowiązaniem idziemy tylko wtedy, gdy użytkownik sam wskazał je przez -o;
+            # nazwa wyliczona z wejścia nie może wyprowadzić zapisu poza katalog wyników.
+            target = output_paths[source]
+            if not output or target != Path(output):
+                raise CliUsageError(
+                    f"Plik wynikowy {target} jest dowiązaniem symbolicznym. Aby zapisać wynik "
+                    "w pliku, na który wskazuje, podaj to dowiązanie jawnie: -o <plik>.",
+                    "usage_error",
+                )
     except Exception as exc:
         # Ścieżka w komunikacie może zawierać klucz API. Klucze czytamy dopiero tutaj,
         # samym odczytem: bez logs/, bez tworzenia i bez walidacji configu.
@@ -1529,12 +1614,12 @@ def convert(
                         out.print(f"[cyan]Obrazy:[/] wyciągnięto {len(images)}")
                 # Jeden zestaw: obrazy silnika są publikowane tuż przed eksportem (EPUB czyta
                 # je z katalogu wyniku), a błąd eksportu wycofuje publikację.
-                exported_path = commit_output(
-                    staged,
-                    partial(
-                        _export_result, result.markdown, output_path, selected_epub_backend, path
-                    ),
+                export = partial(
+                    _export_result, result.markdown, output_path, selected_epub_backend, path
                 )
+                if path in real_output_paths:
+                    export = partial(export, real_path=real_output_paths[path])
+                exported_path = commit_output(staged, export)
                 _record_history_safely(
                     input_path=path,
                     engine=selected_engine.name,

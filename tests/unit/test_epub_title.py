@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from tests.unit.epub_title_support import SPECIAL, convert_to_epub, pdf_bytes
+from tests.unit.epub_title_support import SPECIAL, assert_epub_title, convert_to_epub, pdf_bytes
 from tests.unit.test_cli import cli_test_env  # noqa: F401 — fixture izolująca config CLI
 
 
@@ -81,6 +82,26 @@ def test_convert_passes_input_title_literally(
 
     assert titles == [SPECIAL, "wejście", "True", "FALSE"]
     assert not [path for path in defaults_files if path.exists()]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="dowiązania w Windows wymagają uprawnień")
+@pytest.mark.usefixtures("cli_test_env")
+def test_convert_through_output_symlink_keeps_input_title(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Zapis przez dowiązanie (#172) też dostaje tytuł wejścia, nie nazwę pliku tymczasowego."""
+    pytest.importorskip("ebooklib")
+    pdf = tmp_path / "wejście.pdf"
+    pdf.write_bytes(pdf_bytes(SPECIAL))
+    target = tmp_path / "publikacja.epub"
+    target.write_bytes(b"STARA")
+    link = tmp_path / "wynik.epub"
+    link.symlink_to(target.name)
+
+    convert_to_epub(monkeypatch, pdf, link, "native")
+
+    assert link.is_symlink()
+    assert_epub_title(target, SPECIAL, "h2")
 
 
 def test_pandoc_export_removes_temp_files_when_pandoc_fails(

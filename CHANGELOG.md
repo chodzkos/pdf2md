@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Maski ilustracji w ZIP-ie z API (#191).** `pdf2md serve` dopasowuje maskę przezroczystości do wymiarów obrazu bez zmiany jego rozdzielczości. Różnica wymiarów nie powoduje już utraty wszystkich ilustracji w archiwum.
+
 - **Krótsze ostrzeżenia o stronach (#186).** `convert`, `scan`, API, aplikacja przeglądarkowa i MCP pokazują zakresy, np. `strony: 2–41, 58, 60–61`. Gdy lista przekracza 200 znaków, jej końcówkę zastępuje liczba pominiętych stron, np. `… i jeszcze 312 stron`. Metadane `failed_pages` pozostają pełne. Filtr nadal rozpoznaje dawne ostrzeżenia z bazy. Jeśli nie da się ich odczytać (np. stan zadania przekracza 1 MiB), `job_result` w MCP zapisuje gotowy plik i informuje o problemie w `warnings`.
 
 - **Bezpieczny zapis pól formularza (#180).** `pdf2md forms -o` zastępuje poprzedni eksport dopiero po zapisaniu całego wyniku. Błąd zapisu, także brak uprawnień do katalogu lub do istniejącego pliku wyjściowego (np. tylko do odczytu), daje komunikat i kod 1 bez śladu stosu. Polecenie zachowuje dowiązanie symboliczne i zapisuje wynik we wskazanym przez nie pliku. Odmawia zastąpienia plików specjalnych, np. potoków FIFO.

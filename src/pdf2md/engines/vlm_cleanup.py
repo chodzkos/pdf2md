@@ -19,9 +19,9 @@ mieścić w jednym wierszu i w jednym elemencie HTML.
 from __future__ import annotations
 
 import re
-from html import escape
+from html import escape, unescape
 from html.parser import HTMLParser
-from itertools import groupby, pairwise
+from itertools import groupby
 
 from markdown_it import MarkdownIt
 
@@ -100,6 +100,8 @@ _NOT_MARKUP_RE = re.compile(_COMMENT_RE.pattern + "|" + _SPAN_RE.pattern)
 _PRE_OR_SPAN_RE = re.compile(r"(?s:<!--.*?-->)|(?is:<pre[ >].*?</pre>)|" + _SPAN_RE.pattern)
 # Granica elementów: zamknięcie i zaraz po nim otwarcie następnego.
 _ELEMENT_EDGE_RE = re.compile(r"</([A-Za-z][\w-]*)\s*>\s*<[A-Za-z]")
+# Tylko ze średnikiem: `?a=1&copy=2` w poleceniu to nie encja.
+_ENTITY_RE = re.compile(r"&(?:#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
 _CODE_TAG = "pdf2md-kod"
 _LANG_RE = re.compile(r"[\w+#.-]{1,30}")
 
@@ -159,13 +161,17 @@ def _mark_span(match: re.Match[str]) -> str:
         return match[0]
     # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Samotne
     # zamknięcie tagu (`echo '</div>'`) granicą nie jest — dopiero z otwarciem kolejnego elementu.
-    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija.
+    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija; kodem jest też
+    # samo `<!--` na końcu, bo niczego ukrytego nie odsłania.
     code = _COMMENT_RE.sub("", match[2])
     edge = _ELEMENT_EDGE_RE.search(code)
-    before = code[: edge.start()] if edge else ""
-    if "<!--" in code or (edge and before.strip() and f"<{edge[1]}" not in before):
+    if "<!--" in code.rstrip().removesuffix("<!--") or (
+        edge and f"<{edge[1]}" not in code[: edge.start()]
+    ):
         return match[0]
-    return f"<{_CODE_TAG}>{escape(match[2])}</{_CODE_TAG}>"
+    # W HTML `&lt;cel&gt;` to zapis `<cel>`, a w kodzie Markdown encja byłaby widoczna dosłownie.
+    code = _ENTITY_RE.sub(lambda entity: unescape(entity[0]), match[2])
+    return f"<{_CODE_TAG}>{escape(code)}</{_CODE_TAG}>"
 
 
 def _fence_for(code: str, shortest: int) -> str:
@@ -301,9 +307,23 @@ def _escape_table_code(plain: str, escaped: str) -> str:
 _READER = MarkdownIt("commonmark", {"html": True}).enable("table")
 # Znaki, z których czytnik Markdown buduje odnośniki, tagi, tabele i inne konstrukcje.
 _SYNTAX_RE = re.compile(r"[\\`*_\[\]()<>&|~!#:=+.@\"'$-]")
-# Tekst sklejony z kodem zawierającym `<`, który czytniki rozumieją różnie, więc zgoda jednego
-# nie wystarcza: niedomknięte `<…`, adres www lub e-mail (Qt i GFM dołączają do niego grawis).
-_AMBIGUOUS_RE = re.compile(r"(?:[<:@]|www\.)[^\s<>]*\Z", re.I)
+# Qt i GFM czytają to inaczej niż markdown-it, więc `_reads_as` tego nie wykryje: `<` w tekście
+# przed kodem oraz goły adres www lub e-mail sklejony z kodem (dołączają do niego grawis).
+_ANGLE_RE = re.compile(r"(\]\(<[^<>\n]*>)|<")
+_GLUED_RE = re.compile(r"[^\s<>]*")
+_LINK_OR_URL_RE = re.compile(r"(\]\([^\s()]*\))|(?<=www)\.|:(?=//)|@", re.I)
+
+
+def _unglue(text: str) -> str:
+    """Zapisz encją znak, od którego czytnik mógłby zacząć adres sięgający w głąb kodu obok.
+
+    Reszta tekstu, także zamknięte odnośniki, zostaje bez zmian, a czytnik pokaże to samo.
+    """
+    text = _ANGLE_RE.sub(lambda m: m[1] or "&lt;", text)
+    glued = _GLUED_RE.match(text[::-1])  # od końca, więc koszt jest liniowy
+    split = len(text) - (glued.end() if glued else 0)
+    tail = _LINK_OR_URL_RE.sub(lambda m: m[1] or f"&#{ord(m[0])};", text[split:])
+    return text[:split] + tail
 
 
 def _literal(text: str) -> str:
@@ -370,11 +390,7 @@ class _MarkdownBuilder(HTMLParser):
             return result
         # Czytnik zdejmuje po jednej spacji z obu stron kodu.
         seen = [c[1:-1] if c[0] == c[-1] == " " and c.strip() else c for c in codes]
-        ambiguous = any(
-            code and "<" in after and _AMBIGUOUS_RE.search(before)
-            for (_, before), (code, after) in pairwise(groups)
-        )
-        if not ambiguous and _reads_as(result, seen, single_line):
+        if _reads_as(result, seen, single_line):
             return result
         return "".join(_code_span(t) if code else _literal(t) for code, t in groups).strip()
 
@@ -394,6 +410,8 @@ class _MarkdownBuilder(HTMLParser):
                 # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
                 # Niedomknięty adres odnośnika wchłonąłby początek kodu.
                 before = _close_link_targets(done[-1])
+                if "<" in text:
+                    before = _unglue(before)
                 done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
             if "|" in text:
                 piped.append(len(done))
@@ -412,14 +430,16 @@ class _MarkdownBuilder(HTMLParser):
         self._code = None
         if block:
             code = code.removeprefix("\n").rstrip()
-        if not code.strip():
-            return
+        if not (code.strip() if block else code):
+            return  # kod wierszowy z samych spacji to treść, np. opis separatora
         if block and self._cell is None and not self._lists and self._heading is None:
             fence = _fence_for(code, 3)
             self._emit(f"{fence}{self._pre_lang}\n{code}\n{fence}")
             return
         # Tabela, lista i nagłówek mieszczą tylko kod wierszowy; grawisy doda `_finish_inline`.
         self._buf.append(_Code(code.replace("\n", " ")))
+        if block:
+            self._buf.append(" ")  # `<pre>` to osobny blok, więc dalszy tekst się nie skleja
 
     def _flush(self) -> None:
         """Zakończ akapit (poza listą/komórką — tam granica bloku to tylko odstęp)."""

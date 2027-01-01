@@ -352,3 +352,46 @@ def test_loose_backticks_do_not_join_paragraphs_or_reveal_comment() -> None:
 def test_unclosed_markdown_block_stays_plain_text() -> None:
     raw = "<p>Przed</p>\n```\n<p>treść</p>"
     assert clean_page(raw, "html") == "Przed\n\n```\n\ntreść"
+
+
+def test_indented_fence_moves_to_column_one_and_dedents_code() -> None:
+    raw = "  ```sh\n  kopia <cel>\n      --tryb <x>\n zostaje\n   ```\n\nAkapit po bloku."
+    expected = "```sh\nkopia <cel>\n    --tryb <x>\nzostaje\n```\n\nAkapit po bloku."
+    assert clean_page(raw, "html") == expected
+    tilde = "   ~~~\n    kopia <cel>\n~~~\n\nAkapit po bloku."
+    assert clean_page(tilde, "html") == "```\n kopia <cel>\n```\n\nAkapit po bloku."
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  ```\n  kopia\n    ```", "x\n\n``` kopia ```"),
+        ("    ```\n  kopia\n```", "x\n\n``` kopia ```"),
+        ("  ```\n  kopia", "x\n\n``` kopia"),
+    ],
+)
+def test_four_space_fence_or_unclosed_indented_block_is_not_a_block(
+    raw: str, expected: str
+) -> None:
+    assert clean_page("<p>x</p>\n" + raw, "html") == expected
+
+
+def test_backslash_before_inline_code_cannot_activate_html() -> None:
+    from markdown_it import MarkdownIt
+
+    for slashes in ("\\", "\\\\"):
+        cleaned = clean_page(f"<p>X{slashes}`<b>test</b>`</p>", "html")
+        rendered = MarkdownIt().render(cleaned)
+        assert f"X{slashes}<code>&lt;b&gt;test&lt;/b&gt;</code>" in rendered
+        assert " " not in cleaned
+
+
+def test_private_use_characters_stay_text_and_never_repeat_code() -> None:
+    held = f"{chr(0xE000)}0{chr(0xE001)}"  # dawny znacznik miejsca kodu
+    assert clean_page("<p>&#xE000;0&#xE001;</p>", "html") == held
+    raw = f"<p>`a  <b>` &#xE000;0&#xE001; {held}</p>"
+    assert clean_page(raw, "html") == f"`a  <b>` {held} {held}"
+    raw = "<ul><li>`x  y`<br>&#xE000;0&#xE001;</li></ul>"
+    assert clean_page(raw, "html") == f"- `x  y` {held}"
+    raw = "<table><tr><td> a  `k`  b &#xE000;0&#xE001;</td></tr></table>"
+    assert clean_page(raw, "html") == f"| a `k` b {held} |\n| --- |"

@@ -21,6 +21,7 @@ from __future__ import annotations
 import re
 from html import escape
 from html.parser import HTMLParser
+from itertools import groupby
 
 # ── znaczniki ugruntowania i rozumowania ──────────────────────────────────────
 
@@ -81,31 +82,42 @@ def _neutralize(text: str) -> str:
 
 
 # Kod Markdown jest podmieniany na własne znaczniki przed parsowaniem HTML.
-_FENCE_RE = re.compile(r"(`{3,}|~{3,})([^`]*)")
+_FENCE_RE = re.compile(r"( {0,3})(`{3,}|~{3,})([^`]*)")
 _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
 _CODE_TAG = "pdf2md-kod"
 _LANG_RE = re.compile(r"[\w+#.-]{1,30}")
-# Miejsce kodu w tekście akapitu (znaki prywatnego użytku, usuwane z wejścia).
-_HELD_RE = re.compile("\ue000(\\d+)\ue001")
+
+
+class _Code(str):
+    """Gotowy kod wierszowy w buforze akapitu — odróżniony typem od zwykłego tekstu."""
 
 
 def _mark_fences(text: str) -> str:
-    """Zamień bloki ogrodzone na `<pre>`; blok bez zamknięcia zostaje zwykłym tekstem."""
+    """Zamień bloki ogrodzone na `<pre>`; blok bez zamknięcia zostaje zwykłym tekstem.
+
+    Otwarcie i zamknięcie mogą mieć niezależnie do trzech spacji wcięcia; z wierszy treści znika
+    najwyżej tyle spacji, ile ma otwarcie (jak w Markdown).
+    """
     done: list[str] = []
     block: list[str] = []
     fence = lang = ""
+    indent = 0
     for line in text.split("\n"):
         if fence:
-            stripped = line.rstrip()
-            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+            closing = line.lstrip(" ")
+            if (
+                len(line) - len(closing) <= 3
+                and closing.startswith(fence)
+                and not closing.rstrip().strip(fence[0])
+            ):
                 attr = f' data-lang="{lang}"' if _LANG_RE.fullmatch(lang) else ""
-                code = "\n".join(block[1:])
+                code = "\n".join(row[:indent].lstrip(" ") + row[indent:] for row in block[1:])
                 done.append(f"<pre{attr}>\n{escape(code)}</pre>")
                 block, fence = [], ""
             else:
                 block.append(line)
         elif opening := _FENCE_RE.fullmatch(line):
-            fence, lang, block = opening[1], opening[2].strip(), [line]
+            indent, fence, lang, block = len(opening[1]), opening[2], opening[3].strip(), [line]
         else:
             done.append(line)
     return "\n".join(done + block)
@@ -140,7 +152,6 @@ class _MarkdownBuilder(HTMLParser):
         self._skip_depth = 0
         self._code: list[str] | None = None  # treść otwartego `<pre>` albo kodu wierszowego
         self._pre_lang = ""
-        self._held: list[str] = []
         self._heading: int | None = None
         # listy
         self._lists: list[list[object]] = []  # [rodzaj, licznik]
@@ -159,9 +170,18 @@ class _MarkdownBuilder(HTMLParser):
             self.blocks.append(block)
 
     def _finish_inline(self, parts: list[str]) -> str:
-        lines = (re.sub(r" {2,}", " ", line).strip() for line in "".join(parts).split("\n"))
-        text = _neutralize("\n".join(line for line in lines if line))
-        return _HELD_RE.sub(lambda match: self._held[int(match[1])], text)
+        done: list[str] = []
+        for is_code, group in groupby(parts, key=lambda part: isinstance(part, _Code)):
+            text = "".join(group)
+            if not is_code:
+                text = _neutralize(re.sub(r" {2,}", " ", text))
+            elif done:
+                # Ukośnik tuż przed kodem wyłączyłby jego grawis; podwojony zostaje widoczny.
+                before = done[-1]
+                done[-1] = before + "\\" * (len(before) - len(before.rstrip("\\")))
+            done.append(text)
+        # Kod jest jednowierszowy i w grawisach, więc obcinanie wierszy go nie rusza.
+        return "\n".join(line for row in "".join(done).split("\n") if (line := row.strip()))
 
     def _end_code(self, block: bool) -> None:
         if self._code is None:
@@ -177,8 +197,7 @@ class _MarkdownBuilder(HTMLParser):
             self._emit(f"{fence}{self._pre_lang}\n{code}\n{fence}")
             return
         # Tabela, lista i nagłówek mieszczą tylko kod wierszowy.
-        self._held.append(_code_span(code.replace("\n", " ")))
-        self._buf.append(f"\ue000{len(self._held) - 1}\ue001")
+        self._buf.append(_Code(_code_span(code.replace("\n", " "))))
 
     def _flush(self) -> None:
         """Zakończ akapit (poza listą/komórką — tam granica bloku to tylko odstęp)."""
@@ -370,7 +389,6 @@ class _MarkdownBuilder(HTMLParser):
 def html_to_markdown(html: str) -> str:
     """Zamień blokowy HTML strony na Markdown bez aktywnych znaczników (zob. docstring modułu)."""
     builder = _MarkdownBuilder()
-    html = re.sub("[\ue000\ue001]", "", html)
     # Ogrodzenia najpierw: po podmianie ich treść nie ma już grawisów na początku wiersza.
     parts = re.split(r"(<pre[ >].*?</pre>)", _mark_fences(html), flags=re.S | re.I)
     builder.feed("".join(p if i % 2 else _SPAN_RE.sub(_mark_span, p) for i, p in enumerate(parts)))

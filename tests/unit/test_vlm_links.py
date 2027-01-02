@@ -191,6 +191,16 @@ def test_wiersz_z_nbsp_nie_konczy_pozornego_kodu() -> None:
     assert "data:x" in visible
 
 
+@pytest.mark.parametrize(("address", "active"), [("javascript:x", 0), ("https://example.org", 1)])
+def test_grawisy_w_etykiecie_i_tytule_definicji_to_nie_kod(address: str, active: int) -> None:
+    # Grawis w etykiecie i grawis w tytule nie tworzą kodu obejmującego `]:`.
+    source = f'[test][a`]\n\n[a`]: {address} "t`"'
+    cleaned = clean_page(source, "text")
+    for reader in _READERS:
+        assert _render(source, [reader])[0] == [address]
+        assert _render(cleaned, [reader])[0] == [address] * active
+
+
 def test_ogrodzenie_w_komentarzu_html_nie_chroni_odnosnika() -> None:
     # Czytnik z HTML: komentarz kończy się na wierszu z `-->`, a ``` w środku niczego nie otwiera.
     source = "<!--\n```\n-->\n[tekst](data:x) i [ok](https://example.com)"

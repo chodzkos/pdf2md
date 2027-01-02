@@ -624,9 +624,25 @@ _NOT_PLAIN_RE = re.compile(rf"<[A-Za-z/!?]|\](?:[:\[]|\((?!{_CLOSED_URL}))")
 _TICKS_RE = re.compile(r"`+")
 # Końce wierszy jak w MarkdownIt, żeby numery wierszy tokenów odpowiadały pozycjom w tekście.
 _NEWLINE_RE = re.compile(r"\r\n?|\n")
-# Te same bloki co `_TABLE_PARSER`, ale bez HTML (jak czytnik js-default): `<!--` czy `<div>`
-# nie zaczyna bloku, więc ogrodzenie w jego wnętrzu się otwiera.
-_NO_HTML_PARSER = MarkdownIt("commonmark", {"html": False}).enable("table").disable("inline")
+
+
+def _block_parser(html: bool) -> MarkdownIt:
+    """Parser blokowy filtra odnośników: te same bloki co `_TABLE_PARSER` plus definicje.
+
+    Niczego nie renderuje, więc `validateLink` przepuszcza każdy adres: definicja z zablokowanym
+    adresem też ma być rozpoznana. `inline_definitions` daje token `definition` z numerami
+    wierszy dla każdej definicji, także powtórzonej.
+    """
+    parser = MarkdownIt("commonmark", {"html": html, "inline_definitions": True})
+    parser.enable("table").disable("inline")
+    parser.validateLink = lambda url: True  # type: ignore[method-assign]
+    return parser
+
+
+_HTML_PARSER = _block_parser(html=True)
+# Bez HTML (jak czytnik js-default): `<!--` czy `<div>` nie zaczyna bloku, więc ogrodzenie
+# i definicja w jego wnętrzu są rozpoznawane.
+_NO_HTML_PARSER = _block_parser(html=False)
 
 
 def _is_unsafe_target(target: str) -> bool:
@@ -641,32 +657,46 @@ def _is_unsafe_target(target: str) -> bool:
     return scheme is not None and scheme[1].lower() not in _SAFE_SCHEMES
 
 
-def _fence_rows(parser: MarkdownIt, text: str) -> set[int]:
-    """Numery wierszy treści bloków ogrodzonych według `parser`: z zamknięciem, bez otwarcia."""
-    rows: set[int] = set()
+def _block_rows(parser: MarkdownIt, text: str) -> tuple[set[int], set[int]]:
+    """Numery wierszy według `parser`: treści bloków ogrodzonych i definicji odnośników.
+
+    Treść ogrodzenia obejmuje wiersz zamknięcia, ale nie otwarcia.
+    """
+    fences: set[int] = set()
+    definitions: set[int] = set()
     for token in parser.parse(text):
         if token.type == "fence" and token.map:
-            rows.update(range(token.map[0] + 1, token.map[1]))
-    return rows
+            fences.update(range(token.map[0] + 1, token.map[1]))
+        elif token.type == "definition" and token.map:
+            definitions.update(range(*token.map))
+    return fences, definitions
 
 
 def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
     """Początki i końce fragmentów, które czytnik Markdown uzna za kod.
 
-    Granice bloków ogrodzonych wyznacza blokowy parser MarkdownIt (`_TABLE_PARSER`): ogrodzenie
+    Granice bloków ogrodzonych wyznacza blokowy parser MarkdownIt (`_HTML_PARSER`): ogrodzenie
     w bloku HTML, także w komentarzu, niczego nie otwiera, blok kończy się najpóźniej z elementem
     listy, a poza listą mniejsze wcięcie go nie przerywa. Czytnik bez HTML widzi granice inaczej,
     więc przy `<` w tekście kodem są tylko wiersze treści wspólne dla obu parserów. Wiersz
-    otwierający nigdy nie jest kodem. Bez ``` i `~~~` tekst nie jest parsowany.
+    otwierający nigdy nie jest kodem.
+
+    Definicja odnośnika jest blokiem, więc ma pierwszeństwo przed kodem wierszowym: grawisy
+    w jej etykiecie i tytule niczego nie ogradzają. Wystarczy, że definicję widzi jeden z parserów.
+    Tekst jest parsowany tylko wtedy, gdy ma ``` lub `~~~` albo `]:` razem z grawisem.
 
     Kod wierszowy liczy się tylko w jednym wierszu, bez `|` (tabela dzieli go między komórki)
     i dopóki wcześniej w akapicie nic nie mogło przejąć grawisu.
     """
     rows: set[int] = set()
-    if "```" in text or "~~~" in text:
-        rows = _fence_rows(_TABLE_PARSER, text)
-        if rows and "<" in text:
-            rows &= _fence_rows(_NO_HTML_PARSER, text)
+    definitions: set[int] = set()
+    defined = "]:" in text and "`" in text
+    if defined or "```" in text or "~~~" in text:
+        rows, definitions = _block_rows(_HTML_PARSER, text)
+        if "<" in text and (rows or defined):
+            other_rows, other_definitions = _block_rows(_NO_HTML_PARSER, text)
+            rows &= other_rows
+            definitions |= other_definitions
     # Wiersze dzielone jak w MarkdownIt, a pozycje liczone w oryginalnym tekście (także z CR).
     bounds = [0, *(hit.end() for hit in _NEWLINE_RE.finditer(text)), len(text)]
     plain = True  # w tym akapicie grawisy na pewno wyznaczają kod
@@ -675,6 +705,8 @@ def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
         if row in rows:
             yield start, bounds[row + 1]
             plain = True
+        elif row in definitions:
+            plain = False  # jak po każdym `]:`: do końca akapitu granice kodu nie są pewne
         elif not line.strip(" \t") or _FENCE_RE.fullmatch(line):
             plain = True  # po pustym wierszu i po ogrodzeniu zaczyna się nowy blok
         elif plain:

@@ -622,6 +622,9 @@ _URL_IGNORED = {9: None, 10: None, 13: None}
 _CLOSED_URL = r"(?:[^\s()`\\]|\([^\s()`\\]*\))*\)"
 _NOT_PLAIN_RE = re.compile(rf"<[A-Za-z/!?]|\](?:[:\[]|\((?!{_CLOSED_URL}))")
 _TICKS_RE = re.compile(r"`+")
+# Autolink e-mail: nazwa skrzynki może zaczynać się cyfrą lub znakiem i zawierać grawis (nadzbiór
+# czytnika). Dopasowanie kończy się najpóźniej przed następnym `<`, więc skan wiersza jest liniowy.
+_EMAIL_AUTOLINK_RE = re.compile(r"<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+>")
 # Końce wierszy jak w MarkdownIt, żeby numery wierszy tokenów odpowiadały pozycjom w tekście.
 _NEWLINE_RE = re.compile(r"\r\n?|\n")
 
@@ -716,9 +719,14 @@ def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
                 first = runs[idx]
                 size = len(first[0])
                 idx = next((k for k in range(idx + 1, len(runs)) if len(runs[k][0]) == size), -1)
+                # Grawis wewnątrz autolinku e-mail (`<1`@example.com>`) nie otwiera kodu; samo
+                # `x<3` przed kodem niczego nie zmienia.
+                angle = line.rfind("<", done, first.start())
+                email = _EMAIL_AUTOLINK_RE.match(line, angle) if angle >= 0 else None
                 if (
                     idx < 0
                     or line[done : first.start()].endswith("\\")
+                    or (email is not None and email.end() > first.start())
                     or _NOT_PLAIN_RE.search(line, done, first.start())
                     or "|" in line[first.end() : runs[idx].start()]
                 ):

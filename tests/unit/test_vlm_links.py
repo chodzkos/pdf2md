@@ -201,6 +201,17 @@ def test_grawisy_w_etykiecie_i_tytule_definicji_to_nie_kod(address: str, active:
         assert _render(cleaned, [reader])[0] == [address] * active
 
 
+def test_grawis_w_autolinku_email() -> None:
+    # Grawis w nazwie skrzynki należy do autolinku, więc nie otwiera kodu przed odnośnikiem.
+    source = "<1`@example.com> [a](javascript:x) `"
+    cleaned = clean_page(source, "text")
+    for reader in _READERS:
+        assert _render(source, [reader])[0] == ["mailto:1%60@example.com", "javascript:x"]
+        targets, visible = _render(cleaned, [reader])
+        assert targets == ["mailto:1%60@example.com"]
+        assert "javascript:x" in visible
+
+
 def test_ogrodzenie_w_komentarzu_html_nie_chroni_odnosnika() -> None:
     # Czytnik z HTML: komentarz kończy się na wierszu z `-->`, a ``` w środku niczego nie otwiera.
     source = "<!--\n```\n-->\n[tekst](data:x) i [ok](https://example.com)"

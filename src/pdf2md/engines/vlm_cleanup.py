@@ -607,7 +607,11 @@ def html_to_markdown(html: str) -> str:
 _SAFE_SCHEMES = frozenset({"http", "https", "mailto"})
 # Miejsca, w których może zacząć się adres: `](`, definicja `]:` i autolink `<…>`. Po `](` i `]:`
 # adres może stać w następnym wierszu, także cytatu (`>`).
-_TARGET_RE = re.compile(r"\]([(:])[\s>]*|<(?=\s*[^\s<>]*>)")
+# W autolinku gramatyka wyklucza tylko spację i znaki sterujące, więc np. twarda spacja go nie
+# kończy. Przed `<` też: gdy ten drugi znak stanie się encją, autolink sięgnie dalej.
+_TARGET_RE = re.compile(r"\]([(:])[\s>]*|<(?=[\s\x00-\x20]*[^<>\x00-\x20]*[<>])")
+# Zwykły kod: `<host:port>`, `<std::string>`. Same słowa, więc nawet jako odnośnik są nieszkodliwe.
+_PLACEHOLDER_RE = re.compile(r"<(?!(?:javascript|vbscript|data|file):)[a-z][\w.-]*:[\w:.-]*>", re.I)
 # Koniec najpóźniej przed następnym `]` lub `<`: nie skanuj wielokrotnie reszty strony.
 _HEAD_RE = re.compile(r"<?[^\]<>()]+")
 _ESCAPE_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")
@@ -616,35 +620,18 @@ _SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
 _URL_EDGE = "".join(map(chr, range(33))) + "<"
 _URL_IGNORED = {9: None, 10: None, 13: None}
 
-# Co przed grawisem może sprawić, że nie otworzy on kodu: tag albo autolink, adres, tytuł lub
-# etykieta odnośnika (czytniki różnie je wyznaczają).
-# Zamknięty adres bez tytułu, także z parą nawiasów, nie przejmie grawisu.
-_CLOSED_URL = r"(?:[^\s()`\\]|\([^\s()`\\]*\))*\)"
-_NOT_PLAIN_RE = re.compile(rf"<[A-Za-z/!?]|\](?:[:\[]|\((?!{_CLOSED_URL}))")
-_TICKS_RE = re.compile(r"`+")
-# Autolink e-mail: nazwa skrzynki może zaczynać się cyfrą lub znakiem i zawierać grawis (nadzbiór
-# czytnika). Dopasowanie kończy się najpóźniej przed następnym `<`, więc skan wiersza jest liniowy.
-_EMAIL_AUTOLINK_RE = re.compile(r"<[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+>")
-# Końce wierszy jak w MarkdownIt, żeby numery wierszy tokenów odpowiadały pozycjom w tekście.
-_NEWLINE_RE = re.compile(r"\r\n?|\n")
+# Wiersze dzielone jak w MarkdownIt, żeby odpowiadały numerom wierszy tokenów.
+_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+")
 
 
 def _block_parser(html: bool) -> MarkdownIt:
-    """Parser blokowy filtra odnośników: te same bloki co `_TABLE_PARSER` plus definicje.
-
-    Niczego nie renderuje, więc `validateLink` przepuszcza każdy adres: definicja z zablokowanym
-    adresem też ma być rozpoznana. `inline_definitions` daje token `definition` z numerami
-    wierszy dla każdej definicji, także powtórzonej.
-    """
-    parser = MarkdownIt("commonmark", {"html": html, "inline_definitions": True})
-    parser.enable("table").disable("inline")
-    parser.validateLink = lambda url: True  # type: ignore[method-assign]
-    return parser
+    """Parser blokowy filtra odnośników: te same bloki co `_TABLE_PARSER`, bez treści wierszy."""
+    return MarkdownIt("commonmark", {"html": html}).enable("table").disable("inline")
 
 
 _HTML_PARSER = _block_parser(html=True)
 # Bez HTML (jak czytnik js-default): `<!--` czy `<div>` nie zaczyna bloku, więc ogrodzenie
-# i definicja w jego wnętrzu są rozpoznawane.
+# w jego wnętrzu jest rozpoznawane.
 _NO_HTML_PARSER = _block_parser(html=False)
 
 
@@ -660,105 +647,89 @@ def _is_unsafe_target(target: str) -> bool:
     return scheme is not None and scheme[1].lower() not in _SAFE_SCHEMES
 
 
-def _block_rows(parser: MarkdownIt, text: str) -> tuple[set[int], set[int]]:
-    """Numery wierszy według `parser`: treści bloków ogrodzonych i definicji odnośników.
+def _fence_rows(text: str) -> set[int]:
+    """Numery wierszy z treścią bloków ogrodzonych (z wierszem zamknięcia, bez otwarcia).
 
-    Treść ogrodzenia obejmuje wiersz zamknięcia, ale nie otwarcia.
+    Granice wyznacza blokowy parser MarkdownIt: ogrodzenie w bloku HTML, także w komentarzu,
+    niczego nie otwiera, a blok kończy się najpóźniej z elementem listy. Czytnik bez HTML widzi
+    granice inaczej, więc przy `<` w tekście liczą się tylko wiersze wspólne dla obu parserów.
+
+    Ogrodzenie tuż pod tabelą lub cytatem (bez pustego wiersza) Qt potrafi uznać za ich dalszy
+    ciąg, a wtedy jego zamknięcie otwiera nowy blok. Od takiego miejsca granice nie są pewne,
+    więc dalsze bloki się nie liczą.
     """
-    fences: set[int] = set()
-    definitions: set[int] = set()
-    for token in parser.parse(text):
-        if token.type == "fence" and token.map:
-            fences.update(range(token.map[0] + 1, token.map[1]))
-        elif token.type == "definition" and token.map:
-            definitions.update(range(*token.map))
-    return fences, definitions
+    if "```" not in text and "~~~" not in text:
+        return set()
+    lines = _LINE_RE.findall(text)
+    parsers = (_HTML_PARSER, _NO_HTML_PARSER) if "<" in text else (_HTML_PARSER,)
+    found: list[set[int]] = []
+    for parser in parsers:
+        rows: set[int] = set()
+        for token in parser.parse(text):
+            if token.type != "fence" or not token.map:
+                continue
+            above = token.map[0] - 1
+            while above >= 0 and above not in rows and lines[above].strip(" \t\r\n>"):
+                if "|" in lines[above] or ">" in lines[above]:
+                    break
+                above -= 1
+            else:
+                rows.update(range(token.map[0] + 1, token.map[1]))
+                continue
+            break
+        found.append(rows)
+    return set.intersection(*found)
 
 
-def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
-    """Początki i końce fragmentów, które czytnik Markdown uzna za kod.
+def _unsafe_marks(text: str) -> Iterator[int]:
+    """Pozycje znaków składni (`(`, `:`, `<`) tuż przed niedozwolonym adresem."""
+    for hit in _TARGET_RE.finditer(text):
+        head = _HEAD_RE.match(text, hit.end())
+        if head and _is_unsafe_target(head[0]):
+            yield hit.start() + bool(hit[1])  # po `]` stoi `(` albo `:`, autolink zaczyna `<`
 
-    Granice bloków ogrodzonych wyznacza blokowy parser MarkdownIt (`_HTML_PARSER`): ogrodzenie
-    w bloku HTML, także w komentarzu, niczego nie otwiera, blok kończy się najpóźniej z elementem
-    listy, a poza listą mniejsze wcięcie go nie przerywa. Czytnik bez HTML widzi granice inaczej,
-    więc przy `<` w tekście kodem są tylko wiersze treści wspólne dla obu parserów. Wiersz
-    otwierający nigdy nie jest kodem.
 
-    Definicja odnośnika jest blokiem, więc ma pierwszeństwo przed kodem wierszowym: grawisy
-    w jej etykiecie i tytule niczego nie ogradzają. Wystarczy, że definicję widzi jeden z parserów.
-    Tekst jest parsowany tylko wtedy, gdy ma ``` lub `~~~` albo `]:` razem z grawisem.
-
-    Kod wierszowy liczy się tylko w jednym wierszu, bez `|` (tabela dzieli go między komórki)
-    i dopóki wcześniej w akapicie nic nie mogło przejąć grawisu.
-    """
-    rows: set[int] = set()
-    definitions: set[int] = set()
-    defined = "]:" in text and "`" in text
-    if defined or "```" in text or "~~~" in text:
-        rows, definitions = _block_rows(_HTML_PARSER, text)
-        if "<" in text and (rows or defined):
-            other_rows, other_definitions = _block_rows(_NO_HTML_PARSER, text)
-            rows &= other_rows
-            definitions |= other_definitions
-    # Wiersze dzielone jak w MarkdownIt, a pozycje liczone w oryginalnym tekście (także z CR).
-    bounds = [0, *(hit.end() for hit in _NEWLINE_RE.finditer(text)), len(text)]
-    plain = True  # w tym akapicie grawisy na pewno wyznaczają kod
-    for row, line in enumerate(_NEWLINE_RE.split(text)):
-        start = bounds[row]
-        if row in rows:
-            yield start, bounds[row + 1]
-            plain = True
-        elif row in definitions:
-            plain = False  # jak po każdym `]:`: do końca akapitu granice kodu nie są pewne
-        elif not line.strip(" \t") or _FENCE_RE.fullmatch(line):
-            plain = True  # po pustym wierszu i po ogrodzeniu zaczyna się nowy blok
-        elif plain:
-            runs = list(_TICKS_RE.finditer(line))
-            idx = done = 0
-            while plain and idx < len(runs):
-                first = runs[idx]
-                size = len(first[0])
-                idx = next((k for k in range(idx + 1, len(runs)) if len(runs[k][0]) == size), -1)
-                # Grawis wewnątrz autolinku e-mail (`<1`@example.com>`) nie otwiera kodu; samo
-                # `x<3` przed kodem niczego nie zmienia.
-                angle = line.rfind("<", done, first.start())
-                email = _EMAIL_AUTOLINK_RE.match(line, angle) if angle >= 0 else None
-                if (
-                    idx < 0
-                    or line[done : first.start()].endswith("\\")
-                    or (email is not None and email.end() > first.start())
-                    or _NOT_PLAIN_RE.search(line, done, first.start())
-                    or "|" in line[first.end() : runs[idx].start()]
-                ):
-                    plain = False
-                else:
-                    done = runs[idx].end()
-                    yield start + first.start(), start + done
-                    idx += 1
-            plain = plain and not _NOT_PLAIN_RE.search(line, done)
+def _unsafe_span_to_text(span: re.Match[str]) -> str:
+    code = span[2]
+    unsafe = any(not _PLACEHOLDER_RE.match(code, mark) for mark in _unsafe_marks(code))
+    return _literal(code.strip()) if unsafe else span[0]
 
 
 def _neutralize_links(text: str) -> str:
     """Zamień odnośniki, obrazy, autolinki i definicje o niedozwolonym schemacie na zwykły tekst.
 
     Znak składni tuż przed adresem staje się encją, więc czytnik pokaże to samo, ale odnośnika
-    nie zbuduje. Kod zostaje bez zmian. LIMIT: gdy granice kodu nie są pewne (blok wcięty, kod
-    wierszowy po niedomkniętym adresie), encja trafia także do kodu i jest w nim widoczna.
+    nie zbuduje. Dotyczy to całego tekstu poza blokami ogrodzonymi: czytniki różnie wyznaczają
+    granice kodu wierszowego, więc ochrona od nich nie zależy. Kod wierszowy z niedozwolonym
+    adresem jest zapisywany jako zwykły tekst o tej samej treści (jak groźny HTML, #187); zostaje
+    w nim tylko nieszkodliwy symbol zastępczy, np. `<host:port>`.
+    LIMIT: w kodzie wciętym i w kodzie wierszowym z kilku wierszy widać zapis encji.
     """
-    ranges = _code_ranges(text)
-    code = (0, 0)
+    if next(_unsafe_marks(text), None) is None:
+        return text
+    fences = _fence_rows(text)
+    lines = _LINE_RE.findall(text)
+    # Najpierw kod na tekst: bez grawisów adres może się odsłonić, więc ochrona idzie po nim.
+    text = "".join(
+        line if row in fences else _SPAN_RE.sub(_unsafe_span_to_text, line)
+        for row, line in enumerate(lines)
+    )
+    fences = _fence_rows(text)
+    ends = [0, *(line.end() for line in _LINE_RE.finditer(text))]
+    spans = _SPAN_RE.finditer(text)
+    span = next(spans, None)
     parts: list[str] = []
-    done = 0
-    for hit in _TARGET_RE.finditer(text):
-        head = _HEAD_RE.match(text, hit.end())
-        if not head or not _is_unsafe_target(head[0]):
+    done = row = 0
+    for mark in _unsafe_marks(text):
+        while ends[row + 1] <= mark:
+            row += 1
+        if row in fences:
             continue
-        # Oba ciągi są uporządkowane; każdy zakres kodu odwiedzamy najwyżej raz.
-        while code[1] <= hit.start():
-            code = next(ranges, (len(text), len(text)))
-        if code[0] <= hit.start():
-            continue
-        mark = hit.start() + bool(hit[1])  # po `]` stoi `(` albo `:`, autolink zaczyna `<`
+        if _PLACEHOLDER_RE.match(text, mark):
+            while span and span.end() <= mark:
+                span = next(spans, None)
+            if span and span.start() < mark:
+                continue
         parts += text[done:mark], f"&#{ord(text[mark])};"
         done = mark + 1
     parts.append(text[done:])

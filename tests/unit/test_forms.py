@@ -303,14 +303,17 @@ def test_named_group_node_stays_before_its_children(tmp_path: Path) -> None:
     ]
 
 
-def test_unnamed_nodes_are_traversed_and_left_out_of_names(tmp_path: Path) -> None:
+@pytest.mark.parametrize("unnamed", [None, ""], ids=["no_t", "empty_t"])
+def test_unnamed_nodes_are_traversed_and_left_out_of_names(
+    tmp_path: Path, unnamed: str | None
+) -> None:
     from pypdf import PdfWriter
 
     writer = PdfWriter()
     city = _field(writer, "Miasto", "Kraków", "/Tx")
     roots = [
-        _field(writer, "Adres", kids=[_field(writer, kids=[city])]),
-        _field(writer, kids=[_field(writer, "Kod", "30-001", "/Tx")]),
+        _field(writer, "Adres", kids=[_field(writer, unnamed, kids=[city])]),
+        _field(writer, unnamed, kids=[_field(writer, "Kod", "30-001", "/Tx")]),
     ]
     pdf = _save_form(writer, tmp_path / "form.pdf", roots)
 
@@ -319,6 +322,12 @@ def test_unnamed_nodes_are_traversed_and_left_out_of_names(tmp_path: Path) -> No
         FormField("Adres.Miasto", "Kraków", "text"),
         FormField("Kod", "30-001", "text"),
     ]
+
+
+def test_text_field_with_empty_name_keeps_its_value(tmp_path: Path) -> None:
+    pdf = _write_form_pdf(tmp_path / "form.pdf", [("", "Kraków")])
+
+    assert extract_form_fields(pdf) == [FormField("", "Kraków", "text")]
 
 
 def test_widgets_and_radio_group_give_one_record_per_field(tmp_path: Path) -> None:

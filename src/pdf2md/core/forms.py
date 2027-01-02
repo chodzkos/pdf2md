@@ -70,9 +70,10 @@ def _qualified_name(field: DictionaryObject, max_depth: int) -> str:
     """Składa pełną nazwę pola z członów dekodowanych osobno (#193).
 
     ``/TM`` zastępuje całą nazwę i kończy przejście; inaczej ``/Parent`` + ``.`` + ``/T``.
-    Poziomy bez ``/T`` nie dają członu (``Adres.Miasto``, #197). Zapętlone ``/Parent``
-    przerywa przejście. Ścieżka ``/Parent`` może mieć najwyżej ``max_depth`` różnych
-    węzłów (z polem i poziomami bez nazwy); kolejny zgłasza ``LimitReachedError``.
+    Poziomy bez ``/T`` albo z pustym ``/T`` nie dają członu (``Adres.Miasto``, #197).
+    Zapętlone ``/Parent`` przerywa przejście. Ścieżka ``/Parent`` może mieć najwyżej
+    ``max_depth`` różnych węzłów (z polem i poziomami bez nazwy); kolejny zgłasza
+    ``LimitReachedError``.
     """
     from pypdf.errors import LimitReachedError
     from pypdf.generic import DictionaryObject
@@ -88,7 +89,9 @@ def _qualified_name(field: DictionaryObject, max_depth: int) -> str:
             parts.append(_name_part(node["/TM"]))
             break
         if "/T" in node:
-            parts.append(_name_part(node["/T"]))
+            part = _name_part(node["/T"])
+            if part:  # pusty człon dałby „Adres..Miasto” albo końcową kropkę
+                parts.append(part)
         if "/Parent" not in node:
             break
         parent = node["/Parent"]
@@ -118,6 +121,19 @@ def _children(node: DictionaryObject, key: str, remaining: int) -> ArrayObject:
     return array
 
 
+def _is_field(node: DictionaryObject, kids: ArrayObject) -> bool:
+    """Czy węzeł daje rekord: ma ``/TM`` albo ``/T``, a przy pustym ``/T`` także dane.
+
+    Węzeł z pustym ``/T`` i z ``/Kids`` jest polem tylko z własnym ``/V`` lub ``/FT``;
+    inaczej to pusta grupa, np. z ``add_form_topname("")`` w pypdf (#197).
+    """
+    if "/TM" in node:
+        return True
+    if "/T" not in node:
+        return False
+    return not kids or "/V" in node or "/FT" in node or bool(_name_part(node["/T"]))
+
+
 def extract_form_fields(pdf_path: str | Path) -> list[FormField]:
     """Zwraca pola formularza PDF w kolejności dokumentu.
 
@@ -125,9 +141,9 @@ def extract_form_fields(pdf_path: str | Path) -> list[FormField]:
     przechodzimy sami (DFS przez ``/Kids``), bo ``PdfReader.get_fields()`` zwraca słownik
     po nazwie i pomija poddrzewa węzłów bez nazwy (#197). Rekord daje każdy węzeł
     z ``/T`` lub ``/TM`` — także dwa osobne pola o tej samej nazwie; węzeł bez nazwy
-    (widżet, poziom pośredni) tylko prowadzi do potomków. Obiekt odwiedzamy raz, więc
-    powtórna referencja ani cykl ``/Kids`` nie dublują pól. Limity głębokości i liczby
-    wpisów są te same co w pypdf.
+    (widżet, poziom pośredni) i grupa z pustym ``/T`` bez własnych danych (``_is_field``)
+    tylko prowadzą do potomków. Obiekt odwiedzamy raz, więc powtórna referencja ani cykl
+    ``/Kids`` nie dublują pól. Limity głębokości i liczby wpisów są te same co w pypdf.
     """
     from pypdf import PdfReader, get_configuration
     from pypdf.errors import LimitReachedError
@@ -152,7 +168,8 @@ def extract_form_fields(pdf_path: str | Path) -> list[FormField]:
         if depth >= limits.form_fields_maximum_depth:
             raise LimitReachedError("Reached maximum allowed form field depth.")
         visited.add(id(node))
-        if "/T" in node or "/TM" in node:
+        kids = _children(node, "/Kids", remaining)
+        if _is_field(node, kids):
             # Field(node) wymaga referencji pośredniej, a pole może być wpisane wprost.
             result.append(
                 FormField(
@@ -161,7 +178,6 @@ def extract_form_fields(pdf_path: str | Path) -> list[FormField]:
                     field_type=_label_type(_resolved(node, "/FT")),
                 )
             )
-        kids = _children(node, "/Kids", remaining)
         remaining -= len(kids)
         stack.extend((kid, depth + 1) for kid in reversed(kids))
     return result

@@ -13,6 +13,7 @@ from typing import Any
 import click
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 
 from pdf2md.cli.main import cli
 from pdf2md.core import config, history
@@ -225,6 +226,105 @@ def test_config_show_returns_zero(cli_test_env: Path) -> None:
     result = CliRunner().invoke(cli, ["config", "show"])
 
     assert result.exit_code == 0
+
+
+def _wide_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stała, szeroka konsola bez ANSI: tabele nie zawijają tekstu niezależnie od terminala."""
+    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=400, force_terminal=False))
+
+
+def test_history_table_shows_brackets_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    history.record(
+        input_path="plik [maj].pdf",
+        engine="Marker",
+        output_path="wynik [maj].md",
+        status="ok",
+        duration_s=1.0,
+    )
+    result = CliRunner().invoke(cli, ["history"])
+
+    assert result.exit_code == 0, result.output
+    assert "plik [maj].pdf" in result.output
+    assert "wynik [maj].md" in result.output
+
+
+def test_history_table_shows_closing_tags_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    history.record(
+        input_path="x[/b].pdf",
+        engine="Marker",
+        status="error",
+        duration_s=1.0,
+        error_msg="zły [/red] znacznik [maj]",
+    )
+
+    result = CliRunner().invoke(cli, ["history"])
+
+    assert result.exit_code == 0, result.output
+    assert "x[/b].pdf" in result.output
+    assert "zły [/red] znacznik [maj]" in result.output
+
+
+def test_convert_dry_run_shows_bracket_paths_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    monkeypatch.chdir(cli_test_env)
+    Path("plik [maj].pdf").write_bytes(b"%PDF-1.7\n%%EOF\n")
+
+    result = CliRunner().invoke(cli, ["convert", "plik [maj].pdf", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "Plan konwersji: plik [maj].pdf" in result.output
+    output_row = next(line for line in result.output.splitlines() if "Wyjście" in line)
+    assert "plik [maj].md" in output_row
+
+
+def test_list_profiles_shows_bracket_names_and_errors_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.scan import profiles
+
+    _wide_console(monkeypatch)
+    monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", cli_test_env)
+    (cli_test_env / "dobry [maj].yaml").write_text(
+        'name: "dobry [maj]"\nconversion:\n  engine: "moj[silnik]"\n  lang: "pol[/b]"\n',
+        encoding="utf-8",
+    )
+    # Nieznany klucz trafia do komunikatu błędu walidacji profilu.
+    (cli_test_env / "zepsuty [x].yaml").write_text('"[/red]": 1\n', encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["list-profiles"])
+
+    assert result.exit_code == 0, result.output
+    good_row = next(line for line in result.output.splitlines() if "dobry [maj]" in line)
+    assert "moj[silnik]" in good_row
+    assert "pol[/b]" in good_row
+    assert "zepsuty [x]" in result.output
+    assert "błąd:" in result.output
+    assert "[/red]" in result.output
+
+
+def test_config_and_llm_tables_show_bracket_values_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    value = "model [maj] x[/b]"
+
+    saved = CliRunner().invoke(cli, ["config", "set", "ollama_model", value])
+
+    assert saved.exit_code == 0, saved.output
+    assert f"ollama_model = {value}" in saved.output
+    for command in (["config", "show"], ["list-llm"]):
+        result = CliRunner().invoke(cli, command)
+        assert result.exit_code == 0, result.output
+        assert value in result.output
 
 
 def test_config_set_accepts_docling_section_key(cli_test_env: Path) -> None:

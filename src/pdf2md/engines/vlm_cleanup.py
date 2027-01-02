@@ -622,6 +622,11 @@ _URL_IGNORED = {9: None, 10: None, 13: None}
 _CLOSED_URL = r"(?:[^\s()`\\]|\([^\s()`\\]*\))*\)"
 _NOT_PLAIN_RE = re.compile(rf"<[A-Za-z/!?]|\](?:[:\[]|\((?!{_CLOSED_URL}))")
 _TICKS_RE = re.compile(r"`+")
+# Końce wierszy jak w MarkdownIt, żeby numery wierszy tokenów odpowiadały pozycjom w tekście.
+_NEWLINE_RE = re.compile(r"\r\n?|\n")
+# Te same bloki co `_TABLE_PARSER`, ale bez HTML (jak czytnik js-default): `<!--` czy `<div>`
+# nie zaczyna bloku, więc ogrodzenie w jego wnętrzu się otwiera.
+_NO_HTML_PARSER = MarkdownIt("commonmark", {"html": False}).enable("table").disable("inline")
 
 
 def _is_unsafe_target(target: str) -> bool:
@@ -636,33 +641,42 @@ def _is_unsafe_target(target: str) -> bool:
     return scheme is not None and scheme[1].lower() not in _SAFE_SCHEMES
 
 
-def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
-    """Początki i końce fragmentów, które każdy czytnik Markdown uzna za kod.
+def _fence_rows(parser: MarkdownIt, text: str) -> set[int]:
+    """Numery wierszy treści bloków ogrodzonych według `parser`: z zamknięciem, bez otwarcia."""
+    rows: set[int] = set()
+    for token in parser.parse(text):
+        if token.type == "fence" and token.map:
+            rows.update(range(token.map[0] + 1, token.map[1]))
+    return rows
 
-    Ogrodzenie z wcięciem może należeć do listy, więc kończy je też wiersz o mniejszym wcięciu.
+
+def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
+    """Początki i końce fragmentów, które czytnik Markdown uzna za kod.
+
+    Granice bloków ogrodzonych wyznacza blokowy parser MarkdownIt (`_TABLE_PARSER`): ogrodzenie
+    w bloku HTML, także w komentarzu, niczego nie otwiera, blok kończy się najpóźniej z elementem
+    listy, a poza listą mniejsze wcięcie go nie przerywa. Czytnik bez HTML widzi granice inaczej,
+    więc przy `<` w tekście kodem są tylko wiersze treści wspólne dla obu parserów. Wiersz
+    otwierający nigdy nie jest kodem. Bez ``` i `~~~` tekst nie jest parsowany.
+
     Kod wierszowy liczy się tylko w jednym wierszu, bez `|` (tabela dzieli go między komórki)
     i dopóki wcześniej w akapicie nic nie mogło przejąć grawisu.
     """
-    fence = ""
-    indent = pos = block_start = 0
+    rows: set[int] = set()
+    if "```" in text or "~~~" in text:
+        rows = _fence_rows(_TABLE_PARSER, text)
+        if rows and "<" in text:
+            rows &= _fence_rows(_NO_HTML_PARSER, text)
+    # Wiersze dzielone jak w MarkdownIt, a pozycje liczone w oryginalnym tekście (także z CR).
+    bounds = [0, *(hit.end() for hit in _NEWLINE_RE.finditer(text)), len(text)]
     plain = True  # w tym akapicie grawisy na pewno wyznaczają kod
-    for line in text.replace("\r", "\n").split("\n"):
-        start, pos = pos, pos + len(line) + 1
-        body = line.lstrip(" ")
-        depth = len(line) - len(body)
-        if fence:
-            closing = depth <= 3 and body.startswith(fence) and not body.strip().strip(fence[0])
-            if not closing and (depth >= indent or not body.strip()):
-                continue
-            yield block_start, start
-            fence = ""
-            if closing:
-                continue
-        if not body.strip():
+    for row, line in enumerate(_NEWLINE_RE.split(text)):
+        start = bounds[row]
+        if row in rows:
+            yield start, bounds[row + 1]
             plain = True
-        elif opening := _FENCE_RE.fullmatch(line):
-            indent, fence, plain = depth, opening[2], True
-            block_start = pos
+        elif not line.strip() or _FENCE_RE.fullmatch(line):
+            plain = True  # po pustym wierszu i po ogrodzeniu zaczyna się nowy blok
         elif plain:
             runs = list(_TICKS_RE.finditer(line))
             idx = done = 0
@@ -682,8 +696,6 @@ def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
                     yield start + first.start(), start + done
                     idx += 1
             plain = plain and not _NOT_PLAIN_RE.search(line, done)
-    if fence:
-        yield block_start, len(text)
 
 
 def _neutralize_links(text: str) -> str:

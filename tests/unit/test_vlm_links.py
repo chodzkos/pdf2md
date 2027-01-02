@@ -26,11 +26,11 @@ def _reader(preset: str) -> MarkdownIt:
 _READERS = [_reader("commonmark"), _reader("js-default")]
 
 
-def _render(markdown: str) -> tuple[list[str], str]:
-    """Adresy odnośników i obrazów oraz widoczny tekst, ze wszystkich czytników."""
+def _render(markdown: str, readers: list[MarkdownIt] = _READERS) -> tuple[list[str], str]:
+    """Adresy odnośników i obrazów oraz widoczny tekst, domyślnie ze wszystkich czytników."""
     targets: list[str] = []
     visible: list[str] = []
-    for reader in _READERS:
+    for reader in readers:
         for block in reader.parse(markdown):
             for token in [block, *(block.children or [])]:
                 if token.type in ("link_open", "image"):
@@ -148,6 +148,7 @@ CODE = [
     "```\n[a](javascript:x)\n[1]: javascript:x\n```",
     "Opis\n\n```md\n[a](javascript:x)\n```\n\nDalej `[1]: data:x` koniec.",
     "~~~\n<javascript:alert(1)>\n~~~",
+    "Opis\n\n  ```\n[a](javascript:x)\n```",  # wcięte otwarcie poza listą, treść bez wcięcia
 ]
 
 
@@ -179,6 +180,15 @@ FAKE_CODE = [
 @pytest.mark.parametrize("source", FAKE_CODE)
 def test_pozorny_kod_nie_chroni_odnosnika(source: str) -> None:
     _assert_safe(clean_page(source, "text"))
+
+
+def test_ogrodzenie_w_komentarzu_html_nie_chroni_odnosnika() -> None:
+    # Czytnik z HTML: komentarz kończy się na wierszu z `-->`, a ``` w środku niczego nie otwiera.
+    source = "<!--\n```\n-->\n[tekst](data:x) i [ok](https://example.com)"
+    targets, visible = _render(clean_page(source, "text"), [_reader("commonmark")])
+    assert targets == ["https://example.com"]
+    assert "tekst" in visible
+    assert "data:x" in visible
 
 
 def test_tryb_none_nietkniety() -> None:

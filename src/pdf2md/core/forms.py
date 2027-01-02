@@ -66,19 +66,23 @@ def _name_part(raw: object) -> str:
         return str(raw)
 
 
-def _qualified_name(field: DictionaryObject) -> str:
+def _qualified_name(field: DictionaryObject, max_depth: int) -> str:
     """Składa pełną nazwę pola z członów dekodowanych osobno (#193).
 
     ``/TM`` zastępuje całą nazwę i kończy przejście; inaczej ``/Parent`` + ``.`` + ``/T``.
     Poziomy bez ``/T`` nie dają członu (``Adres.Miasto``, #197). Zapętlone ``/Parent``
-    przerywa przejście.
+    przerywa przejście. Ścieżka ``/Parent`` może mieć najwyżej ``max_depth`` różnych
+    węzłów (z polem i poziomami bez nazwy); kolejny zgłasza ``LimitReachedError``.
     """
+    from pypdf.errors import LimitReachedError
     from pypdf.generic import DictionaryObject
 
     parts: list[str] = []
     visited: set[int] = set()
     node = field
     while id(node) not in visited:
+        if len(visited) >= max_depth:
+            raise LimitReachedError("Reached maximum allowed form field depth.")
         visited.add(id(node))
         if "/TM" in node:
             parts.append(_name_part(node["/TM"]))
@@ -152,7 +156,7 @@ def extract_form_fields(pdf_path: str | Path) -> list[FormField]:
             # Field(node) wymaga referencji pośredniej, a pole może być wpisane wprost.
             result.append(
                 FormField(
-                    name=_qualified_name(node),
+                    name=_qualified_name(node, limits.form_fields_maximum_depth),
                     value=_stringify(_resolved(node, "/V")),
                     field_type=_label_type(_resolved(node, "/FT")),
                 )

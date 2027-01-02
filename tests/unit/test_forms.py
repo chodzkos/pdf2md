@@ -406,6 +406,25 @@ def test_pypdf_depth_and_entry_limits_still_apply(tmp_path: Path) -> None:
         extract_form_fields(pdf)
 
 
+def test_pypdf_depth_limit_applies_to_parent_chain_without_kids(tmp_path: Path) -> None:
+    from pypdf import PdfWriter, apply_configuration
+    from pypdf.errors import LimitReachedError
+    from pypdf.generic import NameObject
+
+    writer = PdfWriter()
+    group = _field(writer, "Adres")
+    unnamed = _field(writer)
+    city = _field(writer, "Miasto", "Kraków", "/Tx")
+    _node(unnamed)[NameObject("/Parent")] = group  # sam /Parent, bez /Kids
+    _node(city)[NameObject("/Parent")] = unnamed
+    pdf = _save_form(writer, tmp_path / "form.pdf", [city])
+
+    with apply_configuration(form_fields_maximum_depth=3):
+        assert extract_form_fields(pdf) == [FormField("Adres.Miasto", "Kraków", "text")]
+    with apply_configuration(form_fields_maximum_depth=2), pytest.raises(LimitReachedError):
+        extract_form_fields(pdf)
+
+
 # ── serializery ──────────────────────────────────────────────────────────────
 
 _FIELDS = [FormField("imie", "Jan", "text"), FormField("zgoda", "/Yes", "button")]

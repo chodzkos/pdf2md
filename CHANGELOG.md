@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **Odnośniki Markdown z wyników VLM (#199).** W trybach `text` i `html` odnośniki i obrazy z adresami takimi jak `javascript:` czy `data:` stają się zwykłym tekstem. Nadal działają adresy `http`, `https` i `mailto`, ścieżki względne oraz kotwice. Filtr pomija rozpoznane fragmenty kodu. Gdy nie potrafi ustalić ich granic, w przykładzie może być widoczny zapis encji. Tryb `none` działa bez zmian.
+- **Odnośniki Markdown z wyników VLM (#199).** W trybach `text` i `html` odnośniki i obrazy z adresami takimi jak `javascript:` czy `data:` stają się zwykłym tekstem. Nadal działają adresy `http`, `https` i `mailto`, ścieżki względne oraz kotwice. Filtr pomija rozpoznane fragmenty kodu. Gdy nie potrafi ustalić ich granic, w przykładzie może być widoczny zapis encji. W trybie `text` wiersz z samą twardą spacją nie kończy akapitu przy rozpoznawaniu kodu. Tryb `none` działa bez zmian.
 
 - **Nawiasy kwadratowe w tabelach CLI (#198).** Ścieżka `x[/b].pdf` nie przerywa już `history` błędem `MarkupError`. Historia i plan konwersji (`convert --dry-run`) pokazują pełne nazwy, np. `plik [maj].pdf`, a długie ścieżki zawijają zamiast ucinać. Tabele `compare` i `bench` mają znów nagłówek `Czas [s]`. CLI zachowuje nawiasy także w nazwach profili, wartościach konfiguracji i komunikatach błędów. Komunikaty `Błąd:` (także silnika w `compare`) i `Zapisano:` z `config set` zachowują też pojedynczy końcowy ukośnik wsteczny, np. `C:\dane\`. JSON i CSV pozostają bez zmian.
 

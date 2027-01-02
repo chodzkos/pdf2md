@@ -675,7 +675,7 @@ def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
         if row in rows:
             yield start, bounds[row + 1]
             plain = True
-        elif not line.strip() or _FENCE_RE.fullmatch(line):
+        elif not line.strip(" \t") or _FENCE_RE.fullmatch(line):
             plain = True  # po pustym wierszu i po ogrodzeniu zaczyna się nowy blok
         elif plain:
             runs = list(_TICKS_RE.finditer(line))

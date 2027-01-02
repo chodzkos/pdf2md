@@ -182,6 +182,15 @@ def test_pozorny_kod_nie_chroni_odnosnika(source: str) -> None:
     _assert_safe(clean_page(source, "text"))
 
 
+def test_wiersz_z_nbsp_nie_konczy_pozornego_kodu() -> None:
+    # Wiersz z samą twardą spacją nie jest pusty: akapit i kod zaczęty wyżej trwają dalej.
+    source = "a ` b\n\u00a0\n` [tekst](data:x) `c` i [ok](https://example.com)"
+    targets, visible = _render(clean_page(source, "text"))
+    assert targets == ["https://example.com"] * len(_READERS)
+    assert "tekst" in visible
+    assert "data:x" in visible
+
+
 def test_ogrodzenie_w_komentarzu_html_nie_chroni_odnosnika() -> None:
     # Czytnik z HTML: komentarz kończy się na wierszu z `-->`, a ``` w środku niczego nie otwiera.
     source = "<!--\n```\n-->\n[tekst](data:x) i [ok](https://example.com)"

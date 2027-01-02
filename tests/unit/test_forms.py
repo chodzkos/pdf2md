@@ -7,6 +7,7 @@ import errno
 import json
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -16,10 +17,17 @@ from pdf2md.cli.main import cli
 from pdf2md.core.forms import (
     FormField,
     extract_form_fields,
+    render,
     to_csv,
     to_json,
     to_markdown,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pypdf import PdfWriter
+    from pypdf.generic import DictionaryObject, IndirectObject, PdfObject
 
 
 def _write_form_pdf(path: Path, fields: list[tuple[str | bytes, str]]) -> Path:
@@ -92,6 +100,57 @@ def _write_nested_form_pdf(
     writer._root_object[NameObject("/AcroForm")] = acro
     with path.open("wb") as handle:
         writer.write(handle)
+    return path
+
+
+def _node(ref: IndirectObject) -> DictionaryObject:
+    from pypdf.generic import DictionaryObject
+
+    node = ref.get_object()
+    assert isinstance(node, DictionaryObject)
+    return node
+
+
+def _field(
+    writer: PdfWriter,
+    name: str | None = None,
+    value: str | None = None,
+    ft: str = "",
+    kids: Sequence[IndirectObject] = (),
+) -> IndirectObject:
+    """Dodaje węzeł drzewa pól i zwraca referencję; ``name=None`` → węzeł bez ``/T``.
+
+    Wartość zaczynająca się od ``/`` trafia do ``/V`` jako nazwa PDF (przyciski).
+    """
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject, TextStringObject
+
+    node = DictionaryObject()
+    if name is not None:
+        node[NameObject("/T")] = TextStringObject(name)
+    if value is not None:
+        node[NameObject("/V")] = (
+            NameObject(value) if value.startswith("/") else TextStringObject(value)
+        )
+    if ft:
+        node[NameObject("/FT")] = NameObject(ft)
+    ref = writer._add_object(node)
+    if kids:
+        node[NameObject("/Kids")] = ArrayObject(kids)
+        for kid in kids:
+            _node(kid)[NameObject("/Parent")] = ref
+    return ref
+
+
+def _save_form(writer: PdfWriter, path: Path, roots: Sequence[PdfObject]) -> Path:
+    """Zapisuje PDF, którego ``/AcroForm /Fields`` wskazuje podane węzły."""
+    from pypdf.generic import ArrayObject, DictionaryObject, NameObject
+
+    if not writer.pages:
+        writer.add_blank_page(width=300, height=300)
+    acro = DictionaryObject()
+    acro[NameObject("/Fields")] = ArrayObject(roots)
+    writer.root_object[NameObject("/AcroForm")] = acro
+    writer.write(path)
     return path
 
 
@@ -174,6 +233,177 @@ def test_extract_form_fields_mapping_name_replaces_hierarchy(tmp_path: Path) -> 
     # /TM zastępuje całą nazwę złożoną (bez przedrostka rodzica), jak w pypdf.
     assert fields["eksport żółty"].value == "żółć"
     assert "grupa.pole" not in fields
+
+
+# ── drzewo pól: powtórzone nazwy, węzły bez nazwy, cykle (#197) ──────────────
+
+
+@pytest.mark.parametrize("merged", [False, True], ids=["one_document", "writer_append"])
+def test_same_name_fields_stay_separate_in_every_format(tmp_path: Path, merged: bool) -> None:
+    from pypdf import PdfWriter
+
+    pdf = tmp_path / "form.pdf"
+    if merged:
+        writer = PdfWriter()
+        for city in ("Kraków", "Warszawa"):
+            writer.append(_write_form_pdf(tmp_path / f"{city}.pdf", [("Miasto", city)]))
+        writer.write(pdf)
+    else:
+        _write_form_pdf(pdf, [("Miasto", "Kraków"), ("Miasto", "Warszawa")])
+
+    fields = extract_form_fields(pdf)
+
+    assert json.loads(render(fields, "json")) == [
+        {"name": "Miasto", "value": "Kraków", "field_type": "text"},
+        {"name": "Miasto", "value": "Warszawa", "field_type": "text"},
+    ]
+    assert render(fields, "csv").splitlines() == [
+        "name,value,type",
+        "Miasto,Kraków,text",
+        "Miasto,Warszawa,text",
+    ]
+    assert render(fields, "md").splitlines()[2:] == [
+        "| Miasto | Kraków | text |",
+        "| Miasto | Warszawa | text |",
+    ]
+
+
+def test_identical_direct_fields_are_separate(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    roots = [_node(_field(writer, "Miasto", "Kraków", "/Tx")) for _ in range(2)]
+    pdf = _save_form(writer, tmp_path / "form.pdf", roots)
+
+    assert extract_form_fields(pdf) == [FormField("Miasto", "Kraków", "text")] * 2
+
+
+def test_ordinary_form_unchanged_in_every_format(tmp_path: Path) -> None:
+    pdf = _write_form_pdf(tmp_path / "form.pdf", [("imie", "Jan"), ("nazwisko", "Kowalski")])
+
+    fields = extract_form_fields(pdf)
+
+    assert json.loads(render(fields, "json")) == [
+        {"name": "imie", "value": "Jan", "field_type": "text"},
+        {"name": "nazwisko", "value": "Kowalski", "field_type": "text"},
+    ]
+    assert render(fields, "csv") == "name,value,type\r\nimie,Jan,text\r\nnazwisko,Kowalski,text\r\n"
+    assert render(fields, "md") == (
+        "| Pole | Wartość | Typ |\n| --- | --- | --- |\n"
+        "| imie | Jan | text |\n| nazwisko | Kowalski | text |\n"
+    )
+
+
+def test_named_group_node_stays_before_its_children(tmp_path: Path) -> None:
+    pdf = _write_nested_form_pdf(tmp_path / "form.pdf", b"grupa", b"pole", "x")
+
+    assert extract_form_fields(pdf) == [
+        FormField("grupa", "", ""),
+        FormField("grupa.pole", "x", "text"),
+    ]
+
+
+def test_unnamed_nodes_are_traversed_and_left_out_of_names(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    city = _field(writer, "Miasto", "Kraków", "/Tx")
+    roots = [
+        _field(writer, "Adres", kids=[_field(writer, kids=[city])]),
+        _field(writer, kids=[_field(writer, "Kod", "30-001", "/Tx")]),
+    ]
+    pdf = _save_form(writer, tmp_path / "form.pdf", roots)
+
+    assert extract_form_fields(pdf) == [
+        FormField("Adres", "", ""),
+        FormField("Adres.Miasto", "Kraków", "text"),
+        FormField("Kod", "30-001", "text"),
+    ]
+
+
+def test_widgets_and_radio_group_give_one_record_per_field(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        ArrayObject,
+        DictionaryObject,
+        NameObject,
+        NumberObject,
+        RectangleObject,
+    )
+
+    writer = PdfWriter()
+    texts = [_field(writer), _field(writer)]
+    buttons = [_field(writer), _field(writer)]
+    for label, text_ref, button_ref in zip(("/K", "/M"), texts, buttons, strict=True):
+        page = writer.add_blank_page(width=300, height=300)
+        page[NameObject("/Annots")] = ArrayObject([text_ref, button_ref])
+        for ref, y in ((text_ref, 50), (button_ref, 100)):
+            widget = _node(ref)
+            widget[NameObject("/Subtype")] = NameObject("/Widget")
+            widget[NameObject("/Rect")] = RectangleObject((50, y, 150, y + 20))
+        button = _node(button_ref)
+        button[NameObject("/AS")] = NameObject(label if label == "/K" else "/Off")
+        states = DictionaryObject({NameObject(s): DictionaryObject() for s in (label, "/Off")})
+        button[NameObject("/AP")] = DictionaryObject({NameObject("/N"): states})
+
+    text = _field(writer, "imie", "Jan", "/Tx", kids=texts)
+    radio = _field(writer, "plec", "/K", "/Btn", kids=buttons)
+    _node(radio)[NameObject("/Ff")] = NumberObject(1 << 15)  # bit Radio
+    pdf = _save_form(writer, tmp_path / "form.pdf", [text, radio])
+
+    assert extract_form_fields(pdf) == [
+        FormField("imie", "Jan", "text"),
+        FormField("plec", "/K", "button"),
+    ]
+
+
+def test_repeated_reference_to_one_field_gives_one_record(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    shared = _field(writer, "pole", "x", "/Tx")
+    group = _field(writer, "grupa", kids=[shared, shared])
+    pdf = _save_form(writer, tmp_path / "form.pdf", [group, shared, group])
+
+    assert extract_form_fields(pdf) == [
+        FormField("grupa", "", ""),
+        FormField("grupa.pole", "x", "text"),
+    ]
+
+
+def test_parent_and_kids_cycles_end_the_traversal(tmp_path: Path) -> None:
+    from pypdf import PdfWriter
+    from pypdf.generic import ArrayObject, NameObject
+
+    writer = PdfWriter()
+    inner = _field(writer, "b", "2", "/Tx")
+    outer = _field(writer, "a", "1", "/Tx", kids=[inner])
+    _node(inner)[NameObject("/Kids")] = ArrayObject([outer])  # cykl /Kids
+    _node(outer)[NameObject("/Parent")] = inner  # cykl /Parent
+    pdf = _save_form(writer, tmp_path / "form.pdf", [outer])
+
+    assert extract_form_fields(pdf) == [
+        FormField("b.a", "1", "text"),
+        FormField("a.b", "2", "text"),
+    ]
+
+
+def test_pypdf_depth_and_entry_limits_still_apply(tmp_path: Path) -> None:
+    from pypdf import PdfWriter, apply_configuration
+    from pypdf.errors import LimitReachedError
+
+    writer = PdfWriter()
+    node = _field(writer, "dno", "x", "/Tx")
+    for _ in range(3):
+        node = _field(writer, kids=[node])
+    pdf = _save_form(writer, tmp_path / "form.pdf", [node])
+
+    with apply_configuration(form_fields_maximum_depth=4):
+        assert extract_form_fields(pdf) == [FormField("dno", "x", "text")]
+    with apply_configuration(form_fields_maximum_depth=3), pytest.raises(LimitReachedError):
+        extract_form_fields(pdf)
+    with apply_configuration(form_fields_maximum_entries=3), pytest.raises(LimitReachedError):
+        extract_form_fields(pdf)
 
 
 # ── serializery ──────────────────────────────────────────────────────────────

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 
 from pdf2md.cli.main import cli
 from pdf2md.core.compare import compare_engines, compute_metrics, make_llm_scorer
@@ -179,6 +180,8 @@ def test_compare_command_renders_table_and_writes(
     ]
     monkeypatch.setattr(engine_registry, "get_all", lambda: fakes)
     monkeypatch.setattr(engine_registry, "get_available", lambda: fakes)
+    # Stała, szeroka konsola bez ANSI: nagłówki nie zawijają się niezależnie od terminala.
+    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=400, force_terminal=False))
 
     result = CliRunner().invoke(cli, ["compare", str(pdf), "--output-dir", str(out_dir)])
 
@@ -187,6 +190,7 @@ def test_compare_command_renders_table_and_writes(
     assert (out_dir / "doc_Alpha.md").read_text(encoding="utf-8") == _TABLE_MD
     assert not (out_dir / "doc_Beta.md").exists()
     assert "Porównanie silników" in result.output
+    assert "Czas [s]" in result.output
     assert "Alpha" in result.output
     assert "Beta" in result.output
 
@@ -198,14 +202,19 @@ def test_compare_command_fails_when_all_engines_fail(
     from pdf2md.cli.main import engine_registry
 
     pdf = _make_pdf(cli_test_env)
-    fakes = [FakeEngine("Alpha", raises=RuntimeError("padło"))]
+    message = "padło [maj] x[/b] C:\\out\\"
+    fakes = [FakeEngine("Alpha", raises=RuntimeError(message))]
     monkeypatch.setattr(engine_registry, "get_all", lambda: fakes)
     monkeypatch.setattr(engine_registry, "get_available", lambda: fakes)
+    # Stała, szeroka konsola bez ANSI: wiersz błędu nie zawija się niezależnie od terminala.
+    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=400, force_terminal=False))
 
     result = CliRunner().invoke(cli, ["compare", str(pdf), "--output-dir", str(cli_test_env / "c")])
 
     assert result.exit_code != 0
     assert "Żaden silnik" in result.output
+    # Wiersz poza tabelą: cały komunikat dosłownie, z jednym końcowym ukośnikiem wstecznym.
+    assert f"Błąd (Alpha): {message}" in result.output.splitlines()
 
 
 def test_compare_command_errors_when_no_engines(

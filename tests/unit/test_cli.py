@@ -13,6 +13,7 @@ from typing import Any
 import click
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 
 from pdf2md.cli.main import cli
 from pdf2md.core import config, history
@@ -225,6 +226,206 @@ def test_config_show_returns_zero(cli_test_env: Path) -> None:
     result = CliRunner().invoke(cli, ["config", "show"])
 
     assert result.exit_code == 0
+
+
+def _wide_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stała, szeroka konsola bez ANSI: tabele nie zawijają tekstu niezależnie od terminala."""
+    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=400, force_terminal=False))
+
+
+def test_history_table_shows_brackets_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    history.record(
+        input_path="plik [maj].pdf",
+        engine="Marker",
+        output_path="wynik [maj].md",
+        status="ok",
+        duration_s=1.0,
+    )
+    result = CliRunner().invoke(cli, ["history"])
+
+    assert result.exit_code == 0, result.output
+    assert "plik [maj].pdf" in result.output
+    assert "wynik [maj].md" in result.output
+
+
+def test_history_table_shows_closing_tags_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    history.record(
+        input_path="x[/b].pdf",
+        engine="Marker",
+        status="error",
+        duration_s=1.0,
+        error_msg="zły [/red] znacznik [maj]",
+    )
+
+    result = CliRunner().invoke(cli, ["history"])
+
+    assert result.exit_code == 0, result.output
+    assert "x[/b].pdf" in result.output
+    assert "zły [/red] znacznik [maj]" in result.output
+
+
+def test_convert_dry_run_shows_bracket_paths_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    monkeypatch.chdir(cli_test_env)
+    Path("plik [maj].pdf").write_bytes(b"%PDF-1.7\n%%EOF\n")
+
+    result = CliRunner().invoke(cli, ["convert", "plik [maj].pdf", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "Plan konwersji: plik [maj].pdf" in result.output
+    output_row = next(line for line in result.output.splitlines() if "Wyjście" in line)
+    assert "plik [maj].md" in output_row
+
+
+@pytest.fixture(params=[False, True], ids=["modern", "legacy_windows"])
+def narrow_console(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stała, wąska konsola bez ANSI: długie komórki muszą się zawinąć, a nie uciąć.
+
+    Oba warianty ramek Rich (domyślny i ``legacy_windows``) na każdym systemie.
+    """
+    monkeypatch.setattr(
+        "pdf2md.cli.main.console",
+        Console(width=80, force_terminal=False, legacy_windows=request.param),
+    )
+
+
+def _table_data_rows(output: str, columns: int) -> list[list[str]]:
+    """Komórki wierszy danych tabeli Rich: tylko linie po separatorze nagłówka.
+
+    Separator zaczyna się od ``┡`` (domyślnie) albo ``├`` (``legacy_windows``). Samo ``│``
+    nie odróżnia danych od nagłówka: w ``legacy_windows`` nagłówek też ma ``│``.
+    """
+    lines = output.splitlines()
+    separator = next(index for index, line in enumerate(lines) if line.startswith(("┡", "├")))
+    rows = [
+        [cell.strip() for cell in line.split("│")[1:-1]]
+        for line in lines[separator + 1 :]
+        if "│" in line
+    ]
+    return [row for row in rows if len(row) == columns]
+
+
+@pytest.mark.parametrize("month", ["maj", "lut"])
+def test_history_table_narrow_console_keeps_whole_bracket_cells(
+    cli_test_env: Path, narrow_console: None, month: str
+) -> None:
+    source = f"Sprawozdanie-kwartalne[{month}].pdf"
+    target = f"Sprawozdanie-kwartalne[{month}].md"
+    history.record(
+        input_path=source,
+        engine="Marker",
+        output_path=target,
+        status="ok",
+        duration_s=1.0,
+    )
+
+    result = CliRunner().invoke(cli, ["history"])
+
+    assert result.exit_code == 0, result.output
+    rows = _table_data_rows(result.output, columns=9)
+    assert "".join(row[7] for row in rows) == source
+    assert "".join(row[8] for row in rows) == target
+
+
+@pytest.mark.parametrize("month", ["maj", "lut"])
+def test_convert_dry_run_narrow_console_keeps_whole_bracket_output(
+    cli_test_env: Path, narrow_console: None, monkeypatch: pytest.MonkeyPatch, month: str
+) -> None:
+    monkeypatch.chdir(cli_test_env)
+    Path("plik.pdf").write_bytes(b"%PDF-1.7\n%%EOF\n")
+    output = f"Sprawozdanie-finansowe-skonsolidowane-za-pierwszy-kwartal-2026[{month}].md"
+
+    result = CliRunner().invoke(cli, ["convert", "plik.pdf", "--dry-run", "--output", output])
+
+    assert result.exit_code == 0, result.output
+    rows = _table_data_rows(result.output, columns=2)
+    start = next(index for index, row in enumerate(rows) if row[0] == "Wyjście")
+    fragments = [rows[start][1]]
+    for label, value in rows[start + 1 :]:
+        if label:
+            break
+        fragments.append(value)
+    assert "".join(fragments) == output
+    assert not Path(output).exists()
+
+
+def test_list_profiles_shows_bracket_names_and_errors_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pdf2md.scan import profiles
+
+    _wide_console(monkeypatch)
+    monkeypatch.setattr(profiles, "_USER_PROFILES_DIR", cli_test_env)
+    (cli_test_env / "dobry [maj].yaml").write_text(
+        'name: "dobry [maj]"\nconversion:\n  engine: "moj[silnik]"\n  lang: "pol[/b]"\n',
+        encoding="utf-8",
+    )
+    # Nieznany klucz trafia do komunikatu błędu walidacji profilu.
+    (cli_test_env / "zepsuty [x].yaml").write_text('"[/red]": 1\n', encoding="utf-8")
+
+    result = CliRunner().invoke(cli, ["list-profiles"])
+
+    assert result.exit_code == 0, result.output
+    good_row = next(line for line in result.output.splitlines() if "dobry [maj]" in line)
+    assert "moj[silnik]" in good_row
+    assert "pol[/b]" in good_row
+    assert "zepsuty [x]" in result.output
+    assert "błąd:" in result.output
+    assert "[/red]" in result.output
+
+
+def test_config_and_llm_tables_show_bracket_values_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    value = "model [maj] x[/b]"
+
+    saved = CliRunner().invoke(cli, ["config", "set", "ollama_model", value])
+
+    assert saved.exit_code == 0, saved.output
+    assert f"ollama_model = {value}" in saved.output
+    for command in (["config", "show"], ["list-llm"]):
+        result = CliRunner().invoke(cli, command)
+        assert result.exit_code == 0, result.output
+        assert value in result.output
+
+
+def test_config_set_shows_single_trailing_backslash_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    monkeypatch.delenv("DEFAULT_OUTPUT_DIR", raising=False)
+    value = "C:\\out\\"
+
+    result = CliRunner().invoke(cli, ["config", "set", "default_output_dir", value])
+
+    assert result.exit_code == 0, result.output
+    saved_row = next(line for line in result.output.splitlines() if "Zapisano:" in line)
+    assert saved_row == f"Zapisano: default_output_dir = {value}"
+    assert config.get_settings().default_output_dir == value
+
+
+def test_report_file_error_shows_brackets_and_trailing_backslash_literal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pdf2md.cli.main import _report_file_error
+
+    _wide_console(monkeypatch)
+
+    _report_file_error(False, "plik [maj].pdf", "brak katalogu x[/b] C:\\out\\")
+
+    assert capsys.readouterr().out.splitlines() == [
+        "Błąd: plik [maj].pdf: brak katalogu x[/b] C:\\out\\"
+    ]
 
 
 def test_config_set_accepts_docling_section_key(cli_test_env: Path) -> None:

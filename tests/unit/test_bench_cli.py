@@ -14,6 +14,7 @@ from typing import Any
 import pypdf
 import pytest
 from click.testing import CliRunner, Result
+from rich.console import Console
 
 pytest.importorskip("rapidfuzz")
 
@@ -388,12 +389,14 @@ def test_bench_marker_measures_whole_document_despite_page_limit(
 def test_bench_text_mode_prints_table(env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     corpus = _corpus(env / "korpus", {"a.pdf": PANGRAM, "b.pdf": "kota"})
     _use(monkeypatch, MapEngine("Atrapa", {"a.pdf": "Zażółć gęśla jaźń", "b.pdf": "kot"}))
+    # Stała, szeroka konsola bez ANSI: nagłówki nie zawijają się niezależnie od terminala.
+    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=400, force_terminal=False))
 
     result = _run("bench", str(corpus), "--engine", "atrapa")
 
     assert result.exit_code == 0, result.output
     out = " ".join(result.stdout.split())
-    for header in ("Silnik", "Błąd znakowy", "Polskie znaki", "Strony", "Błędy"):
+    for header in ("Silnik", "Błąd znakowy", "Polskie znaki", "Czas [s]", "Strony", "Błędy"):
         assert header in out
     assert "Atrapa" in out
     assert "9,5%" in out  # 2/21 = 9,52%

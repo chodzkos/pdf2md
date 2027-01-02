@@ -30,6 +30,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.table import Table
+from rich.text import Text
 
 from pdf2md import __version__
 from pdf2md.cli.json_output import (
@@ -769,6 +770,11 @@ def _plain_console() -> Console:
     return Console(no_color=True, highlight=False, force_terminal=False, width=100)
 
 
+def _literal_title(title: str) -> Text:
+    """Tytuł tabeli z danymi użytkownika: dosłowny, w domyślnym stylu tytułu."""
+    return Text(title, style="table.title")
+
+
 def _engine_status(item: dict[str, object]) -> str:
     """Status silnika jako stabilny kod: available / server_unreachable / requires_linux /
     not_installed (wspólny dla tabeli tekstowej i `--json`)."""
@@ -928,7 +934,7 @@ def _print_llm_table(settings: Settings) -> None:
         table.add_row(
             row["name"],
             _LLM_STATUS_LABELS[row["status"]],
-            row["model"],
+            Text(str(row["model"] or "")),
             api_key,
             row["description"],
         )
@@ -944,9 +950,9 @@ def _print_dry_run(
 ) -> None:
     deps = check_all()
     for path in files:
-        table = Table(title=f"Plan konwersji: {path}")
+        table = Table(title=_literal_title(f"Plan konwersji: {path}"))
         table.add_column("Pole")
-        table.add_column("Wartość")
+        table.add_column("Wartość", overflow="fold")
         if is_image_input(path):
             table.add_row("Typ wejścia", "obraz")
             table.add_row("Strony/klatki", str(_image_page_count(path)))
@@ -956,8 +962,8 @@ def _print_dry_run(
             table.add_row("Strony", str(pdf_info["pages"]))
         table.add_row("Silnik", engine.name)
         table.add_row("Silnik dostępny", "tak" if engine_available else "nie")
-        table.add_row("LLM", llm_name)
-        table.add_row("Wyjście", str(output_paths[path]))
+        table.add_row("LLM", Text(llm_name))
+        table.add_row("Wyjście", Text(str(output_paths[path])))
         table.add_row(
             "Tesseract",
             "tak" if deps["tesseract"]["available"] else "nie",
@@ -977,10 +983,10 @@ def _print_comparison(
     out: Console | None = None,
 ) -> None:
     out = out or console
-    table = Table(title=f"Porównanie silników: {source.name}")
+    table = Table(title=_literal_title(f"Porównanie silników: {source.name}"))
     table.add_column("Silnik")
     table.add_column("Status", justify="center")
-    table.add_column("Czas [s]", justify="right")
+    table.add_column(Text("Czas [s]"), justify="right")
     table.add_column("Znaki", justify="right")
     table.add_column("Nagłówki", justify="right")
     table.add_column("Tabele", justify="right")
@@ -988,6 +994,7 @@ def _print_comparison(
         table.add_column("Ocena LLM", justify="right")
     table.add_column("Plik")
     for result in results:
+        row: list[str | Text]
         if result.status == "ok" and result.metrics is not None:
             row = [
                 result.engine,
@@ -999,12 +1006,12 @@ def _print_comparison(
             ]
             if scored:
                 row.append("—" if result.llm_score is None else str(result.llm_score))
-            row.append(result.output_path.name if result.output_path else "—")
+            row.append(Text(result.output_path.name) if result.output_path else "—")
         else:
             row = [result.engine, "[red]✗[/]", f"{result.duration_s:.2f}", "—", "—", "—"]
             if scored:
                 row.append("—")
-            row.append(f"[red]{(result.error or '')[:60]}[/]")
+            row.append(Text((result.error or "")[:60], style="red"))
         table.add_row(*row)
     out.print(table)
     if unavailable:
@@ -1217,7 +1224,7 @@ def _report_file_error(json_mode: bool, label: str, message: str) -> None:
         # Bez Rich: komunikat w jednym wierszu (bez zawijania), żeby dało się go grepować.
         click.echo(f"Błąd: {label}: {message}", err=True)
     else:
-        console.print(f"[red]Błąd:[/] {label}: {message}")
+        console.print(Text.assemble(("Błąd:", "red"), f" {label}: {message}"))
 
 
 def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[str, str]:
@@ -1536,7 +1543,7 @@ def convert(
         console=out,
     ) as progress:
         for path in input_files:
-            task_id = progress.add_task(f"Konwertuję {path.name}", total=None)
+            task_id = progress.add_task(f"Konwertuję {escape(path.name)}", total=None)
             engine_kwargs: dict[str, object] = dict(scan_kwargs)
             scan_usage = CorrectionUsage()
             if is_scan_engine:
@@ -1860,7 +1867,9 @@ def compare(
     _print_comparison(path, results, unavailable, scored=llm_scorer is not None)
     for result in results:
         if result.status == "error":
-            console.print(f"[red]Błąd ({result.engine}):[/] {result.error}")
+            console.print(
+                Text.assemble((f"Błąd ({result.engine}):", "red"), " ", str(result.error))
+            )
 
     if not ok_count:
         raise CliError("Żaden silnik nie skonwertował pliku.", "conversion_failed")
@@ -1933,10 +1942,10 @@ def _bench_engine_row(bench: EngineBench) -> dict[str, Any]:
 
 
 def _print_bench(corpus: Corpus, benches: list[EngineBench], out: Console) -> None:
-    table = Table(title=f"Pomiar jakości: {corpus.root} ({len(corpus.items)} dok.)")
+    table = Table(title=_literal_title(f"Pomiar jakości: {corpus.root} ({len(corpus.items)} dok.)"))
     table.add_column("Silnik", no_wrap=True)
     for column in ("Błąd znakowy", "Polskie znaki", "Czas [s]", "s/stronę", "Strony", "Błędy"):
-        table.add_column(column, justify="right")
+        table.add_column(Text(column), justify="right")
     for bench in benches:
         score = bench.score
         per_page = bench.seconds_per_page
@@ -1953,9 +1962,10 @@ def _print_bench(corpus: Corpus, benches: list[EngineBench], out: Console) -> No
     for bench in benches:
         if bench.skipped:
             reasons = ", ".join(sorted({result.reason or "" for result in bench.skipped}))
-            out.print(f"[dim]{bench.engine}: pominięto {len(bench.skipped)} dok. ({reasons})[/]")
+            skipped = f"{bench.engine}: pominięto {len(bench.skipped)} dok. ({reasons})"
+            out.print(Text(skipped, style="dim"))
     for skip in corpus.skipped:
-        out.print(f"[dim]Pominięto {skip.relative}: {skip.reason}[/]")
+        out.print(Text(f"Pominięto {skip.relative}: {skip.reason}", style="dim"))
 
 
 @cli.command()
@@ -2414,17 +2424,17 @@ def list_profiles_cmd(json_mode: bool) -> None:
             ocr = profile.ocr.engine or profile.ocr.primary or "—"
             llm = profile.llm_cleanup.model if profile.llm_cleanup.enabled else "—"
             table.add_row(
-                name,
-                conversion.engine or "—",
-                conversion.lang or "—",
-                conversion.llm or llm,
+                Text(name),
+                Text(conversion.engine or "—"),
+                Text(conversion.lang or "—"),
+                Text(conversion.llm or llm or ""),
                 str(profile.dpi),
-                str(ocr),
+                Text(str(ocr)),
                 "tak" if profile.output.epub else "nie",
             )
         except Exception as exc:
             # pokaż błędny profil w tabeli zamiast wywalać całą listę
-            table.add_row(name, "—", "—", "—", "—", "—", f"błąd: {exc}")
+            table.add_row(Text(name), "—", "—", "—", "—", "—", Text(f"błąd: {exc}"))
     console.print(table)
 
 
@@ -2476,21 +2486,21 @@ def history_cmd(
     table.add_column("LLM")
     table.add_column("Tryb")
     table.add_column("s", justify="right")
-    table.add_column("Wejście")
-    table.add_column("Wynik / błąd")
+    table.add_column("Wejście", overflow="fold")
+    table.add_column("Wynik / błąd", overflow="fold")
 
     for entry in entries:
         status = "[green]ok[/]" if entry.status == "ok" else "[red]error[/]"
         table.add_row(
             str(entry.id),
-            entry.ts,
+            Text(entry.ts),
             status,
-            entry.engine,
-            entry.llm_provider,
-            entry.llm_mode,
+            Text(entry.engine),
+            Text(entry.llm_provider),
+            Text(entry.llm_mode),
             f"{entry.duration_s:.2f}",
-            entry.input_path,
-            entry.output_path if entry.status == "ok" else entry.error_msg,
+            Text(entry.input_path),
+            Text(entry.output_path if entry.status == "ok" else entry.error_msg),
         )
     console.print(table)
 
@@ -2671,12 +2681,14 @@ def scan(
         return
     console.print(
         Panel(
-            f"Profil: {prof.name}\n"
-            f"Strony: {result.pages} · Rozdziały: {result.metadata.get('chapters')}\n"
-            f"Markdown: {result.metadata.get('book_md_path')}\n"
-            f"EPUB: {result.metadata.get('epub_path') or '—'}\n"
-            f"Raport: {result.metadata.get('report_path') or '—'}\n"
-            f"Czas: {elapsed:.1f}s",
+            Text(
+                f"Profil: {prof.name}\n"
+                f"Strony: {result.pages} · Rozdziały: {result.metadata.get('chapters')}\n"
+                f"Markdown: {result.metadata.get('book_md_path')}\n"
+                f"EPUB: {result.metadata.get('epub_path') or '—'}\n"
+                f"Raport: {result.metadata.get('report_path') or '—'}\n"
+                f"Czas: {elapsed:.1f}s"
+            ),
             title="Scan Pipeline",
         )
     )
@@ -2718,7 +2730,7 @@ def doctor(ctx: click.Context, plain: bool, probe_remote: bool, json_mode: bool)
     system_table.add_column("Status")
     system_table.add_row("OS", _detect_os_label())
     system_table.add_row("Python", sys.version.split()[0])
-    system_table.add_row("Platforma", str(deps.get("system", {}).get("platform", "")))
+    system_table.add_row("Platforma", Text(str(deps.get("system", {}).get("platform", ""))))
     out.print(system_table)
 
     gpu = deps["gpu"]
@@ -2740,9 +2752,11 @@ def doctor(ctx: click.Context, plain: bool, probe_remote: bool, json_mode: bool)
         device_label = f"{device_name}, {hw.vram_gb:.0f} GB"
     else:
         device_label = device_name or "brak"
-    gpu_table.add_row("CUDA version", cuda_version)
-    gpu_table.add_row("Urządzenie", device_label)
-    gpu_table.add_row("Ocena sprzętu", _hardware_summary(hw, str(gpu.get("cuda_version") or "")))
+    gpu_table.add_row("CUDA version", Text(cuda_version))
+    gpu_table.add_row("Urządzenie", Text(device_label))
+    gpu_table.add_row(
+        "Ocena sprzętu", Text(_hardware_summary(hw, str(gpu.get("cuda_version") or "")))
+    )
     out.print(gpu_table)
 
     tools_table = Table(title="Narzędzia")
@@ -2753,7 +2767,7 @@ def doctor(ctx: click.Context, plain: bool, probe_remote: bool, json_mode: bool)
     tesseract_status = (
         "✅ " + str(tesseract.get("version", "")) if tesseract["available"] else "❌ brak"
     )
-    tools_table.add_row("Tesseract", tesseract_status)
+    tools_table.add_row("Tesseract", Text(tesseract_status))
     tools_table.add_row("Tesseract pol/eng", "✅ tak" if {"pol", "eng"} <= langs else "⚠️ niepełne")
     # E13 (`pdf2md ocr-pdf`): pakiet języka polskiego z tej samej sondy Tesseracta + OCRmyPDF.
     tools_table.add_row(
@@ -2763,7 +2777,7 @@ def doctor(ctx: click.Context, plain: bool, probe_remote: bool, json_mode: bool)
     ocrmypdf_installed = ocrmypdf_version()
     tools_table.add_row(
         "OCRmyPDF (ocr-pdf)",
-        f"✅ {ocrmypdf_installed}"
+        Text(f"✅ {ocrmypdf_installed}")
         if ocrmypdf_installed
         else f"⚠️ brak (opcjonalny: {OCR_PDF_INSTALL_HINT})",
     )
@@ -2783,23 +2797,25 @@ def doctor(ctx: click.Context, plain: bool, probe_remote: bool, json_mode: bool)
     ollama_report = _ollama_model_report(ollama, settings)
     out.print(
         Panel(
-            f"Status: {'✅ działa' if ollama['available'] else '❌ niedostępna'}\n"
-            f"Modele: {ollama_models}\n"
-            f"Model z configu: {_model_presence_label(ollama_report)}",
+            Text(
+                f"Status: {'✅ działa' if ollama['available'] else '❌ niedostępna'}\n"
+                f"Modele: {ollama_models}\n"
+                f"Model z configu: {_model_presence_label(ollama_report)}"
+            ),
             title="Ollama",
         )
     )
-    out.print(Panel(_local_llm_panel_text(local_llm), title="Lokalny endpoint LLM (local)"))
+    out.print(Panel(Text(_local_llm_panel_text(local_llm)), title="Lokalny endpoint LLM (local)"))
 
     _print_engine_table(hw, out)
 
     keys_table = Table(title="Klucze API")
     keys_table.add_column("Provider")
     keys_table.add_column("Status")
-    keys_table.add_row("Anthropic", _mask_secret(settings.anthropic_api_key))
-    keys_table.add_row("OpenAI", _mask_secret(settings.openai_api_key))
-    keys_table.add_row("Gemini", _mask_secret(settings.gemini_api_key))
-    keys_table.add_row("Lokalny endpoint (local)", _mask_secret(settings.local_llm_api_key))
+    keys_table.add_row("Anthropic", Text(_mask_secret(settings.anthropic_api_key)))
+    keys_table.add_row("OpenAI", Text(_mask_secret(settings.openai_api_key)))
+    keys_table.add_row("Gemini", Text(_mask_secret(settings.gemini_api_key)))
+    keys_table.add_row("Lokalny endpoint (local)", Text(_mask_secret(settings.local_llm_api_key)))
     out.print(keys_table)
 
 
@@ -2829,7 +2845,7 @@ def config_show(ctx: click.Context) -> None:
             value = "(ustawiony — wartość ukryta)" if str(value).strip() else "brak"
         elif _is_secret_key(key):
             value = _mask_secret(str(value))
-        table.add_row(key, str(value))
+        table.add_row(key, Text(str(value)))
     console.print(table)
 
 
@@ -2880,7 +2896,7 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
         # Sekret nie trafia na ekran ani w całości, ani jako maska z fragmentami (historia
         # terminala, logi CI) — wystarczy potwierdzenie, że został zapisany albo wyczyszczony.
         shown = "(ustawiony — wartość ukryta)" if str(shown).strip() else "(wyczyszczony)"
-    console.print(f"[green]Zapisano:[/] {field_name} = {shown}")
+    console.print(Text.assemble(("Zapisano:", "green"), f" {field_name} = ", str(shown)))
     env_var = settings.env_sources.get(field_name)
     if env_var is not None:
         # Nazwa zmiennej z chwili odczytu ustawień; bez wartości, bo zmienna może zawierać sekret.

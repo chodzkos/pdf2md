@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Nawiasy kwadratowe w tabelach CLI (#198).** Ścieżka `x[/b].pdf` nie przerywa już `history` błędem `MarkupError`. Historia i plan konwersji (`convert --dry-run`) pokazują pełne nazwy, np. `plik [maj].pdf`, a długie ścieżki zawijają zamiast ucinać. Tabele `compare` i `bench` mają znów nagłówek `Czas [s]`. CLI zachowuje nawiasy także w nazwach profili, wartościach konfiguracji i komunikatach błędów. Komunikaty `Błąd:` (także silnika w `compare`) i `Zapisano:` z `config set` zachowują też pojedynczy końcowy ukośnik wsteczny, np. `C:\dane\`. JSON i CSV pozostają bez zmian.
+
 - **Pola formularza o tej samej nazwie (#197).** `pdf2md forms` zachowuje w JSON, CSV i Markdownie wszystkie pola o tej samej nazwie w kolejności dokumentu. Wcześniej po połączeniu formularzy zostawało tylko ostatnie z nich. Polecenie odczytuje też pola pod węzłem bez nazwy lub pod grupą z pustą nazwą, pomijając ten poziom w nazwie pola, np. `Adres.Miasto`. Taka grupa nie daje własnego wiersza, a pole z pustą nazwą pozostaje w wyniku. Kilka widżetów tego samego pola nadal daje jeden rekord. Limit głębokości formularza obowiązuje też przy odczycie nazwy pola przez łańcuch `/Parent`.
 
 - **Nawiasy w ścieżkach i polskie nazwy pól formularza (#193).** `forms -o`, `convert --verbose` i `history --csv` pokazują w potwierdzeniu zapisu pełną nazwę pliku, np. `wynik [maj].csv`. `forms` odczytuje też nazwy pól zapisane w UTF-8 bez BOM przez PyMuPDF. W JSON, CSV i Markdownie pojawia się teraz `duże pole` zamiast `duÅ¼e pole`.

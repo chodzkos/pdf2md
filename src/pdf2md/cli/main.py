@@ -952,7 +952,7 @@ def _print_dry_run(
     for path in files:
         table = Table(title=_literal_title(f"Plan konwersji: {path}"))
         table.add_column("Pole")
-        table.add_column("Wartość")
+        table.add_column("Wartość", overflow="fold")
         if is_image_input(path):
             table.add_row("Typ wejścia", "obraz")
             table.add_row("Strony/klatki", str(_image_page_count(path)))
@@ -986,7 +986,7 @@ def _print_comparison(
     table = Table(title=_literal_title(f"Porównanie silników: {source.name}"))
     table.add_column("Silnik")
     table.add_column("Status", justify="center")
-    table.add_column("Czas [s]", justify="right")
+    table.add_column(Text("Czas [s]"), justify="right")
     table.add_column("Znaki", justify="right")
     table.add_column("Nagłówki", justify="right")
     table.add_column("Tabele", justify="right")
@@ -1945,7 +1945,7 @@ def _print_bench(corpus: Corpus, benches: list[EngineBench], out: Console) -> No
     table = Table(title=_literal_title(f"Pomiar jakości: {corpus.root} ({len(corpus.items)} dok.)"))
     table.add_column("Silnik", no_wrap=True)
     for column in ("Błąd znakowy", "Polskie znaki", "Czas [s]", "s/stronę", "Strony", "Błędy"):
-        table.add_column(column, justify="right")
+        table.add_column(Text(column), justify="right")
     for bench in benches:
         score = bench.score
         per_page = bench.seconds_per_page
@@ -2486,8 +2486,8 @@ def history_cmd(
     table.add_column("LLM")
     table.add_column("Tryb")
     table.add_column("s", justify="right")
-    table.add_column("Wejście")
-    table.add_column("Wynik / błąd")
+    table.add_column("Wejście", overflow="fold")
+    table.add_column("Wynik / błąd", overflow="fold")
 
     for entry in entries:
         status = "[green]ok[/]" if entry.status == "ok" else "[red]error[/]"

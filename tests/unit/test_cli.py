@@ -285,6 +285,67 @@ def test_convert_dry_run_shows_bracket_paths_literal(
     assert "plik [maj].md" in output_row
 
 
+def _narrow_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stała, wąska konsola bez ANSI: długie komórki muszą się zawinąć, a nie uciąć."""
+    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=80, force_terminal=False))
+
+
+def _table_data_rows(output: str, columns: int) -> list[list[str]]:
+    """Komórki wierszy danych tabeli Rich (nagłówek ma ``┃``, dane ``│``)."""
+    rows = [
+        [cell.strip() for cell in line.split("│")[1:-1]]
+        for line in output.splitlines()
+        if "│" in line
+    ]
+    return [row for row in rows if len(row) == columns]
+
+
+@pytest.mark.parametrize("month", ["maj", "lut"])
+def test_history_table_narrow_console_keeps_whole_bracket_cells(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch, month: str
+) -> None:
+    _narrow_console(monkeypatch)
+    source = f"Sprawozdanie-kwartalne[{month}].pdf"
+    target = f"Sprawozdanie-kwartalne[{month}].md"
+    history.record(
+        input_path=source,
+        engine="Marker",
+        output_path=target,
+        status="ok",
+        duration_s=1.0,
+    )
+
+    result = CliRunner().invoke(cli, ["history"])
+
+    assert result.exit_code == 0, result.output
+    rows = _table_data_rows(result.output, columns=9)
+    assert "".join(row[7] for row in rows) == source
+    assert "".join(row[8] for row in rows) == target
+
+
+@pytest.mark.parametrize("month", ["maj", "lut"])
+def test_convert_dry_run_narrow_console_keeps_whole_bracket_output(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch, month: str
+) -> None:
+    _narrow_console(monkeypatch)
+    monkeypatch.chdir(cli_test_env)
+    Path("plik.pdf").write_bytes(b"%PDF-1.7\n%%EOF\n")
+    output = f"Sprawozdanie-finansowe-skonsolidowane-za-pierwszy-kwartal-2026[{month}].md"
+
+    result = CliRunner().invoke(cli, ["convert", "plik.pdf", "--dry-run", "--output", output])
+
+    assert result.exit_code == 0, result.output
+    rows = _table_data_rows(result.output, columns=2)
+    start = next(index for index, row in enumerate(rows) if row[0] == "Wyjście")
+    fragments = [rows[start][1]]
+    for label, value in rows[start + 1 :]:
+        if label:
+            break
+        fragments.append(value)
+    assert "".join(fragments) == output
+    assert not Path(output).exists()
+
+
 def test_list_profiles_shows_bracket_names_and_errors_literal(
     cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

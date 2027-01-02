@@ -180,6 +180,8 @@ def test_compare_command_renders_table_and_writes(
     ]
     monkeypatch.setattr(engine_registry, "get_all", lambda: fakes)
     monkeypatch.setattr(engine_registry, "get_available", lambda: fakes)
+    # Stała, szeroka konsola bez ANSI: nagłówki nie zawijają się niezależnie od terminala.
+    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=400, force_terminal=False))
 
     result = CliRunner().invoke(cli, ["compare", str(pdf), "--output-dir", str(out_dir)])
 
@@ -188,6 +190,7 @@ def test_compare_command_renders_table_and_writes(
     assert (out_dir / "doc_Alpha.md").read_text(encoding="utf-8") == _TABLE_MD
     assert not (out_dir / "doc_Beta.md").exists()
     assert "Porównanie silników" in result.output
+    assert "Czas [s]" in result.output
     assert "Alpha" in result.output
     assert "Beta" in result.output
 

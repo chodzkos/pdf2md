@@ -327,6 +327,35 @@ def test_config_and_llm_tables_show_bracket_values_literal(
         assert value in result.output
 
 
+def test_config_set_shows_single_trailing_backslash_literal(
+    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _wide_console(monkeypatch)
+    monkeypatch.delenv("DEFAULT_OUTPUT_DIR", raising=False)
+    value = "C:\\out\\"
+
+    result = CliRunner().invoke(cli, ["config", "set", "default_output_dir", value])
+
+    assert result.exit_code == 0, result.output
+    saved_row = next(line for line in result.output.splitlines() if "Zapisano:" in line)
+    assert saved_row == f"Zapisano: default_output_dir = {value}"
+    assert config.get_settings().default_output_dir == value
+
+
+def test_report_file_error_shows_brackets_and_trailing_backslash_literal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from pdf2md.cli.main import _report_file_error
+
+    _wide_console(monkeypatch)
+
+    _report_file_error(False, "plik [maj].pdf", "brak katalogu x[/b] C:\\out\\")
+
+    assert capsys.readouterr().out.splitlines() == [
+        "Błąd: plik [maj].pdf: brak katalogu x[/b] C:\\out\\"
+    ]
+
+
 def test_config_set_accepts_docling_section_key(cli_test_env: Path) -> None:
     result = CliRunner().invoke(cli, ["config", "set", "docling.docling_device", "cuda"])
 

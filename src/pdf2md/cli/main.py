@@ -1224,7 +1224,7 @@ def _report_file_error(json_mode: bool, label: str, message: str) -> None:
         # Bez Rich: komunikat w jednym wierszu (bez zawijania), żeby dało się go grepować.
         click.echo(f"Błąd: {label}: {message}", err=True)
     else:
-        console.print(f"[red]Błąd:[/] {escape(label)}: {escape(message)}")
+        console.print(Text.assemble(("Błąd:", "red"), f" {label}: {message}"))
 
 
 def _conversion_failed(failed: int, total: int, unit: str = "plików") -> dict[str, str]:
@@ -1867,7 +1867,9 @@ def compare(
     _print_comparison(path, results, unavailable, scored=llm_scorer is not None)
     for result in results:
         if result.status == "error":
-            console.print(f"[red]Błąd ({result.engine}):[/] {escape(str(result.error))}")
+            console.print(
+                Text.assemble((f"Błąd ({result.engine}):", "red"), " ", str(result.error))
+            )
 
     if not ok_count:
         raise CliError("Żaden silnik nie skonwertował pliku.", "conversion_failed")
@@ -2894,7 +2896,7 @@ def config_set(ctx: click.Context, key: str, value: str) -> None:
         # Sekret nie trafia na ekran ani w całości, ani jako maska z fragmentami (historia
         # terminala, logi CI) — wystarczy potwierdzenie, że został zapisany albo wyczyszczony.
         shown = "(ustawiony — wartość ukryta)" if str(shown).strip() else "(wyczyszczony)"
-    console.print(f"[green]Zapisano:[/] {field_name} = {escape(str(shown))}")
+    console.print(Text.assemble(("Zapisano:", "green"), f" {field_name} = ", str(shown)))
     env_var = settings.env_sources.get(field_name)
     if env_var is not None:
         # Nazwa zmiennej z chwili odczytu ustawień; bez wartości, bo zmienna może zawierać sekret.

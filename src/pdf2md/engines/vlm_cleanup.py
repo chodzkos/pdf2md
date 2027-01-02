@@ -100,8 +100,8 @@ def _neutralize(text: str) -> str:
 _FENCE_RE = re.compile(r"( {0,3})(`{3,}+|~{3,}+)([^`]*)")
 _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
 _COMMENT_RE = re.compile(r"<!--.*?-->")
-# Koniec komentarza w tym samym wierszu, bez nowego komentarza i kodu po drodze.
-_COMMENT_END_RE = re.compile(r"(?:(?!<!--)[^`\n])*?-->")
+_COMMENT_EDGE_RE = re.compile(r"<!--|-->")
+_SPAN_REST_RE = re.compile(r"[^`\n]*`")  # do najbliższego grawisu w tym samym wierszu
 _PRE_TAG_RE = re.compile(r"<(/?)pre(?=[\s/>])", re.I)
 # Poza `<pre>` kod wierszowy i jednowierszowy komentarz nie zawierają prawdziwego tagu `<pre>`.
 _NOT_MARKUP_RE = re.compile(_COMMENT_RE.pattern + "|" + _SPAN_RE.pattern)
@@ -119,6 +119,7 @@ _WRAPPED_PAGE_RE = re.compile(
     re.I | re.S,
 )
 _LANG_RE = re.compile(r"[\w+#.-]{1,30}")
+_QUOTE_START_RE = re.compile(r"[\w$/~-]")  # początek słowa w cytacie: `make', `-y', `/usr'
 
 
 class _Code(str):
@@ -135,14 +136,25 @@ def _mark_fences(text: str) -> str:
     Otwarcie i zamknięcie mogą mieć niezależnie do trzech spacji wcięcia; z wierszy treści znika
     najwyżej tyle spacji, ile ma otwarcie (jak w Markdown). Wewnątrz HTML `<pre>` ogrodzenie
     jest dosłowną treścią, a `<pre>` wewnątrz ogrodzenia — dosłownym kodem. W komentarzu HTML,
-    także wielowierszowym, `<pre>` i ogrodzenia są ignorowane aż do `-->`.
+    także wielowierszowym, `<pre>` i ogrodzenia są ignorowane aż do `-->`. Tekst za otwarciem,
+    który nie jest samą nazwą języka (```` ``` $ make ````), staje się pierwszym wierszem kodu.
     """
     done: list[str] = []
     block: list[str] = []
     fence = lang = ""
     indent = 0
     in_pre = in_comment = False
+    pos = 0  # początek następnego wiersza w `text`
+
+    def span_mark(span: re.Match[str]) -> str:
+        # Kod, którego grawis zamykający leży w komentarzu, zostawia po sobie otwarcie komentarza.
+        end = pos - 1 - len(span.string) + span.end()
+        if span[1] and _comment_end(_COMMENT_RE.sub("", span[2]), text, end):
+            return "<!--"
+        return ""
+
     for line in text.split("\n"):
+        pos += len(line) + 1
         if fence:
             closing = line.lstrip(" ")
             if (
@@ -150,8 +162,13 @@ def _mark_fences(text: str) -> str:
                 and closing.startswith(fence)
                 and not closing.rstrip().strip(fence[0])
             ):
-                attr = f' data-lang="{lang}"' if _LANG_RE.fullmatch(lang) else ""
-                code = "\n".join(row[:indent].lstrip(" ") + row[indent:] for row in block[1:])
+                rows = [row[:indent].lstrip(" ") + row[indent:] for row in block[1:]]
+                attr = ""
+                if _LANG_RE.fullmatch(lang):
+                    attr = f' data-lang="{lang}"'
+                elif lang:  # to nie sama nazwa języka, tylko treść: pierwszy wiersz kodu
+                    rows.insert(0, lang)
+                code = "\n".join(rows)
                 done.append(f"<pre{attr}>\n{escape(code)}</pre>")
                 block, fence = [], ""
             else:
@@ -163,9 +180,12 @@ def _mark_fences(text: str) -> str:
             if in_comment:
                 _, closed, line = line.partition("-->")
                 in_comment = not closed
-            if not in_pre:
-                line, opened, _ = _NOT_MARKUP_RE.sub("", line).partition("<!--")
+            if not in_pre and "<!--" in line:
+                line = _COMMENT_RE.sub("", _NOT_MARKUP_RE.sub(span_mark, line))
+                line, opened, _ = line.partition("<!--")
                 in_comment = in_comment or bool(opened)
+            elif not in_pre and "`" in line:
+                line = _SPAN_RE.sub("", line)
             for slash in _PRE_TAG_RE.findall(line):
                 in_pre = not slash
     return "\n".join(done + block)
@@ -178,18 +198,64 @@ def _is_open(tag: str, match: re.Match[str]) -> bool:
     return opened > before.rfind(f"</{tag.lower()}")
 
 
-def _mark_span(match: re.Match[str]) -> str:
-    if match[1] is None:  # cały komentarz albo `<pre>…</pre>` — bez zmian, dla parsera HTML
+def _comment_end(code: str, text: str, end: int) -> int | None:
+    """Zwróć koniec komentarza, jeśli grawis tuż przed `end` leży w jego wnętrzu.
+
+    Tak jest, gdy kod ma niezamknięte `<!--`, a pierwszym znacznikiem komentarza za nim, także
+    w dalszym wierszu, jest `-->`. Grawisy po drodze nie przerywają szukania, bo treść komentarza
+    jest dowolna. Wyjątek: `-->` w osobnym kodzie wierszowym to przykład (`` `<!--` i `-->` ``).
+    Jedno wyszukiwanie kończy się najpóźniej na `<!--` następnego takiego kodu, więc długa strona
+    nie jest przeglądana wielokrotnie.
+    """
+    if "<!--" not in code:
+        return None
+    edge = _COMMENT_EDGE_RE.search(text, end)
+    if edge is None or edge[0] == "<!--":  # nowy komentarz: `<!--` w kodzie było przykładem
+        return None
+    # Tylko dosłowny ogranicznik (sam lub w cudzysłowie, np. `echo '-->' y`) może być
+    # osobnym przykładem. Inaczej grawis w komentarzu mógłby się połączyć z kodem za nim.
+    quote = text[edge.start() - 1]
+    if quote not in "`'\"" or not text.startswith(quote, edge.end()):
+        return edge.end()
+    line = max(end, text.rfind("\n", end, edge.start()) + 1)
+    in_span = text.count("`", line, edge.start()) % 2 and _SPAN_REST_RE.match(text, edge.end())
+    return None if in_span else edge.end()
+
+
+def _mark_spans(text: str) -> str:
+    """Pomiń cały komentarz, nawet jeśli pierwszy grawis w nim wygląda jak koniec kodu."""
+    parts: list[str] = []
+    pos = copied = 0
+    while match := _PRE_OR_SPAN_RE.search(text, pos):
+        pos = match.end()
+        if match[1] is None:  # cały komentarz albo `<pre>…</pre>` — bez zmian, dla parsera HTML
+            continue
+        code = _COMMENT_RE.sub("", match[2])
+        if after := _comment_end(code, text, pos):
+            pos = after
+            continue
+        parts.extend((text[copied : match.start()], _mark_span(match, code)))
+        copied = pos
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def _mark_span(match: re.Match[str], code: str) -> str:
+    text, end = match.string, match.end()
+    # Grawis po odstępie i tuż przed słowem otwiera cytat (`make' … `make install'), a nie zamyka
+    # kodu; kropka, nawias czy tag za grawisem to koniec kodu (`cat <cel> `.). Dwa pojedyncze
+    # grawisy z odstępami wokół elementu HTML to znaki z tekstu. Sam odstęp (` `) i polecenia
+    # z argumentami (` cat <cel> `) zostają kodem.
+    if match[2][-1].isspace() and (
+        _QUOTE_START_RE.match(text, end)
+        if not match[2][0].isspace()
+        else match[1] == "`" and "</" in match[2]
+    ):
         return match[0]
-    # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Granicą jest
+    # Dwa luźne grawisy w różnych elementach to nie kod. Granicą jest
     # `</li><li>` tylko wtedy, gdy `<li>` otwarto przed grawisem; inaczej to przykład kodu.
-    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija. Samo `<!--` też jest
-    # kodem, chyba że grawis zamykający leży wewnątrz komentarza, czyli zaraz za nim jest `-->`.
-    code = _COMMENT_RE.sub("", match[2])
-    hidden = "<!--" in code.rstrip().removesuffix("<!--") and _COMMENT_END_RE.match(
-        match.string, match.end()
-    )
-    if hidden or any(
+    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija.
+    if any(
         f"<{edge[1]}" not in code[: edge.start()] and _is_open(edge[1], match)
         for edge in _ELEMENT_EDGE_RE.finditer(code)
     ):
@@ -598,7 +664,7 @@ def html_to_markdown(html: str) -> str:
     # Ogrodzenia najpierw: po podmianie ich treść nie ma już grawisów na początku wiersza.
     # Co zaczyna się wcześniej, wygrywa: komentarz i `<pre>` chronią swoją treść, a kod
     # wierszowy — swój `<pre>`.
-    builder.feed(_PRE_OR_SPAN_RE.sub(_mark_span, _mark_fences(html)))
+    builder.feed(_mark_spans(_mark_fences(html)))
     return builder.finish()
 
 

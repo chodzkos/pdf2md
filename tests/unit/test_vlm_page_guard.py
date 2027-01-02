@@ -977,3 +977,140 @@ def test_closing_and_opening_tag_example_stays_code(code: str) -> None:
 def test_loose_backticks_in_elements_with_attributes_keep_structure() -> None:
     raw = '<ul><LI class="a">znak `</LI><LI class="a">znak `</LI></ul>'
     assert clean_page(raw, "html") == "- znak &#96;\n- znak &#96;"
+
+
+# ── #200: tekst w wierszu otwierającym ogrodzenie i luźne grawisy ────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("``` $ pip install pdf2md\n```", "```\n$ pip install pdf2md\n```"),
+        ("```bash $ make install\nmake test\n```", "```\nbash $ make install\nmake test\n```"),
+        ("~~~ Motto ~~~\n<p>Tekst</p>\n~~~", "```\nMotto ~~~\n<p>Tekst</p>\n```"),
+        ("<p>Przed</p>\n```sh -x\n  kopia <cel>\n```", "Przed\n\n```\nsh -x\n  kopia <cel>\n```"),
+    ],
+    ids=["samo-polecenie", "jezyk-i-polecenie", "tyldy", "wciecie-tresci"],
+)
+def test_text_on_fence_opening_line_goes_into_the_block(raw: str, expected: str) -> None:
+    assert clean_page(raw, "html") == expected
+
+
+def test_language_alone_on_fence_opening_line_stays_language() -> None:
+    assert clean_page("``` sh \nkopia <cel>\n```", "html") == "```sh\nkopia <cel>\n```"
+    assert clean_page("~~~c++\nint a;\n~~~", "html") == "```c++\nint a;\n```"
+
+
+def test_text_on_fence_opening_line_is_never_active_html() -> None:
+    markdown = clean_page(f"~~~ {_ACTIVE} ~~~\n~~~\n<p>Po</p>", "html")
+    assert markdown == f"```\n{_ACTIVE} ~~~\n```\n\nPo"
+    assert _active_html(markdown) == []
+
+
+def test_quote_backticks_do_not_turn_element_into_text() -> None:
+    raw = "<p>Type `make' (see <a href=\"u\">manual</a>) and `make install'.</p>"
+    page = clean_page(raw, "html")
+    assert page == "Type &#96;make' (see manual) and &#96;make install'."
+    assert _shown(page) == "Type `make' (see manual) and `make install'."
+
+
+def test_double_quote_backticks_stay_in_text() -> None:
+    page = clean_page("<p>``cytat'' i ``drugi''</p>", "html")
+    assert page == "&#96;&#96;cytat'' i &#96;&#96;drugi''"
+    assert _shown(page) == "``cytat'' i ``drugi''"
+
+
+def test_spaced_loose_backticks_do_not_turn_element_into_text() -> None:
+    page = clean_page('<p>Klawisz ` (patrz <a href="u">opis</a>) i `.</p>', "html")
+    assert page == "Klawisz &#96; (patrz opis) i &#96;."
+    assert _shown(page) == "Klawisz ` (patrz opis) i `."
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("<p>`cat <cel> `.</p>", "`cat <cel> `."),
+        ("<p>Wpisz `cat <cel> `</p><p>Dalej</p>", "Wpisz `cat <cel> `\n\nDalej"),
+        ("<p>(`cat <cel> `) i `cd `<b>plik</b></p>", "(`cat <cel> `) i `cd `plik"),
+        ("<p>`` `a <cel>` `` i ` `.</p>", "`` `a <cel>` `` i ` `."),
+        ("<p>` cat <cel> `</p>", "` cat <cel> `"),
+    ],
+    ids=["kropka", "koniec-akapitu", "nawias-i-tag", "dluzsze-ogrodzenie", "odstepy"],
+)
+def test_code_with_trailing_space_before_punctuation_or_tag_stays_code(
+    raw: str, expected: str
+) -> None:
+    assert clean_page(raw, "html") == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "<p>a `b <!-- tajne ` cd\nkoniec --> dalej</p>",
+        "<p>a `b <!-- tajne` cd\nkoniec --> dalej</p>",
+        "<p>a `b <!-- tajne ` cd `\nkoniec --> dalej</p>",
+        "<p>a `b <!--` cd\nkoniec --> dalej</p>",
+        "<p>a `b <!-- tajne ` cd ` koniec --> dalej</p>",
+    ],
+    ids=["po-odstepie", "po-slowie", "trzeci-grawis", "tuz-za-otwarciem", "jeden-wiersz"],
+)
+def test_backtick_in_comment_closed_later_does_not_reveal_it(raw: str) -> None:
+    assert clean_page(raw, "html") == "a &#96;b dalej"
+
+
+def test_backticks_in_comment_do_not_pair_with_code_after_it() -> None:
+    raw = "<p>a `b <!-- tajne ` cd\n` koniec --> dalej `ls`</p>"
+    assert clean_page(raw, "html") == "a &#96;b dalej `ls`"
+
+
+@pytest.mark.parametrize(
+    "secret", ["<!-- tajne ` cd", "<!--` cd"], ids=["w-tresci", "za-otwarciem"]
+)
+def test_fence_in_comment_opened_inside_backticks_is_ignored(secret: str) -> None:
+    raw = f"<p>a `b {secret}\n```\nkoniec --> dalej</p>\n```sh\nls\n```"
+    assert clean_page(raw, "html") == "a &#96;b dalej\n\n```sh\nls\n```"
+
+
+def test_comment_mark_examples_next_to_fence_stay_code() -> None:
+    page = clean_page("<p>`<!--` i `-->`</p>\n```sh\nls <cel>\n```", "html")
+    assert _shown(page) == "<!-- i -->\nls <cel>"
+    assert page.endswith("\n\n```sh\nls <cel>\n```")
+    raw = "<p>Uruchom `grep -n '<!--' x.html`.</p>\n```sh\nls\n```\n<!-- stopka -->\n<p>Koniec</p>"
+    page = clean_page(raw, "html")
+    assert _shown(page) == "Uruchom grep -n '<!--' x.html.\nls\n\nKoniec"
+    assert "\n\n```sh\nls\n```\n\n" in page
+
+
+def test_real_code_next_to_quote_backticks_stays_code() -> None:
+    raw = "<p>Pisz `x' albo `-y', potem `<b>tekst</b>` i `cd ` ze spacją.</p>"
+    expected = "Pisz &#96;x' albo &#96;-y', potem `<b>tekst</b>` i `cd ` ze spacją."
+    assert clean_page(raw, "html") == expected
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["`a <!-- b` c --> ", "`<!--` i `-->` ", "`a <!-- b ` c\n", "`<!--` c\nd --> "],
+    ids=["zamkniety", "przyklady", "otwarty", "wielowierszowy"],
+)
+def test_long_page_with_comment_marks_by_backticks_is_cleaned_quickly(piece: str) -> None:
+    import time
+
+    count = 20_000
+    raw = "<p>" + piece * count + "</p>\n```\nx\n```"
+    start = time.perf_counter()
+    page = clean_page(raw, "html")
+    assert time.perf_counter() - start < 20  # liniowo to ułamek sekundy
+    if "-->" in piece:  # komentarz zamknięty przed ogrodzeniem, więc blok pod nim zostaje kodem
+        assert page.endswith("\n\n```\nx\n```")
+
+
+def test_long_page_with_comment_marks_in_code_is_cleaned_quickly() -> None:
+    import time
+
+    count = 20_000
+    raw = "<p>" + "`grep '<!--' x` i " * count + "</p>\n``` $ make\n" + "x\n" * count + "```"
+    start = time.perf_counter()
+    page = clean_page(raw, "html")
+    assert time.perf_counter() - start < 20  # liniowo to ułamek sekundy
+    assert page.count("grep '&lt;!--' x") == count
+    assert page.endswith("\n```\n$ make\n" + "x\n" * count + "```")

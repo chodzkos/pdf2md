@@ -120,6 +120,9 @@ _WRAPPED_PAGE_RE = re.compile(
 )
 _LANG_RE = re.compile(r"[\w+#.-]{1,30}")
 _QUOTE_START_RE = re.compile(r"[\w$/~-]")  # początek słowa w cytacie: `make', `-y', `/usr'
+# Pierwszy apostrof zamyka cytat: stoi tuż za znakiem niebiałym i nie zaczyna słowa
+# (`-y', `make install'), inaczej niż apostrof otwierający argument (`echo '<plik>' `).
+_QUOTE_END_RE = re.compile(r"[^']+(?<!\s)'(?!\w)")
 
 
 class _Code(str):
@@ -234,22 +237,43 @@ def _mark_spans(text: str) -> str:
         if after := _comment_end(code, text, pos):
             pos = after
             continue
+        if _opens_quote(match):
+            # Para to tekst, ale jej ostatni grawis może jeszcze otwierać kod (`cat <plik>`).
+            pos -= len(match[1])
+            continue
         parts.extend((text[copied : match.start()], _mark_span(match, code)))
         copied = pos
     parts.append(text[copied:])
     return "".join(parts)
 
 
+def _opens_quote(match: re.Match[str]) -> bool:
+    """Czy ostatni grawis pary otwiera cytat albo kod, zamiast zamykać kod.
+
+    Tak jest po odstępie i tuż przed słowem (`make' … `make install'); kropka, nawias czy tag
+    za grawisem to koniec kodu (`cat <cel> `.). Przed `<` grawis otwiera kod tylko wtedy, gdy
+    pierwszy apostrof pary zamyka cytat (`-y', potem `<b>…</b>`, także `make install', …);
+    apostrof otwierający argument polecenia (`echo '<plik>' `) niczego nie zmienia.
+    """
+    inner, text, end = match[2], match.string, match.end()
+    if not inner[-1].isspace() or inner[0].isspace():
+        return False
+    if _QUOTE_START_RE.match(text, end):
+        return True
+    return text.startswith("<", end) and bool(_QUOTE_END_RE.match(inner))
+
+
 def _mark_span(match: re.Match[str], code: str) -> str:
-    text, end = match.string, match.end()
-    # Grawis po odstępie i tuż przed słowem otwiera cytat (`make' … `make install'), a nie zamyka
-    # kodu; kropka, nawias czy tag za grawisem to koniec kodu (`cat <cel> `.). Dwa pojedyncze
-    # grawisy z odstępami wokół elementu HTML to znaki z tekstu. Sam odstęp (` `) i polecenia
-    # z argumentami (` cat <cel> `) zostają kodem.
-    if match[2][-1].isspace() and (
-        _QUOTE_START_RE.match(text, end)
-        if not match[2][0].isspace()
-        else match[1] == "`" and "</" in match[2]
+    # Dwa pojedyncze grawisy z odstępami wokół elementu HTML w środku prozy to znaki z tekstu.
+    # Sam odstęp (` `), polecenia z argumentami (` cat <cel> `) i sam przykład HTML
+    # (` <b>tekst</b> `) zostają kodem.
+    inner = match[2].strip()
+    if (
+        match[1] == "`"
+        and match[2][0].isspace()
+        and match[2][-1].isspace()
+        and "</" in inner
+        and not (inner.startswith("<") and inner.endswith(">"))
     ):
         return match[0]
     # Dwa luźne grawisy w różnych elementach to nie kod. Granicą jest

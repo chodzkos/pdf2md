@@ -1026,6 +1026,12 @@ def test_spaced_loose_backticks_do_not_turn_element_into_text() -> None:
     assert _shown(page) == "Klawisz ` (patrz opis) i `."
 
 
+def test_spaced_html_example_alone_in_backticks_stays_code() -> None:
+    page = clean_page("<p>Przykład: ` <b>tekst</b> `.</p>", "html")
+    assert page == "Przykład: ` <b>tekst</b> `."
+    assert _shown(page) == "Przykład: <b>tekst</b>."
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -1085,6 +1091,32 @@ def test_real_code_next_to_quote_backticks_stays_code() -> None:
     raw = "<p>Pisz `x' albo `-y', potem `<b>tekst</b>` i `cd ` ze spacją.</p>"
     expected = "Pisz &#96;x' albo &#96;-y', potem `<b>tekst</b>` i `cd ` ze spacją."
     assert clean_page(raw, "html") == expected
+
+
+def test_real_code_after_multiword_quote_stays_code() -> None:
+    page = clean_page("<p>`x' i `make install', potem `<b>x</b>`.</p>", "html")
+    assert page == "&#96;x' i &#96;make install', potem `<b>x</b>`."
+    assert _shown(page) == "`x' i `make install', potem <b>x</b>."
+
+
+def test_backtick_closing_a_quote_pair_can_still_open_code() -> None:
+    page = clean_page("<p>Wybierz `make' lub wpisz `cat <plik>`.</p>", "html")
+    assert page == "Wybierz &#96;make' lub wpisz `cat <plik>`."
+    assert _shown(page) == "Wybierz `make' lub wpisz cat <plik>."
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("<p>`x' i `y'.</p>\n<p>`echo '<plik>' `.</p>", "&#96;x' i &#96;y'.\n\n`echo '<plik>' `."),
+        ("<p>`x' i `y', potem `echo '<plik>' `.</p>", "&#96;x' i &#96;y', potem `echo '<plik>' `."),
+    ],
+    ids=["nastepny-wiersz", "ten-sam-wiersz"],
+)
+def test_command_with_apostrophes_after_quotes_keeps_argument(raw: str, expected: str) -> None:
+    page = clean_page(raw, "html")
+    assert page == expected
+    assert "echo '<plik>'" in _shown(page)
 
 
 @pytest.mark.parametrize(

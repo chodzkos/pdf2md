@@ -20,6 +20,7 @@ może od nich zależeć. LIMIT: kod wierszowy musi się mieścić w jednym wiers
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from html import escape
 from html.parser import HTMLParser
 from itertools import groupby
@@ -96,7 +97,7 @@ def _neutralize(text: str) -> str:
 
 
 # Kod Markdown jest podmieniany na własne znaczniki przed parsowaniem HTML.
-_FENCE_RE = re.compile(r"( {0,3})(`{3,}|~{3,})([^`]*)")
+_FENCE_RE = re.compile(r"( {0,3})(`{3,}+|~{3,}+)([^`]*)")
 _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
 _COMMENT_RE = re.compile(r"<!--.*?-->")
 # Koniec komentarza w tym samym wierszu, bez nowego komentarza i kodu po drodze.
@@ -418,6 +419,12 @@ class _MarkdownBuilder(HTMLParser):
         if tag in _SKIP_TAGS:
             self._skip_depth = 1
             return
+        # HTMLParser traktuje np. `<javascript:x>` jak nieznany tag. Zachowaj adres
+        # jako tekst, zanim zniknie (znak `<` zabezpieczy potem `_neutralize`).
+        raw = self.get_starttag_text() or ""
+        if self._code is None and " " not in raw and _is_unsafe_target(raw):
+            self.handle_data(raw)
+            return
         if self._code is not None:  # w kodzie `<br>` i granice bloków dzielą wiersze, reszta znika
             if tag == "br":
                 if self._code_sep == "\n" and not self._pre_line_start:
@@ -595,6 +602,117 @@ def html_to_markdown(html: str) -> str:
     return builder.finish()
 
 
+# ── odnośniki Markdown ───────────────────────────────────────────────────────
+
+_SAFE_SCHEMES = frozenset({"http", "https", "mailto"})
+# Miejsca, w których może zacząć się adres: `](`, definicja `]:` i autolink `<…>`. Po `](` i `]:`
+# adres może stać w następnym wierszu, także cytatu (`>`).
+_TARGET_RE = re.compile(r"\]([(:])[\s>]*|<(?=\s*[^\s<>]*>)")
+# Koniec najpóźniej przed następnym `]` lub `<`: nie skanuj wielokrotnie reszty strony.
+_HEAD_RE = re.compile(r"<?[^\]<>()]+")
+_ESCAPE_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")
+_SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+# Przeglądarka pomija znaki sterujące i spacje przed adresem oraz TAB, CR i LF w jego środku.
+_URL_EDGE = "".join(map(chr, range(33))) + "<"
+_URL_IGNORED = {9: None, 10: None, 13: None}
+
+# Co przed grawisem może sprawić, że nie otworzy on kodu: tag albo autolink, adres, tytuł lub
+# etykieta odnośnika (czytniki różnie je wyznaczają).
+# Zamknięty adres bez tytułu, także z parą nawiasów, nie przejmie grawisu.
+_CLOSED_URL = r"(?:[^\s()`\\]|\([^\s()`\\]*\))*\)"
+_NOT_PLAIN_RE = re.compile(rf"<[A-Za-z/!?]|\](?:[:\[]|\((?!{_CLOSED_URL}))")
+_TICKS_RE = re.compile(r"`+")
+
+
+def _is_unsafe_target(target: str) -> bool:
+    """Odczytaj schemat po zdjęciu ukośników, encji i pomijanych znaków."""
+    head = (
+        decode_entities(_ESCAPE_RE.sub("", target))
+        .lstrip(_URL_EDGE)
+        .lstrip()
+        .translate(_URL_IGNORED)
+    )
+    scheme = _SCHEME_RE.match(head)
+    return scheme is not None and scheme[1].lower() not in _SAFE_SCHEMES
+
+
+def _code_ranges(text: str) -> Iterator[tuple[int, int]]:
+    """Początki i końce fragmentów, które każdy czytnik Markdown uzna za kod.
+
+    Ogrodzenie z wcięciem może należeć do listy, więc kończy je też wiersz o mniejszym wcięciu.
+    Kod wierszowy liczy się tylko w jednym wierszu, bez `|` (tabela dzieli go między komórki)
+    i dopóki wcześniej w akapicie nic nie mogło przejąć grawisu.
+    """
+    fence = ""
+    indent = pos = block_start = 0
+    plain = True  # w tym akapicie grawisy na pewno wyznaczają kod
+    for line in text.replace("\r", "\n").split("\n"):
+        start, pos = pos, pos + len(line) + 1
+        body = line.lstrip(" ")
+        depth = len(line) - len(body)
+        if fence:
+            closing = depth <= 3 and body.startswith(fence) and not body.strip().strip(fence[0])
+            if not closing and (depth >= indent or not body.strip()):
+                continue
+            yield block_start, start
+            fence = ""
+            if closing:
+                continue
+        if not body.strip():
+            plain = True
+        elif opening := _FENCE_RE.fullmatch(line):
+            indent, fence, plain = depth, opening[2], True
+            block_start = pos
+        elif plain:
+            runs = list(_TICKS_RE.finditer(line))
+            idx = done = 0
+            while plain and idx < len(runs):
+                first = runs[idx]
+                size = len(first[0])
+                idx = next((k for k in range(idx + 1, len(runs)) if len(runs[k][0]) == size), -1)
+                if (
+                    idx < 0
+                    or line[done : first.start()].endswith("\\")
+                    or _NOT_PLAIN_RE.search(line, done, first.start())
+                    or "|" in line[first.end() : runs[idx].start()]
+                ):
+                    plain = False
+                else:
+                    done = runs[idx].end()
+                    yield start + first.start(), start + done
+                    idx += 1
+            plain = plain and not _NOT_PLAIN_RE.search(line, done)
+    if fence:
+        yield block_start, len(text)
+
+
+def _neutralize_links(text: str) -> str:
+    """Zamień odnośniki, obrazy, autolinki i definicje o niedozwolonym schemacie na zwykły tekst.
+
+    Znak składni tuż przed adresem staje się encją, więc czytnik pokaże to samo, ale odnośnika
+    nie zbuduje. Kod zostaje bez zmian. LIMIT: gdy granice kodu nie są pewne (blok wcięty, kod
+    wierszowy po niedomkniętym adresie), encja trafia także do kodu i jest w nim widoczna.
+    """
+    ranges = _code_ranges(text)
+    code = (0, 0)
+    parts: list[str] = []
+    done = 0
+    for hit in _TARGET_RE.finditer(text):
+        head = _HEAD_RE.match(text, hit.end())
+        if not head or not _is_unsafe_target(head[0]):
+            continue
+        # Oba ciągi są uporządkowane; każdy zakres kodu odwiedzamy najwyżej raz.
+        while code[1] <= hit.start():
+            code = next(ranges, (len(text), len(text)))
+        if code[0] <= hit.start():
+            continue
+        mark = hit.start() + bool(hit[1])  # po `]` stoi `(` albo `:`, autolink zaczyna `<`
+        parts += text[done:mark], f"&#{ord(text[mark])};"
+        done = mark + 1
+    parts.append(text[done:])
+    return "".join(parts)
+
+
 # ── całość ───────────────────────────────────────────────────────────────────
 
 CLEAN_MODES = ("none", "text", "html")
@@ -606,6 +724,9 @@ def clean_page(raw: str, mode: str) -> str:
     - `none` — bez zmian,
     - `text` — usuń pusty `<think>` i znaczniki ugruntowania,
     - `html` — jak `text`, potem HTML → Markdown.
+
+    W `text` i `html` odnośniki o schemacie innym niż `http`, `https`, `mailto` stają się na
+    końcu zwykłym tekstem (`_neutralize_links`).
     """
     if mode == "none":
         return raw
@@ -617,4 +738,4 @@ def clean_page(raw: str, mode: str) -> str:
     text = _trim_blank_edges(strip_grounding(strip_empty_think(raw)))
     if mode == "html":
         text = html_to_markdown(text)
-    return text
+    return _neutralize_links(text)

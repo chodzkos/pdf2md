@@ -5,17 +5,28 @@
 - `strip_empty_think()` — usuwa PUSTY blok `<think></think>` (modele z wyłączonym rozumowaniem).
 - `html_to_markdown()` — zamienia blokowy HTML (np. Chandra) na Markdown.
 
-Bezpieczeństwo `html_to_markdown()`: HTML z modelu jest niezaufany. Wynik zawiera wyłącznie
-tekst i składnię Markdown — nigdy tagów ani atrybutów. Treść `<script>`, `<style>` i podobnych
-jest odrzucana, adresy (`href`, `src`) i obrazy pomijane, a każdy `<` mogący otworzyć tag
-w tekście jest zapisywany jako `&lt;`. LIMIT: tekst nie jest ucieczkowany pod kątem składni
-Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły tekst stron.
+Bezpieczeństwo `html_to_markdown()`: HTML z modelu jest niezaufany. W trybie `html` znaczniki
+z przykładów kodu mają być widoczne jako tekst, a nie interpretowane jako HTML. Treść `<script>`,
+`<style>` i podobnych jest odrzucana, adresy (`href`, `src`) i obrazy pomijane, a każdy `<` mogący
+otworzyć tag w tekście jest zapisywany jako `&lt;`. LIMIT: tekst nie jest ucieczkowany pod kątem
+składni Markdown (np. dosłowne `[a](b)` w treści zostaje), bo zniszczyłoby to zwykły tekst stron.
+
+Kod (`` `…` ``, blok ogrodzony, `<pre>`) zostaje kodem z dosłownymi `<argumentami>`. Wyjątek: kod
+wierszowy z HTML, który mógłby zadziałać (tag z atrybutem, `<script>`, `<!--`), jest zwykłym tekstem
+z encjami. Czytniki Markdown różnie wyznaczają granice kodu wierszowego, więc bezpieczeństwo nie
+może od nich zależeć. LIMIT: kod wierszowy musi się mieścić w jednym wierszu i w jednym elemencie.
 """
 
 from __future__ import annotations
 
 import re
+from html import escape
 from html.parser import HTMLParser
+from itertools import groupby
+
+from markdown_it import MarkdownIt
+
+from pdf2md.core.entities import decode_entities
 
 # ── znaczniki ugruntowania i rozumowania ──────────────────────────────────────
 
@@ -24,7 +35,14 @@ from html.parser import HTMLParser
 _REF_DET_RE = re.compile(r"<\|ref\|>[^<]{0,200}<\|/ref\|>\s*<\|det\|>[^<]{0,4096}<\|/det\|>")
 _DET_RE = re.compile(r"<\|det\|>[^<]{0,4096}<\|/det\|>")
 _STRAY_TAG_RE = re.compile(r"<\|/?(?:ref|det)\|>")
-_EMPTY_THINK_RE = re.compile(r"<think>\s*</think>\s*")
+# Po bloku znikają tylko puste wiersze: wcięcie pierwszego wiersza treści może być kodem.
+_EMPTY_THINK_RE = re.compile(r"<think>\s*</think>(?:[ \t]*\n)*")
+_BLANK_START_RE = re.compile(r"\A(?:[ \t]*\n)+")
+
+
+def _trim_blank_edges(text: str) -> str:
+    """Usuń puste wiersze z początku i białe znaki z końca, bez wcięcia pierwszego wiersza."""
+    return _BLANK_START_RE.sub("", text).rstrip()
 
 
 def strip_grounding(text: str) -> str:
@@ -38,7 +56,7 @@ def strip_empty_think(text: str) -> str:
     """Usuń tylko puste bloki `<think>…</think>`; niepusty zostaje nietknięty."""
     if not _EMPTY_THINK_RE.search(text):
         return text
-    return _EMPTY_THINK_RE.sub("", text).strip()
+    return _trim_blank_edges(_EMPTY_THINK_RE.sub("", text))
 
 
 # ── HTML → Markdown ──────────────────────────────────────────────────────────
@@ -51,26 +69,209 @@ _HEADINGS = {f"h{i}": i for i in range(1, 7)}
 _BLOCK_TAGS = frozenset(
     {
         "p", "div", "section", "article", "blockquote", "figure", "figcaption",
-        "header", "footer", "main", "aside", "nav", "address", "pre", "dl", "dt", "dd",
+        "header", "footer", "main", "aside", "nav", "address", "dl", "dt", "dd",
         "body", "html",
     }
 )  # fmt: skip
 _CELL_TAGS = frozenset({"td", "th"})
+#: Tagi, których początek i koniec wewnątrz `<pre>` dzielą kod na wiersze.
+_PRE_LINE_TAGS = (
+    _BLOCK_TAGS | frozenset(_HEADINGS) | {"li", "ul", "ol", "table", "tr", "caption", "hr"}
+)
 _MAX_COLSPAN = 50
 _WS_RE = re.compile(r"\s+")
-_TAG_OPEN_RE = re.compile(r"<(?=[A-Za-z/!?])")
+_TAG_OPEN_RE = re.compile(r"<(?=[A-Za-z/!?]|\Z)")  # na końcu: dalej może stać kod
 _ENTITY_LIKE_RE = re.compile(r"&(?=#?[A-Za-z0-9]+;)")
 
 
 def _neutralize(text: str) -> str:
-    """Tekst nie może otworzyć tagu HTML ani utworzyć encji w renderze Markdown."""
+    """Tekst nie może otworzyć tagu HTML, utworzyć encji ani zmienić granic kodu obok.
+
+    Kod zawiera dosłowny HTML, więc luźny grawis albo `~~~` z tekstu mógłby przesunąć
+    ogrodzenie i uruchomić jego treść.
+    """
     text = _ENTITY_LIKE_RE.sub("&amp;", text)
-    return _TAG_OPEN_RE.sub("&lt;", text)
+    text = _TAG_OPEN_RE.sub("&lt;", text)
+    return re.sub(r"~(?=~~)", "&#126;", text.replace("`", "&#96;"))
 
 
-def _finish_inline(parts: list[str]) -> str:
-    lines = (re.sub(r" {2,}", " ", line).strip() for line in "".join(parts).split("\n"))
-    return _neutralize("\n".join(line for line in lines if line))
+# Kod Markdown jest podmieniany na własne znaczniki przed parsowaniem HTML.
+_FENCE_RE = re.compile(r"( {0,3})(`{3,}|~{3,})([^`]*)")
+_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
+_COMMENT_RE = re.compile(r"<!--.*?-->")
+# Koniec komentarza w tym samym wierszu, bez nowego komentarza i kodu po drodze.
+_COMMENT_END_RE = re.compile(r"(?:(?!<!--)[^`\n])*?-->")
+_PRE_TAG_RE = re.compile(r"<(/?)pre(?=[\s/>])", re.I)
+# Poza `<pre>` kod wierszowy i jednowierszowy komentarz nie zawierają prawdziwego tagu `<pre>`.
+_NOT_MARKUP_RE = re.compile(_COMMENT_RE.pattern + "|" + _SPAN_RE.pattern)
+# Zamknięty komentarz (także wielowierszowy) jest dopasowany w całości, więc `<pre>` w jego
+# treści nie otwiera bloku sięgającego prawdziwego `</pre>`.
+_PRE_OR_SPAN_RE = re.compile(r"(?s:<!--.*?-->)|(?is:<pre[ >].*?</pre>)|" + _SPAN_RE.pattern)
+# Granica elementów: zamknięcie i zaraz po nim otwarcie następnego.
+_ELEMENT_EDGE_RE = re.compile(r"</([A-Za-z][\w-]*)\s*>\s*<[A-Za-z]")
+_CODE_TAG = "pdf2md-kod"
+# Cała odpowiedź w jednym ogrodzeniu wyraźnie oznaczonym `html`, której treść po białych
+# znakach zaczyna się od `<` (dowolny tag albo komentarz): to strona, a nie przykład kodu,
+# więc ogrodzenie jest tylko opakowaniem dodanym przez model.
+_WRAPPED_PAGE_RE = re.compile(
+    r"\s*(`{3,}|~{3,})html[ \t]*\n(?=\s*<)((?:(?!\n {0,3}\1).)*)\n {0,3}\1[`~]*\s*",
+    re.I | re.S,
+)
+_LANG_RE = re.compile(r"[\w+#.-]{1,30}")
+
+
+class _Code(str):
+    """Surowa treść kodu wierszowego w buforze akapitu — odróżniona typem od zwykłego tekstu.
+
+    Grawisy dodaje dopiero `_finish_inline`, raz na grupę sąsiadujących fragmentów: osobno
+    ogrodzone fragmenty zlałyby się w jedno ogrodzenie z treścią poza kodem.
+    """
+
+
+def _mark_fences(text: str) -> str:
+    """Zamień bloki ogrodzone na `<pre>`; blok bez zamknięcia zostaje zwykłym tekstem.
+
+    Otwarcie i zamknięcie mogą mieć niezależnie do trzech spacji wcięcia; z wierszy treści znika
+    najwyżej tyle spacji, ile ma otwarcie (jak w Markdown). Wewnątrz HTML `<pre>` ogrodzenie
+    jest dosłowną treścią, a `<pre>` wewnątrz ogrodzenia — dosłownym kodem. W komentarzu HTML,
+    także wielowierszowym, `<pre>` i ogrodzenia są ignorowane aż do `-->`.
+    """
+    done: list[str] = []
+    block: list[str] = []
+    fence = lang = ""
+    indent = 0
+    in_pre = in_comment = False
+    for line in text.split("\n"):
+        if fence:
+            closing = line.lstrip(" ")
+            if (
+                len(line) - len(closing) <= 3
+                and closing.startswith(fence)
+                and not closing.rstrip().strip(fence[0])
+            ):
+                attr = f' data-lang="{lang}"' if _LANG_RE.fullmatch(lang) else ""
+                code = "\n".join(row[:indent].lstrip(" ") + row[indent:] for row in block[1:])
+                done.append(f"<pre{attr}>\n{escape(code)}</pre>")
+                block, fence = [], ""
+            else:
+                block.append(line)
+        elif not in_pre and not in_comment and (opening := _FENCE_RE.fullmatch(line)):
+            indent, fence, lang, block = len(opening[1]), opening[2], opening[3].strip(), [line]
+        else:
+            done.append(line)  # oryginalny wiersz; niżej `line` to tylko część z prawdziwymi tagami
+            if in_comment:
+                _, closed, line = line.partition("-->")
+                in_comment = not closed
+            if not in_pre:
+                line, opened, _ = _NOT_MARKUP_RE.sub("", line).partition("<!--")
+                in_comment = in_comment or bool(opened)
+            for slash in _PRE_TAG_RE.findall(line):
+                in_pre = not slash
+    return "\n".join(done + block)
+
+
+def _is_open(tag: str, match: re.Match[str]) -> bool:
+    """Czy element `tag` jest otwarty w miejscu, w którym zaczyna się kod."""
+    before = match.string[max(0, match.start() - 20_000) : match.start()].lower()
+    opened = max(before.rfind(f"<{tag.lower()}{end}") for end in (">", " ", "\n", "\t"))
+    return opened > before.rfind(f"</{tag.lower()}")
+
+
+def _mark_span(match: re.Match[str]) -> str:
+    if match[1] is None:  # cały komentarz albo `<pre>…</pre>` — bez zmian, dla parsera HTML
+        return match[0]
+    # Dwa luźne grawisy w różnych elementach albo sięgające komentarza to nie kod. Granicą jest
+    # `</li><li>` tylko wtedy, gdy `<li>` otwarto przed grawisem; inaczej to przykład kodu.
+    # Komentarz w całości między grawisami jest kodem, więc badanie go pomija. Samo `<!--` też jest
+    # kodem, chyba że grawis zamykający leży wewnątrz komentarza, czyli zaraz za nim jest `-->`.
+    code = _COMMENT_RE.sub("", match[2])
+    hidden = "<!--" in code.rstrip().removesuffix("<!--") and _COMMENT_END_RE.match(
+        match.string, match.end()
+    )
+    if hidden or any(
+        f"<{edge[1]}" not in code[: edge.start()] and _is_open(edge[1], match)
+        for edge in _ELEMENT_EDGE_RE.finditer(code)
+    ):
+        return match[0]
+    # W HTML `&lt;cel&gt;` to zapis `<cel>`, a w kodzie Markdown encja byłaby widoczna dosłownie.
+    return f"<{_CODE_TAG}>{escape(decode_entities(match[2]))}</{_CODE_TAG}>"
+
+
+def _fence_for(code: str, shortest: int) -> str:
+    """Ciąg grawisów dłuższy niż jakikolwiek w kodzie."""
+    return "`" * max([shortest, *(len(run) + 1 for run in re.findall(r"`+", code))])
+
+
+def _code_span(code: str) -> str:
+    fence = _fence_for(code, 1)
+    pad = " " if code.startswith("`") or code.endswith("`") else ""
+    return f"{fence}{pad}{code}{pad}{fence}"
+
+
+# Tylko bloki: do rozpoznania wierszy tabel treść wierszowa nie jest potrzebna.
+_TABLE_PARSER = MarkdownIt("commonmark").enable("table").disable("inline")
+# Wiersz, który czytnik mógłby uznać za separator tabeli (także w cytacie).
+_SEPARATOR_LIKE_RE = re.compile(r"[ >|:-]*")
+
+
+def _table_rows(text: str) -> set[int]:
+    """Numery wierszy `text`, które czytnik Markdown uzna za tabelę."""
+    rows: set[int] = set()
+    for token in _TABLE_PARSER.parse(text):
+        if token.type == "table_open" and token.map:
+            rows.update(range(*token.map))
+    return rows
+
+
+def _escape_table_code(plain: str, escaped: str) -> str:
+    """Wybierz wiersze z `\\|` w kodzie tam, gdzie akapit jest tabelą Markdown.
+
+    `plain` i `escaped` różnią się tylko kreskami w kodzie wierszowym. Tabele są rozpoznawane
+    w `escaped`, bo kreska w kodzie nagłówka zmienia liczbę kolumn, a z nią rozpoznanie tabeli.
+    Poza tabelą kod wraca do `plain`, ale goła kreska mogłaby zrobić z wiersza nagłówek, jeśli
+    następny wygląda jak separator. Pierwsze `|` separatora staje się wtedy encją: czytnik
+    pokaże to samo, a wiersz z `&` separatorem nie jest. Separator bez `|` nie wymaga zmiany,
+    bo nie da dwóch kolumn, a tylko wtedy kreska w kodzie tworzy nagłówek.
+    """
+    rows = _table_rows(escaped)
+    plain_lines = plain.split("\n")
+    lines = list(plain_lines)
+    for idx, (line, safe) in enumerate(zip(plain_lines, escaped.split("\n"), strict=True)):
+        if idx in rows:
+            lines[idx] = safe
+        elif (
+            line != safe
+            and idx + 1 < len(lines)
+            and idx + 1 not in rows
+            and _SEPARATOR_LIKE_RE.fullmatch(lines[idx + 1])
+        ):
+            lines[idx + 1] = lines[idx + 1].replace("|", "&#124;", 1)
+    return "\n".join(lines)
+
+
+# Kod wierszowy z takim HTML nigdy nie trafia do wyniku w grawisach: czytniki Markdown różnie
+# wyznaczają granice kodu, więc tekst obok mógłby go uruchomić. Po kolei: komentarz i podobne,
+# tag z atrybutem, tag z atrybutem aktywnym nawet przy niepoprawnym zapisie, tagi zmieniające
+# sposób czytania dalszego tekstu. Zwykły kod (`i<n; i+=2`, `<input.txt`) i tag bez atrybutów
+# (`<cel>`, `<plik wejściowy>`, `<input>`) są nieszkodliwe także poza kodem.
+_UNSAFE_CODE_RE = re.compile(
+    r"<(?:!--|!\[|!doctype|\?|(?:javascript|vbscript|data):"
+    r"|[a-z][a-z0-9-]*(?:\s+[a-z_:][\w.:-]*)*\s+[a-z_:][\w.:-]*\s*="
+    r"|[a-z][^<>]*[\s/\"'](?:on[a-z]+|src|srcdoc|srcset|href|xlink:href|action|formaction|style"
+    r"|poster|background)\s*="
+    r"|/?(?:script|style|iframe|noscript|noembed|noframes|xmp|plaintext|textarea|svg|math)"
+    r"(?=[\s/>]|\Z))",
+    re.I,
+)
+# Znaki, które w środku tekstu budują składnię Markdown, i te, które robią to na jego początku.
+_SYNTAX_RE = re.compile(r"[\\`*_\[\]()|~]|\A[#+=:-]")
+
+
+def _literal(text: str) -> str:
+    """Zapisz składnię encjami: czytnik pokaże to samo, ale niczego nie zbuduje."""
+    text = text.replace("&", "&amp;")
+    text = _SYNTAX_RE.sub(lambda match: f"&#{ord(match[0])};", text)
+    return text.replace("<", "&lt;").replace(">", "&gt;")
 
 
 class _MarkdownBuilder(HTMLParser):
@@ -79,7 +280,11 @@ class _MarkdownBuilder(HTMLParser):
         self.blocks: list[str] = []
         self._buf: list[str] = []
         self._skip_depth = 0
-        self._pre_depth = 0
+        self._code: list[str] | None = None  # treść otwartego `<pre>` albo kodu wierszowego
+        self._pre_lang = ""
+        self._code_block = False  # otwarty kod to `<pre>`, a nie kod wierszowy
+        self._code_sep = ""  # odłożona granica elementu w `<pre>`: nowy wiersz albo spacja
+        self._pre_line_start = True  # koniec kodu w `<pre>` to początek wiersza albo jego wcięcie
         self._heading: int | None = None
         # listy
         self._lists: list[list[object]] = []  # [rodzaj, licznik]
@@ -97,21 +302,84 @@ class _MarkdownBuilder(HTMLParser):
         if block:
             self.blocks.append(block)
 
+    def _finish_inline(self, parts: list[str], single_line: bool = False) -> str:
+        """Złóż akapit; `single_line` (nagłówek, lista, komórka) zamienia nowe wiersze na spacje.
+
+        Kod z groźnym HTML (`_UNSAFE_CODE_RE`) jest zapisywany jako zwykły tekst z encjami. W
+        akapicie wielowierszowym `|` w kodzie na wierszu tabeli Markdown dostaje ukośnik, jak w
+        komórce tabeli HTML — inaczej kreska podzieliłaby kod między komórki.
+        """
+        done: list[str] = []
+        piped: list[int] = []  # pozycje grup kodu z kreską
+        line_end = " " if single_line else "\n"
+        for is_code, group in groupby(parts, key=lambda part: isinstance(part, _Code)):
+            text = "".join(group)
+            if not is_code:
+                text = re.sub(r" *\n[ \n]*", line_end, re.sub(r" {2,}", " ", text))
+                done.append(_neutralize(text))
+            else:
+                if done:
+                    # Ukośnik tuż przed kodem wyłączyłby jego pierwszy znak; podwojony jest widoczny.
+                    done[-1] += "\\" * (len(done[-1]) - len(done[-1].rstrip("\\")))
+                if _UNSAFE_CODE_RE.search(text):
+                    done.append(_literal(text))
+                    continue
+                if "|" in text:
+                    piped.append(len(done))
+                done.append(_code_span(text))  # jedno ogrodzenie na całą grupę sąsiadującego kodu
+        result = "".join(done).strip()
+        if single_line or not piped or "\n" not in result:
+            return result  # bez kodu z kreską albo bez nowych wierszy nie ma czego parsować
+        for idx in piped:
+            done[idx] = done[idx].replace("|", "\\|")
+        return _escape_table_code(result, "".join(done).strip())
+
+    def _code_edge(self, tag: str) -> None:
+        """W `<pre>` granica bloku to nowy wiersz, a komórki — spacja; dopisze je `handle_data`.
+
+        Separator czeka na następny tekst, więc stykające się granice dają jeden podział,
+        a granica na końcu wiersza (także po jego wcięciu) albo kodu — żadnego.
+        """
+        if not self._code_block:
+            return
+        if tag in _PRE_LINE_TAGS:
+            self._code_sep = "\n"
+        elif tag in _CELL_TAGS and not self._code_sep:
+            self._code_sep = " "
+
+    def _end_code(self, block: bool) -> None:
+        if self._code is None:
+            return
+        code = re.sub(r"\r\n?", "\n", "".join(self._code))  # sam CR też kończy wiersz Markdown
+        self._code = None
+        if block:
+            code = code.removeprefix("\n").rstrip()
+        if not (code.strip() if block else code):
+            return  # kod wierszowy z samych spacji to treść, np. opis separatora
+        if block and self._cell is None and not self._lists and self._heading is None:
+            fence = _fence_for(code, 3)
+            self._emit(f"{fence}{self._pre_lang}\n{code}\n{fence}")
+            return
+        # Tabela, lista i nagłówek mieszczą tylko kod wierszowy; grawisy doda `_finish_inline`.
+        self._buf.append(_Code(code.replace("\n", " ")))
+        if block:
+            self._buf.append(" ")  # `<pre>` to osobny blok, więc dalszy tekst się nie skleja
+
     def _flush(self) -> None:
         """Zakończ akapit (poza listą/komórką — tam granica bloku to tylko odstęp)."""
         if self._cell is not None or self._lists:
             self._buf.append(" ")
             return
-        text = _finish_inline(self._buf)
+        text = self._finish_inline(self._buf, single_line=self._heading is not None)
         self._buf = []
         if self._heading is not None:
-            text = "#" * self._heading + " " + text.replace("\n", " ") if text else ""
+            text = "#" * self._heading + " " + text if text else ""
         self._emit(text)
 
     def _commit_li(self) -> None:
         if self._li_prefix is None:
             return
-        text = _finish_inline(self._buf).replace("\n", " ")
+        text = self._finish_inline(self._buf, single_line=True)
         self._buf = []
         indent = "  " * (len(self._lists) - 1)
         self._list_lines.append(f"{indent}{self._li_prefix}{text}".rstrip())
@@ -120,7 +388,7 @@ class _MarkdownBuilder(HTMLParser):
     def _end_cell(self) -> None:
         if self._cell is None:
             return
-        text = _finish_inline(self._cell).replace("\n", " ").replace("|", "\\|")
+        text = self._finish_inline(self._cell, single_line=True).replace("|", "\\|")
         if self._rows:
             self._rows[-1].extend([text] + [""] * (self._cell_span - 1))
         self._cell = None
@@ -150,12 +418,37 @@ class _MarkdownBuilder(HTMLParser):
         if tag in _SKIP_TAGS:
             self._skip_depth = 1
             return
+        if self._code is not None:  # w kodzie `<br>` i granice bloków dzielą wiersze, reszta znika
+            if tag == "br":
+                if self._code_sep == "\n" and not self._pre_line_start:
+                    self._code.append("\n")  # `<br>` w osobnym bloku to pusty wiersz
+                self._code_sep = ""
+                self._code.append("\n")
+                self._pre_line_start = True
+            else:
+                self._code_edge(tag)
+            return
         if self._table_depth > 1 or (self._table_depth == 1 and tag == "table"):
             if tag == "table":
                 self._table_depth += 1
             self._buf.append(" ")
             return
-        if tag == "br":
+        if tag == _CODE_TAG:
+            self._code = []
+            self._code_block = False
+            self._code_sep = ""  # granica odłożona na końcu wcześniejszego `<pre>` tu nie dzieli
+        elif tag == "pre":
+            if self._heading is not None:
+                self._buf.append(" ")  # kod zostaje w tym samym nagłówku co tekst przed nim
+            else:
+                self._flush()
+            self._code = []
+            self._code_block = True
+            self._code_sep = ""
+            self._pre_line_start = True
+            lang = dict(attrs).get("data-lang") or ""
+            self._pre_lang = lang if _LANG_RE.fullmatch(lang) else ""
+        elif tag == "br":
             self._buf.append("\n")
         elif tag == "hr":
             self._flush()
@@ -166,8 +459,6 @@ class _MarkdownBuilder(HTMLParser):
             if self._cell is None and not self._lists:
                 self._heading = _HEADINGS[tag]
         elif tag in _BLOCK_TAGS:
-            if tag == "pre":
-                self._pre_depth += 1
             self._flush()
         elif tag in ("ul", "ol"):
             if self._cell is not None:
@@ -224,6 +515,12 @@ class _MarkdownBuilder(HTMLParser):
             if tag in _SKIP_TAGS:
                 self._skip_depth -= 1
             return
+        if self._code is not None:
+            if tag in ("pre", _CODE_TAG):
+                self._end_code(block=tag == "pre")
+            else:
+                self._code_edge(tag)
+            return
         if self._table_depth > 1:
             if tag == "table":
                 self._table_depth -= 1
@@ -234,8 +531,6 @@ class _MarkdownBuilder(HTMLParser):
             self._heading = None
         elif tag in _BLOCK_TAGS:
             self._flush()
-            if tag == "pre" and self._pre_depth:
-                self._pre_depth -= 1
         elif tag == "li":
             self._commit_li()
         elif tag in ("ul", "ol"):
@@ -255,27 +550,48 @@ class _MarkdownBuilder(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth:
             return
-        if self._pre_depth:
-            self._buf.append(data.replace("\r\n", "\n"))
-        else:
+        if self._code is None:
             self._buf.append(_WS_RE.sub(" ", data))
+            return
+        if not data:
+            return
+        sep, self._code_sep = self._code_sep, ""
+        if sep == "\n":
+            # Bez podziału na początku wiersza (także po wcięciu) i przed końcem wiersza.
+            if not self._pre_line_start and not data.lstrip(" \t").startswith(("\r", "\n")):
+                self._code.append("\n")
+                self._pre_line_start = True
+        elif (
+            sep and self._code and self._code[-1][-1] not in " \t\r\n" and data[0] not in " \t\r\n"
+        ):
+            # komórki: bez spacji obok istniejącego odstępu
+            self._code.append(" ")
+        self._code.append(data)
+        if tail := data.rstrip(" \t"):  # samo wcięcie nie zmienia stanu wiersza
+            self._pre_line_start = tail[-1] in "\r\n"
 
     def finish(self) -> str:
         self.close()
+        self._skip_depth = 0  # niezamknięty `<script>` nie może zablokować domykania list
+        self._end_code(block=True)
         if self._table_depth:
             self._end_table()
             self._table_depth = 0
         while self._lists:
             self.handle_endtag(str(self._lists[-1][0]))
-        self._skip_depth = 0
         self._flush()
         return "\n\n".join(self.blocks).strip()
 
 
 def html_to_markdown(html: str) -> str:
     """Zamień blokowy HTML strony na Markdown bez aktywnych znaczników (zob. docstring modułu)."""
+    if wrapped := _WRAPPED_PAGE_RE.fullmatch(html):
+        html = wrapped[2]
     builder = _MarkdownBuilder()
-    builder.feed(html)
+    # Ogrodzenia najpierw: po podmianie ich treść nie ma już grawisów na początku wiersza.
+    # Co zaczyna się wcześniej, wygrywa: komentarz i `<pre>` chronią swoją treść, a kod
+    # wierszowy — swój `<pre>`.
+    builder.feed(_PRE_OR_SPAN_RE.sub(_mark_span, _mark_fences(html)))
     return builder.finish()
 
 
@@ -297,7 +613,8 @@ def clean_page(raw: str, mode: str) -> str:
         raise ValueError(
             f"nieznany tryb czyszczenia: {mode!r} (dozwolone: {', '.join(CLEAN_MODES)})"
         )
-    text = strip_grounding(strip_empty_think(raw)).strip()
+    raw = raw.replace("\r\n", "\n")
+    text = _trim_blank_edges(strip_grounding(strip_empty_think(raw)))
     if mode == "html":
         text = html_to_markdown(text)
     return text

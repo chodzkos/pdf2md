@@ -8,6 +8,9 @@ dopisze właściciel (zob. `docs/ENGINES.md`, sekcja „VLM-endpoint: straznik s
 
 from __future__ import annotations
 
+import random
+import re
+from html import escape
 from typing import Any
 
 import pytest
@@ -300,3 +303,677 @@ def test_clean_page_modes() -> None:
     assert clean_page(raw, "html") == "Tekst"
     with pytest.raises(ValueError):
         clean_page(raw, "nieznany")
+
+
+# ── kod zostaje dosłownie (#171) ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("`kopia <zrodlo> <cel>`", "`kopia <zrodlo> <cel>`"),
+        ("<p>Uruchom <b>`kopia <cel> &amp;`</b>.</p>", "Uruchom `kopia <cel> &`."),
+        ("<ul><li>`<div>` i `</div>`</li></ul>", "- `<div>` i `</div>`"),
+        ("<table><tr><td>`a | <b>`</td></tr></table>", "| `a \\| <b>` |\n| --- |"),
+        ("<p>`i<n` tekst</p>", "`i<n` tekst"),
+    ],
+    ids=["sam-kod", "akapit", "lista", "tabela", "porownanie"],
+)
+def test_clean_page_keeps_inline_code(raw: str, expected: str) -> None:
+    assert clean_page(raw, "html") == expected
+
+
+def test_clean_page_pre_becomes_code_block_with_indentation() -> None:
+    raw = "<p>Przed</p><pre><code>if ready:\n    send()\n</code></pre><p>Po</p>"
+    assert clean_page(raw, "html") == "Przed\n\n```\nif ready:\n    send()\n```\n\nPo"
+
+
+def test_clean_page_pre_cannot_close_its_own_fence() -> None:
+    raw = "<pre>\n  a &lt; b<br>\n```\n</pre>"
+    assert clean_page(raw, "html") == "````\n  a < b\n\n```\n````"
+
+
+def test_clean_page_pre_keeps_block_elements_on_separate_lines() -> None:
+    raw = (
+        "<pre><div>kopia a b</div><div>    kopia c d</div>\n<div>koniec</div>"
+        "<ul><li>jeden</li><li>dwa</li></ul>"
+        "<table><tr><th>Rok</th><th>Ile</th></tr><tr><td>2024</td><td>3</td></tr></table></pre>"
+    )
+    rows = ["kopia a b", "    kopia c d", "koniec", "jeden", "dwa", "Rok Ile", "2024 3"]
+    assert clean_page(raw, "html") == "```\n" + "\n".join(rows) + "\n```"
+
+
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        ("<pre><div>a</div>\n<div>b</div></pre>", "a\nb"),
+        ("<pre><div>a</div>\n  <div>b</div></pre>", "a\n  b"),
+        ("<pre><div>a</div>\r\n\t<div>b</div></pre>", "a\n\tb"),
+        ("<pre><div>a</div>\n  <span> </span><div>b</div></pre>", "a\n   b"),
+        ("<pre>a<span> </span><div>b</div></pre>", "a \nb"),
+        ("<pre><div>a</div>  \n<div>b</div></pre>", "a  \nb"),
+    ],
+    ids=[
+        "bez-wciecia",
+        "wciecie",
+        "crlf-tabulator",
+        "wciecie-dzielone",
+        "spacja-w-wierszu",
+        "spacje-przed-koncem-wiersza",
+    ],
+)
+def test_clean_page_pre_block_edge_keeps_line_indent(raw: str, code: str) -> None:
+    assert clean_page(raw, "html") == f"```\n{code}\n```"
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~"])
+def test_clean_page_keeps_markdown_block(fence: str) -> None:
+    code = 'const tag = "<script>";\n\n    <p>  <cel></p>'
+    raw = f"<p>Przed</p>\n{fence}js\n{code}\n{fence}\n<p>Po</p>"
+    assert clean_page(raw, "html") == f"Przed\n\n```js\n{code}\n```\n\nPo"
+
+
+@pytest.mark.parametrize("pre", ["<pre>", '<PRE class="x">'])
+def test_markdown_fence_inside_html_pre_stays_literal(pre: str) -> None:
+    raw = f"{pre}Przykład:\n```python\n    a = 1\n```\nKoniec</pre><p>Dalej.</p>"
+    expected = "````\nPrzykład:\n```python\n    a = 1\n```\nKoniec\n````\n\nDalej."
+    assert clean_page(raw, "html") == expected
+
+
+def test_html_pre_inside_markdown_fence_stays_literal() -> None:
+    raw = "<p>Przed</p>\n```html\n<pre>abc</pre>\n```\n<p>Po</p>"
+    assert clean_page(raw, "html") == "Przed\n\n```html\n<pre>abc</pre>\n```\n\nPo"
+
+
+def test_inline_code_keeps_lone_closing_tag() -> None:
+    assert clean_page("<p>Wpisz `echo '</div>'`.</p>", "html") == "Wpisz `echo '</div>'`."
+
+
+@pytest.mark.parametrize("prefix", ["", " \n\t\n", "<think></think>\n\n"])
+def test_clean_page_keeps_first_line_indent(prefix: str) -> None:
+    code = "    if ready:\n        send()"
+    assert clean_page(prefix + code + "\n", "text") == code
+
+
+def test_inline_code_keeps_whole_comment_between_backticks() -> None:
+    raw = "<p>Wpisz `echo '<!-- uwaga -->'`.</p>"
+    markdown = clean_page(raw, "html")
+    assert "<!--" not in markdown  # w innym czytniku komentarz mógłby ukryć dalszy tekst
+    assert _shown(markdown) == "Wpisz echo '<!-- uwaga -->'."
+
+
+def test_loose_backticks_do_not_join_paragraphs_or_reveal_comment() -> None:
+    assert clean_page("<p>a ` b</p><p>c ` d</p>", "html") == "a &#96; b\n\nc &#96; d"
+    assert clean_page("<p>x ` y<!-- tajne ` --> z</p>", "html") == "x &#96; y z"
+    assert clean_page("<p>x</p><!-- `tajne` --><script>`tajne`</script>", "html") == "x"
+
+
+def test_unclosed_markdown_block_stays_plain_text() -> None:
+    raw = "<p>Przed</p>\n```\n<p>treść</p>"
+    assert clean_page(raw, "html") == "Przed\n\n&#96;&#96;&#96;\n\ntreść"
+
+
+def test_indented_fence_moves_to_column_one_and_dedents_code() -> None:
+    raw = "  ```sh\n  kopia <cel>\n      --tryb <x>\n zostaje\n   ```\n\nAkapit po bloku."
+    expected = "```sh\nkopia <cel>\n    --tryb <x>\nzostaje\n```\n\nAkapit po bloku."
+    assert clean_page(raw, "html") == expected
+    tilde = "   ~~~\n    kopia <cel>\n~~~\n\nAkapit po bloku."
+    assert clean_page(tilde, "html") == "```\n kopia <cel>\n```\n\nAkapit po bloku."
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("  ```\n  kopia\n    ```", "x\n\n&#96;&#96;&#96; kopia &#96;&#96;&#96;"),
+        ("    ```\n  kopia\n```", "x\n\n&#96;&#96;&#96; kopia &#96;&#96;&#96;"),
+        ("  ```\n  kopia", "x\n\n&#96;&#96;&#96; kopia"),
+    ],
+)
+def test_four_space_fence_or_unclosed_indented_block_is_not_a_block(
+    raw: str, expected: str
+) -> None:
+    assert clean_page("<p>x</p>\n" + raw, "html") == expected
+
+
+def test_backslash_before_inline_code_cannot_activate_html() -> None:
+    from markdown_it import MarkdownIt
+
+    for slashes in ("\\", "\\\\"):
+        cleaned = clean_page(f"<p>X{slashes}`<b>test</b>`</p>", "html")
+        rendered = MarkdownIt().render(cleaned)
+        assert f"X{slashes}<code>&lt;b&gt;test&lt;/b&gt;</code>" in rendered
+        assert " " not in cleaned
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[opis](adres)",
+        "[opis](a(b)c)",
+        "[opis](a\\)b)",
+        '[opis](adres "tytuł")',
+        "[opis](<1>)",
+        "[opis]( adres )",
+    ],
+    ids=["zwykly", "zagniezdzony", "po-ukosniku", "tytul", "katowy", "spacje"],
+)
+def test_closed_link_before_inline_code_still_works(link: str) -> None:
+    from markdown_it import MarkdownIt
+
+    cleaned = clean_page(f"<p>{link} `x)<b>tekst</b>`</p>", "html")
+    assert cleaned == f"{link} `x)<b>tekst</b>`"
+    rendered = MarkdownIt("commonmark", {"html": True}).render(cleaned)
+    assert "<a href=" in rendered
+    assert ">opis</a> <code>x)&lt;b&gt;tekst&lt;/b&gt;</code>" in rendered
+    assert "<b>" not in rendered
+
+
+def test_unclosed_link_without_inline_code_is_unchanged() -> None:
+    assert clean_page("<p>[opis](adres</p>", "html") == "[opis](adres"
+    assert clean_page("<p>[opis](adres) i (nawias</p>", "html") == "[opis](adres) i (nawias"
+
+
+def test_private_use_characters_stay_text_and_never_repeat_code() -> None:
+    held = f"{chr(0xE000)}0{chr(0xE001)}"  # dawny znacznik miejsca kodu
+    assert clean_page("<p>&#xE000;0&#xE001;</p>", "html") == held
+    raw = f"<p>`a  <b>` &#xE000;0&#xE001; {held}</p>"
+    assert clean_page(raw, "html") == f"`a  <b>` {held} {held}"
+    raw = "<ul><li>`x  y`<br>&#xE000;0&#xE001;</li></ul>"
+    assert clean_page(raw, "html") == f"- `x  y` {held}"
+    raw = "<table><tr><td> a  `k`  b &#xE000;0&#xE001;</td></tr></table>"
+    assert clean_page(raw, "html") == f"| a `k` b {held} |\n| --- |"
+
+
+@pytest.mark.parametrize(
+    ("before", "kept"),
+    [
+        ("<!-- <pre> -->", ""),
+        ("<!--\n<pre>\n-->", ""),
+        ("<p>Użyj `<pre>`.</p>", "Użyj `<pre>`.\n\n"),
+    ],
+    ids=["komentarz", "komentarz-wielowierszowy", "kod-wierszowy"],
+)
+def test_pre_in_comment_or_inline_code_does_not_disable_fence(before: str, kept: str) -> None:
+    raw = f"{before}\n```sh\nkopia <cel>\n```"
+    assert clean_page(raw, "html") == f"{kept}```sh\nkopia <cel>\n```"
+
+
+def test_pre_in_comment_does_not_hide_inline_code() -> None:
+    raw = "<!-- przykład <pre> -->\n<p>Wpisz `kopia <cel>`.</p>\n<pre>  wynik</pre>"
+    assert clean_page(raw, "html") == "Wpisz `kopia <cel>`.\n\n```\n  wynik\n```"
+
+
+# ── kod z obcej strony nie staje się aktywnym HTML ───────────────────────────
+
+_ACTIVE = "<img src=x onerror=alert(1)>"
+_HELD = _ACTIVE.replace("<", "&lt;")
+
+
+def _active_html(markdown: str) -> list[str]:
+    """Surowy HTML, który czytnik Markdown przepuściłby do strony."""
+    parser: Any = pytest.importorskip("markdown_it").MarkdownIt("commonmark", {"html": True})
+    found: list[str] = []
+    todo = list(parser.enable("table").parse(markdown))
+    while todo:
+        token = todo.pop()
+        if token.type in ("html_inline", "html_block"):
+            found.append(token.content)
+        todo.extend(token.children or [])
+    return found
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"<p>x&#96;`{_ACTIVE}`</p>",
+        f"<p>&#96;&#96;&#96;</p><pre>{_HELD}</pre>",
+        f"<p>~~~</p><pre>{_HELD}</pre>",
+        f"<ul><li><pre>a&#13;&#13;{_HELD}</pre></li></ul>",
+        f"<table><tr><td>`a\\|{_ACTIVE}`</td></tr></table>",
+    ],
+    ids=["grawis-przed-kodem", "ogrodzenie-w-tekscie", "tyldy", "sam-cr", "ukosnik-w-tabeli"],
+)
+def test_code_from_page_never_becomes_active_html(raw: str) -> None:
+    markdown = clean_page(raw, "html")
+    assert "onerror" in markdown  # treść zostaje, ale wyłącznie jako tekst albo kod
+    assert _active_html(markdown) == []
+
+
+def test_random_pages_never_give_active_html() -> None:
+    pieces = [
+        "`",
+        "``",
+        "```",
+        "~~~",
+        "&#96;",
+        "\\",
+        "|",
+        "\\|",
+        "&#10;",
+        "&#13;",
+        "<p>",
+        "</p>",
+        "<br>",
+        "<pre>",
+        "</pre>",
+        "<li>",
+        "</li>",
+        "<ul>",
+        "</ul>",
+        "<ol>",
+        "<table>",
+        "<tr>",
+        "<td>",
+        "</td>",
+        "</table>",
+        "<h2>",
+        "</h2>",
+        "<!--",
+        "-->",
+        "<b>",
+        "</b>",
+        "a",
+        "<script>",
+        "</script>",
+        "<div>",
+    ]
+    pieces += ["\n", "\n\n", "\r", " ", "    ", "[opis](", _ACTIVE, _HELD]
+    pieces += ["<_", "@", ">", "](", "[a]: ", '"', f"`@b.c>{_ACTIVE}`", f"`){_ACTIVE}`"]
+    rng = random.Random(171)
+    for _ in range(1500):
+        raw = "".join(rng.choices(pieces, k=rng.randint(3, 14)))
+        assert _active_html(clean_page(raw, "html")) == [], raw
+
+
+def test_unclosed_script_inside_list_does_not_hang() -> None:
+    assert clean_page("<ul><li>a</li><script>b", "html") == "- a"
+
+
+def test_adjacent_inline_codes_read_back_as_one_inactive_code() -> None:
+    from markdown_it import MarkdownIt
+
+    cleaned = clean_page("<p><span>`a`</span><span>``x`<b>test</b>``</span></p>", "html")
+    rendered = MarkdownIt("commonmark", {"html": True}).render(cleaned)
+    assert rendered.count("<code>") == 1
+    assert "<code>ax`&lt;b&gt;test&lt;/b&gt;</code>" in rendered
+    assert "<b>" not in rendered
+
+
+def test_table_cell_code_keeps_whole_command_after_reading() -> None:
+    from markdown_it import MarkdownIt
+
+    raw = (
+        "<table><tr><th>Komenda</th><th>Opis</th></tr>"
+        "<tr><td>`grep  a\\|b *foo*`</td><td>szuka wzorca</td></tr></table>"
+    )
+    parser = MarkdownIt("commonmark", {"html": True}).enable("table")
+    rendered = parser.render(clean_page(raw, "html"))
+    assert "<th>Komenda</th>\n<th>Opis</th>" in rendered
+    row = "<tr>\n<td><code>grep  a\\|b *foo*</code></td>\n<td>szuka wzorca</td>\n</tr>"
+    assert row in rendered
+    assert rendered.count("<td>") == 2
+
+
+def test_pipe_table_in_paragraph_keeps_code_with_pipe_in_one_cell() -> None:
+    from markdown_it import MarkdownIt
+
+    command = "`cat plik | grep <mark>test</mark>`"
+    code = "<code>cat plik | grep &lt;mark&gt;test&lt;/mark&gt;</code>"
+    parser = MarkdownIt("commonmark", {"html": True}).enable("table")
+
+    raw = f"<p>| Komenda | Opis |<br>| --- | --- |<br>| {command} | ok |</p>"
+    markdown = clean_page(raw, "html")
+    assert _active_html(markdown) == []
+    rendered = parser.render(markdown)
+    assert "<th>Komenda</th>\n<th>Opis</th>" in rendered
+    assert rendered.count("<th>") == 2
+    assert f"<tr>\n<td>{code}</td>\n<td>ok</td>\n</tr>" in rendered
+    assert rendered.count("<td>") == 2
+    assert rendered.count("<code>") == 1
+    assert "<mark>" not in rendered
+
+    # poza tabelą kreska w kodzie zostaje bez zmian — ukośnik byłby tu widoczny w poleceniu
+    plain = clean_page(f"<p>Wpisz:<br>{command} | ok</p>", "html")
+    assert "\\" not in plain
+    assert command in plain
+    rendered = parser.render(plain)
+    assert "<table>" not in rendered
+    assert f"{code} | ok</p>" in rendered
+    assert "<mark>" not in rendered
+
+
+def test_header_separator_only_inside_code_is_not_a_table() -> None:
+    from markdown_it import MarkdownIt
+
+    raw = "<p>`a|<mark>b</mark>`<br>---|---<br># Wpisz `x | y`</p>"
+    markdown = clean_page(raw, "html")
+    assert _active_html(markdown) == []
+    rendered = MarkdownIt("commonmark", {"html": True}).enable("table").render(markdown)
+    assert "<table>" not in rendered
+    assert rendered.count("<code>") == 2
+    assert "<code>a|&lt;mark&gt;b&lt;/mark&gt;</code>" in rendered  # bez dopisanych ukośników
+    assert "<code>x | y</code>" in rendered
+    assert "<mark>" not in rendered
+
+
+def test_text_markdown_next_to_harmless_code_is_kept() -> None:
+    raw = "<p>**Uwaga:** użyj `kopia <cel>` albo [opisu](adres), gdy a < b.</p>"
+    assert (
+        clean_page(raw, "html") == "**Uwaga:** użyj `kopia <cel>` albo [opisu](adres), gdy a < b."
+    )
+    assert clean_page("<p>**Port:**`8080`</p>", "html") == "**Port:**`8080`"
+
+
+@pytest.mark.parametrize("wrap", ["<p>{}</p>", "<h2>{}</h2>", "<ul><li>{}</li></ul>"])
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        ("a &amp;&amp; b", "a && b"),
+        ("kopia &lt;cel&gt; &#62; x", "kopia <cel> > x"),
+        ("curl x?a=1&copy=2", "curl x?a=1&copy=2"),  # bez średnika to nie encja
+        ("&amp;lt;", "&lt;"),
+    ],
+)
+def test_entities_in_inline_code_are_decoded_once(raw: str, code: str, wrap: str) -> None:
+    assert f"`{code}`" in clean_page(wrap.format(f"`{raw}`"), "html")
+
+
+def test_comment_marks_as_code_do_not_remove_rest_of_page() -> None:
+    page = clean_page("<p>`<!--` i `-->`</p><p>Dalej</p>", "html")
+    assert _shown(page) == "<!-- i -->\nDalej"
+    page = clean_page("<p>`<!--` otwiera</p><p>Dalej</p>", "html")
+    assert _shown(page) == "<!-- otwiera\nDalej"
+
+
+def test_loose_backticks_in_separate_elements_keep_structure() -> None:
+    row = "<tr><td>`</td><td>{}</td></tr>"
+    table = clean_page(f"<table>{row.format('x')}{row.format('y')}</table>", "html")
+    assert table == "| &#96; | x |\n| --- | --- |\n| &#96; | y |"
+    items = clean_page("<ul><li>klawisz `</li><li>klawisz `</li></ul>", "html")
+    assert items == "- klawisz &#96;\n- klawisz &#96;"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "|Opis|Warunek|\n|---|---|\n|[opis](https://example.org)|`x < y`|",
+        "| Opcja | Opis |\n|---|---|\n|Port:`<port>`|numer|",
+        "**Warunek:**`x < y`, zobacz [opis](instrukcja.md).",
+        "Adres [www](https://www.a.pl/?q=1), e-mail a@b.pl i `<cel>`.",
+    ],
+    ids=["tabela-z-odnosnikiem", "tabela-z-dwukropkiem", "pogrubienie", "adresy"],
+)
+def test_markdown_around_code_with_angle_is_unchanged(text: str) -> None:
+    assert clean_page("<p>" + text.replace("\n", "<br>") + "</p>", "html") == text
+
+
+def test_ordinary_markdown_near_code_is_never_made_literal() -> None:
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt("commonmark", {"html": True}).enable("table")
+    pieces = [
+        "**Uwaga:**",
+        "[opis](https://a.pl/x)",
+        "*ważne*",
+        "zwykły tekst",
+        "a < b",
+        "(np.",
+        ")",
+    ]
+    codes = ["x < y", "<cel>", "a | b", "if (a) {", "&copy", "-o plik", " "]
+    rng = random.Random(187)
+    for _ in range(400):
+        first, before, after = rng.choices(pieces, k=3)
+        code = rng.choice(codes)
+        text = f"{first} {before}{rng.choice(['', ' ', ':'])}`{code}` {after}"
+        markdown = clean_page(f"<p>{text.replace('<', '&lt;')}</p>", "html")
+        rendered = parser.render(markdown)
+        assert rendered.count("<strong>") == text.count("**Uwaga:**"), text
+        assert rendered.count("<a href") == text.count("[opis]"), text
+        assert f"<code>{escape(code, quote=False)}</code>" in rendered, text
+
+
+def test_code_made_of_spaces_is_kept() -> None:
+    assert clean_page("<p>Separator: ` ` lub `,`.</p>", "html") == "Separator: ` ` lub `,`."
+    assert clean_page("<ul><li>znak ` `</li></ul>", "html") == "- znak ` `"
+    cell = clean_page("<table><tr><td>` `</td><td>spacja</td></tr></table>", "html")
+    assert cell == "| ` ` | spacja |\n| --- | --- |"
+
+
+def test_text_after_pre_in_list_and_cell_is_separated() -> None:
+    assert (
+        clean_page("<ul><li>Wpisz<pre>echo</pre>Potem</li></ul>", "html") == "- Wpisz `echo` Potem"
+    )
+    cell = clean_page("<table><tr><td>Wpisz<pre>a</pre>dalej</td></tr></table>", "html")
+    assert cell == "| Wpisz `a` dalej |\n| --- |"
+
+
+@pytest.mark.parametrize(
+    "raw", ["<h2>Wpisz <pre>echo</pre> teraz</h2>", "<h2>Wpisz<pre>echo</pre>teraz</h2>"]
+)
+def test_pre_in_heading_becomes_inline_code(raw: str) -> None:
+    assert clean_page(raw, "html") == "## Wpisz `echo` teraz"
+
+
+@pytest.mark.parametrize("fence", ["```html", "```HTML ", "~~~html"])
+def test_page_wrapped_in_single_fence_is_cleaned(fence: str) -> None:
+    close = fence[:3]
+    raw = f"{fence}\n<h1>Faktura</h1>\n<p><b>100</b></p>\n{close}\n"
+    assert clean_page(raw, "html") == "# Faktura\n\n100"
+
+
+@pytest.mark.parametrize(
+    ("first", "kept"),
+    [
+        ('<img src="logo.png" alt="logo">', ""),
+        ("<!-- strona 3 -->", ""),
+        ('<figure><img src="r.png"><figcaption>Rycina 1</figcaption></figure>', "Rycina 1\n\n"),
+        ("<b>Uwaga</b>", "Uwaga\n\n"),
+    ],
+    ids=["obraz", "komentarz", "figure", "pogrubienie"],
+)
+def test_wrapped_page_may_start_with_other_html_after_whitespace(first: str, kept: str) -> None:
+    raw = f"```html\n \n\t{first}\n<h1>Faktura</h1>\n<p>100</p>\n```"
+    assert clean_page(raw, "html") == f"{kept}# Faktura\n\n100"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "```xml\n<p>x</p>\n```",
+        "```\n<host> <cel>\n```",
+        "```\n<p>tekst</p>\n```",
+        "```html\n<p>a</p>\n```\n\nopis\n\n```html\n<p>b</p>\n```",
+    ],
+    ids=["inny-jezyk", "nie-strona", "bez-jezyka", "dwa-przyklady"],
+)
+def test_fenced_examples_stay_code(raw: str) -> None:
+    assert clean_page(raw, "html") == raw
+
+
+_UNSAFE_TAG = re.compile(
+    r"<(?:!--|!\[|\?|(?:javascript|data):|/?[a-z][\w-]*\s(?:[^<>`]*\s)?[a-z_:][\w.:-]*\s*="
+    r"|[a-z][^<>`]*[\s/](?:on[a-z]+|src|href|style)\s*=|/?(?:script|style|iframe|svg)[\s/>])",
+    re.I,
+)
+_WRAPS = ["<p>{}</p>", "<h2>{}</h2>", "<ul><li>{}</li></ul>", "<table><tr><td>{}</td></tr></table>"]
+
+
+def _shown(markdown: str) -> str:
+    """Tekst, który zobaczy czytelnik."""
+    from html import unescape
+
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt("commonmark", {"html": True}).enable("table")
+    return unescape(re.sub(r"<[^>]*>", "", parser.render(markdown))).strip()
+
+
+@pytest.mark.parametrize("wrap", _WRAPS, ids=["akapit", "naglowek", "lista", "tabela"])
+@pytest.mark.parametrize(
+    "before",
+    [
+        "",
+        "&#96;",
+        "\\",
+        "[opis](adres",
+        '[opis](a\\<br>"b)',
+        "&lt;",
+        "&lt;_",
+        "https://a.pl/",
+        "www.a.pl/",
+        "https://a.pl/`x y` ",
+        "](https://a.pl/)",
+        "\\[opis](https://a.pl/)",
+        "[[x](y)](https://a.pl/)",
+    ],
+)
+@pytest.mark.parametrize("start", ["", ")", '")', "b@c.pl>", "a\\|", "|"])
+def test_unsafe_inline_code_is_plain_text_in_any_reader(start: str, before: str, wrap: str) -> None:
+    """Sam wynik nie ma groźnego znacznika, więc nie liczy się, gdzie czytnik widzi koniec kodu."""
+    markdown = clean_page(wrap.format(f"{before}`{start}{_ACTIVE}` dalej"), "html")
+    assert not _UNSAFE_TAG.search(markdown), markdown
+    assert _active_html(markdown) == []
+    assert f"{start}{_ACTIVE} dalej" in _shown(markdown)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "<script>alert(1)</script>",
+        "</style>",
+        "<a href='x'>",
+        "<svg/onload=x>",
+        "<!-- uwaga",
+        "<?php echo 1;",
+        "<javascript:alert(1)>",
+        "&lt;img src=x&gt;",
+    ],
+)
+def test_unsafe_html_in_inline_code_loses_only_formatting(code: str) -> None:
+    from html import unescape
+
+    markdown = clean_page(f"<p>Wpisz `{code}`.</p>", "html")
+    assert "`" not in markdown and not _UNSAFE_TAG.search(markdown)
+    assert _shown(markdown) == f"Wpisz {unescape(code)}."
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "kopia <zrodlo> <cel>",
+        "<plik wejściowy>",
+        "ssh <host:port>",
+        "<b>x</b>",
+        "if (a < b && c = d)",
+    ],
+)
+def test_harmless_arguments_stay_code(code: str) -> None:
+    assert clean_page(f"<p>Wpisz `{code}`.</p>", "html") == f"Wpisz `{code}`."
+
+
+def test_random_pages_never_have_unsafe_tag_outside_code_block() -> None:
+    pieces = [
+        "`",
+        "```",
+        "\\",
+        "|",
+        "<",
+        "&lt;",
+        ">",
+        "](",
+        "[o](",
+        "\\[o](https://a.pl/)",
+        "www.a.pl/",
+    ]
+    pieces += [
+        "<br>",
+        "<p>",
+        "</p>",
+        "<li>",
+        "<ul>",
+        "</ul>",
+        "<td>",
+        "<table>",
+        "</table>",
+        "<h2>",
+    ]
+    pieces += [
+        "<pre>",
+        "</pre>",
+        "<!--",
+        "-->",
+        "`x y`",
+        "`<cel>`",
+        "`<img `",
+        "src=x onerror=y>",
+        " ",
+    ]
+    pieces += [
+        "\n",
+        f"`{_ACTIVE}`",
+        f"`){_ACTIVE}`",
+        f"`a\\|{_ACTIVE}`",
+        "`<!--`",
+        "&#96;",
+        "a",
+        _HELD,
+    ]
+    rng = random.Random(188)
+    for _ in range(1500):
+        raw = "".join(rng.choices(pieces, k=rng.randint(3, 14)))
+        markdown = clean_page(raw, "html")
+        outside = re.sub(r"(?ms)^(`{3,})[^\n`]*\n.*?^\1$", "", markdown)
+        assert not _UNSAFE_TAG.search(outside), raw
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "for (int i=0; i<n; i+=2)",
+        "a<b && c==d",
+        "sort <input.txt >output.txt",
+        "ffmpeg -i <input> <output>",
+        "x <= y",
+        "&copyCount; &notFound;",
+        "std::vector<int> v = {}",
+    ],
+)
+def test_ordinary_code_with_angle_keeps_formatting(code: str) -> None:
+    assert clean_page(f"<p>Wpisz `{code}`.</p>", "html") == f"Wpisz `{code}`."
+
+
+def test_comment_start_in_code_is_not_closed_by_later_comment() -> None:
+    raw = "<p>Uruchom `grep -n '<!--' x.html`.</p>\n<h2>Wynik</h2>\n<!-- stopka -->\n<p>Koniec</p>"
+    page = clean_page(raw, "html")
+    assert page == "Uruchom grep -n '&lt;!--' x.html.\n\n## Wynik\n\nKoniec"
+    page = clean_page("<p>`echo '<!--' x` i `echo '-->' y`</p><p>Dalej</p>", "html")
+    assert _shown(page) == "echo '<!--' x i echo '-->' y\nDalej"
+
+
+def test_loose_backticks_ignore_neighbouring_tags() -> None:
+    raw = "<p>znak ` <b>a</b><i>b</i></p><p>znak `</p>"
+    assert clean_page(raw, "html") == "znak &#96; ab\n\nznak &#96;"
+
+
+def test_empty_block_in_pre_is_empty_line() -> None:
+    raw = "<pre><div>a</div><div><br></div><div>b<br></div><div>c</div></pre>"
+    assert clean_page(raw, "html") == "```\na\n\nb\nc\n```"
+
+
+def test_windows_line_ends_give_the_same_page() -> None:
+    raw = '```html\n<img alt="x">\n<h1>A</h1>\n<pre>a\n  b</pre>\n```'
+    page = clean_page(raw, "html")
+    assert page == "# A\n\n```\na\n  b\n```"
+    assert clean_page(raw.replace("\n", "\r\n"), "html") == page
+
+
+@pytest.mark.parametrize("code", ["</span><span>", "</li><li>", "</td> <td>", "a</b><i>b"])
+def test_closing_and_opening_tag_example_stays_code(code: str) -> None:
+    raw = f"<ul><li>x</li></ul><p>Zamień `{code}` na spację.</p>"
+    assert clean_page(raw, "html") == f"- x\n\nZamień `{code}` na spację."
+
+
+def test_loose_backticks_in_elements_with_attributes_keep_structure() -> None:
+    raw = '<ul><LI class="a">znak `</LI><LI class="a">znak `</LI></ul>'
+    assert clean_page(raw, "html") == "- znak &#96;\n- znak &#96;"

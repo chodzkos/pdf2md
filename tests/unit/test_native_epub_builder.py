@@ -147,3 +147,95 @@ def test_build_epub_rejects_invalid_container(
 
     with pytest.raises(OSError, match="EPUB"):
         build_epub(EpubInput(chapters=(EpubChapter("A", "<p>a</p>"),)), tmp_path / "x.epub")
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "```bash\n# krok\nrm <plik>\n<script>alert(1)</script>\n```",
+        "~~~\n## krok\nrm <plik>\n<script>alert(1)</script>\n~~~",
+        "    # krok\n    rm <plik>\n    <script>alert(1)</script>",
+    ],
+    ids=["ogrodzenie", "tyldy", "wciecie"],
+)
+def test_hash_line_in_code_block_does_not_split_chapter(tmp_path: Path, block: str) -> None:
+    source = from_markdown(
+        f"# Pierwszy\n\nOpis\n\n{block}\n\n# Drugi\n\nKoniec", EpubMetadata(title="Próba")
+    )
+    out = tmp_path / "kod.epub"
+    build_epub(source, out)
+    with zipfile.ZipFile(out) as archive:
+        chapters = [
+            archive.read(name).decode() for name in sorted(archive.namelist()) if "chap" in name
+        ]
+    assert len(chapters) == 2
+    assert "rm &lt;plik&gt;" in chapters[0]
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in chapters[0]
+    assert "<script" not in "".join(chapters)
+    assert "Koniec" in chapters[1]
+
+
+def test_indented_code_right_after_title_stays_one_code_element(tmp_path: Path) -> None:
+    import re
+    from html import unescape
+
+    source = from_markdown("# Tytuł\n\n    # krok\n    rm <plik>\n", EpubMetadata(title="Próba"))
+    out = tmp_path / "kod.epub"
+    build_epub(source, out)
+    with zipfile.ZipFile(out) as archive:
+        chapters = [
+            archive.read(name).decode() for name in sorted(archive.namelist()) if "chap" in name
+        ]
+    assert len(chapters) == 1
+    codes = re.findall(r"<code[^>]*>(.*?)</code>", chapters[0], re.S)
+    assert [unescape(code).strip() for code in codes] == ["# krok\nrm <plik>"]
+
+
+def _built_files(tmp_path: Path, markdown: str, *parts: str) -> list[str]:
+    """Pliki jednego zbudowanego EPUB, których nazwa zawiera którąś z `parts`, wg nazwy."""
+    out = tmp_path / "wynik.epub"
+    build_epub(from_markdown(markdown, EpubMetadata(title="Próba")), out)
+    with zipfile.ZipFile(out) as archive:
+        return [
+            archive.read(name).decode()
+            for name in sorted(archive.namelist())
+            if any(part in name for part in parts)
+        ]
+
+
+def test_unclosed_fence_does_not_swallow_next_chapter(tmp_path: Path) -> None:
+    chapters = _built_files(tmp_path, "# A\n```\n# B", "chap_")
+    assert len(chapters) == 2
+    assert "<h1>A</h1>" in chapters[0]
+    assert "<h1>B</h1>" in chapters[1]
+
+
+def test_heading_entities_are_decoded_once_in_h1_and_nav(tmp_path: Path) -> None:
+    markdown = "# Znak &#96; grawisu i &lt;b&gt;\n\nTekst"
+    [chapter, nav] = _built_files(tmp_path, markdown, "chap_", "nav.xhtml")
+    # Dokładny tekst: `<b>` to tekst, nie znacznik, i bez podwójnego kodowania (`&amp;lt;`).
+    shown = "Znak ` grawisu i &lt;b&gt;"
+    assert f"<h1>{shown}</h1>" in chapter
+    assert f">{shown}</a>" in nav
+
+
+@pytest.mark.parametrize(
+    ("heading", "title"),
+    [
+        ("Encja `&lt;` w kodzie", "Encja &lt; w kodzie"),
+        ("Znak &#96; i &amp;", "Znak ` i &"),
+        ("Zmienna &copyCount; i `a_b`", "Zmienna &copyCount; i a_b"),
+        ("**Ważny** *tytuł*", "Ważny tytuł"),
+    ],
+)
+def test_chapter_title_decodes_entities_only_outside_code(heading: str, title: str) -> None:
+    source = from_markdown(f"# {heading}\n\ntekst", EpubMetadata(title="Próba"))
+    assert [chapter.title for chapter in source.chapters] == [title]
+
+
+@pytest.mark.parametrize("heading", ["A &#12; B", "A \x0c B", "A `\x01` B", "&nbsp;"])
+def test_chapter_title_with_control_character_builds_epub(tmp_path: Path, heading: str) -> None:
+    source = from_markdown(f"# {heading}\n\ntekst", EpubMetadata(title="Próba"))
+    assert source.chapters[0].title
+    build_epub(source, tmp_path / "znak.epub")
+    assert zipfile.is_zipfile(tmp_path / "znak.epub")

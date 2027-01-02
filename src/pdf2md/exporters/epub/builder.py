@@ -20,12 +20,18 @@ from uuid import uuid4
 from ebooklib import epub
 from markdown_it import MarkdownIt
 
+from pdf2md.core.entities import decode_entities
+
 _DEFAULT_CSS = (
     "body { font-family: serif; line-height: 1.5; margin: 1em; }\nimg { max-width: 100%; }"
 )
 _IMAGE_REF_RE = re.compile(r'(<img\s+[^>]*src=["\'])([^"\']+)(["\'][^>]*>)', re.IGNORECASE)
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _SLUG_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+# Znaki niedozwolone w XML, także z encji (`&#12;`): z nimi EPUB w ogóle nie powstanie.
+_XML_FORBIDDEN_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
+# Kod wierszowy w tytule: taki sam ciąg grawisów po obu stronach.
+_CODE_SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
 
 
 @dataclass(frozen=True)
@@ -173,8 +179,21 @@ def _split_markdown_chapters(md_text: str, fallback_title: str) -> list[tuple[st
     chapters: list[tuple[str, list[str]]] = []
     current_title = fallback_title
     current_lines: list[str] = []
-    for line in md_text.splitlines():
-        match = _HEADING_RE.match(line)
+    # `#` w bloku kodu to treść (np. komentarz powłoki): podział rozciąłby blok, a jego reszta
+    # stałaby się zwykłym tekstem z działającymi znacznikami HTML.
+    lines = re.split(r"\r\n|\r|\n", md_text)  # te same wiersze, które liczy MarkdownIt
+    code_lines: set[int] = set()
+    for token in MarkdownIt("commonmark", {"html": True}).disable("inline").parse(md_text):
+        if token.type not in ("fence", "code_block") or not token.map:
+            continue
+        # Domknięte ogrodzenie zajmuje dwa wiersze więcej niż jego treść (o domknięciu decyduje
+        # MarkdownIt). Niedomknięte sięga końca dokumentu, więc połknęłoby dalsze rozdziały.
+        content = token.content
+        rows = content.count("\n") + bool(content and not content.endswith("\n"))
+        if token.type == "code_block" or token.map[1] - token.map[0] == rows + 2:
+            code_lines.update(range(*token.map))
+    for number, line in enumerate(lines):
+        match = None if number in code_lines else _HEADING_RE.match(line)
         if match:
             if current_lines or chapters:
                 chapters.append((current_title, current_lines))
@@ -183,7 +202,17 @@ def _split_markdown_chapters(md_text: str, fallback_title: str) -> list[tuple[st
         else:
             current_lines.append(line)
     chapters.append((current_title, current_lines))
-    return [(title, "\n".join(lines).strip()) for title, lines in chapters if title or lines]
+    return [(title, _trim_blank_lines(lines)) for title, lines in chapters if title or lines]
+
+
+def _trim_blank_lines(lines: list[str]) -> str:
+    """Złącz wiersze bez pustych na brzegach; wcięcia niepustych zostają (kod wcięty)."""
+    start, end = 0, len(lines)
+    while start < end and not lines[start].strip(" \t"):
+        start += 1
+    while end > start and not lines[end - 1].strip(" \t"):
+        end -= 1
+    return "\n".join(lines[start:end])
 
 
 def _markdown_to_html(md_text: str) -> str:
@@ -228,7 +257,18 @@ def _metadata_from_mapping(metadata: EpubMetadata | Mapping[str, object] | None)
 
 
 def _strip_inline_markup(text: str) -> str:
-    return re.sub(r"[*_`]+", "", text).strip()
+    # Encje dopiero po usunięciu składni: `&#96;` to znak grawisu z tytułu, a nie znacznik kodu.
+    # W kodzie encja jest treścią (`&lt;` opisuje właśnie ten zapis), więc zostaje.
+    parts = _CODE_SPAN_RE.split(text)  # tekst, grawisy, kod, tekst, …
+    for index in range(0, len(parts), 3):
+        parts[index] = decode_entities(re.sub(r"[*_`]+", "", parts[index]))
+    for index in range(2, len(parts), 3):
+        code = parts[index]
+        padded = code[0] == code[-1] == " " and code.strip()
+        parts[index] = code[1:-1] if padded else code
+    del parts[1::3]
+    title = _XML_FORBIDDEN_RE.sub(" ", "".join(parts)).strip()
+    return title or _XML_FORBIDDEN_RE.sub(" ", text).strip()  # np. sam `&nbsp;`
 
 
 def _safe_uid(name: str) -> str:

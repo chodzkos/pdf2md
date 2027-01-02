@@ -285,16 +285,29 @@ def test_convert_dry_run_shows_bracket_paths_literal(
     assert "plik [maj].md" in output_row
 
 
-def _narrow_console(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stała, wąska konsola bez ANSI: długie komórki muszą się zawinąć, a nie uciąć."""
-    monkeypatch.setattr("pdf2md.cli.main.console", Console(width=80, force_terminal=False))
+@pytest.fixture(params=[False, True], ids=["modern", "legacy_windows"])
+def narrow_console(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stała, wąska konsola bez ANSI: długie komórki muszą się zawinąć, a nie uciąć.
+
+    Oba warianty ramek Rich (domyślny i ``legacy_windows``) na każdym systemie.
+    """
+    monkeypatch.setattr(
+        "pdf2md.cli.main.console",
+        Console(width=80, force_terminal=False, legacy_windows=request.param),
+    )
 
 
 def _table_data_rows(output: str, columns: int) -> list[list[str]]:
-    """Komórki wierszy danych tabeli Rich (nagłówek ma ``┃``, dane ``│``)."""
+    """Komórki wierszy danych tabeli Rich: tylko linie po separatorze nagłówka.
+
+    Separator zaczyna się od ``┡`` (domyślnie) albo ``├`` (``legacy_windows``). Samo ``│``
+    nie odróżnia danych od nagłówka: w ``legacy_windows`` nagłówek też ma ``│``.
+    """
+    lines = output.splitlines()
+    separator = next(index for index, line in enumerate(lines) if line.startswith(("┡", "├")))
     rows = [
         [cell.strip() for cell in line.split("│")[1:-1]]
-        for line in output.splitlines()
+        for line in lines[separator + 1 :]
         if "│" in line
     ]
     return [row for row in rows if len(row) == columns]
@@ -302,9 +315,8 @@ def _table_data_rows(output: str, columns: int) -> list[list[str]]:
 
 @pytest.mark.parametrize("month", ["maj", "lut"])
 def test_history_table_narrow_console_keeps_whole_bracket_cells(
-    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch, month: str
+    cli_test_env: Path, narrow_console: None, month: str
 ) -> None:
-    _narrow_console(monkeypatch)
     source = f"Sprawozdanie-kwartalne[{month}].pdf"
     target = f"Sprawozdanie-kwartalne[{month}].md"
     history.record(
@@ -325,9 +337,8 @@ def test_history_table_narrow_console_keeps_whole_bracket_cells(
 
 @pytest.mark.parametrize("month", ["maj", "lut"])
 def test_convert_dry_run_narrow_console_keeps_whole_bracket_output(
-    cli_test_env: Path, monkeypatch: pytest.MonkeyPatch, month: str
+    cli_test_env: Path, narrow_console: None, monkeypatch: pytest.MonkeyPatch, month: str
 ) -> None:
-    _narrow_console(monkeypatch)
     monkeypatch.chdir(cli_test_env)
     Path("plik.pdf").write_bytes(b"%PDF-1.7\n%%EOF\n")
     output = f"Sprawozdanie-finansowe-skonsolidowane-za-pierwszy-kwartal-2026[{month}].md"

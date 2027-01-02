@@ -633,6 +633,12 @@ _HTML_PARSER = _block_parser(html=True)
 # Bez HTML (jak czytnik js-default): `<!--` czy `<div>` nie zaczyna bloku, więc ogrodzenie
 # w jego wnętrzu jest rozpoznawane.
 _NO_HTML_PARSER = _block_parser(html=False)
+# Tylko do szukania definicji, nigdy do renderowania: przyjmuje każdy adres, żeby widzieć także
+# definicje z `javascript:` czy `data:`.
+_DEFINITION_PARSER = (
+    MarkdownIt("commonmark", {"inline_definitions": True}).enable("table").disable("inline")
+)
+_DEFINITION_PARSER.validateLink = lambda url: True  # type: ignore[method-assign]
 
 
 def _is_unsafe_target(target: str) -> bool:
@@ -689,6 +695,33 @@ def _unsafe_marks(text: str) -> Iterator[int]:
             yield hit.start() + bool(hit[1])  # po `]` stoi `(` albo `:`, autolink zaczyna `<`
 
 
+def _definition_gaps(text: str, neutralized: set[int]) -> set[int]:
+    """Wiersze, w których zaczyna się nietknięta definicja tuż pod neutralizowaną.
+
+    `neutralized` to wiersze z zamienianym `]:`. Liczą się tylko definicje sąsiadujące w tym
+    samym bloku (kolejne tokeny), więc np. osobne elementy listy nie są parą.
+    """
+    gaps: set[int] = set()
+    above: list[int] | None = None
+    for token in _DEFINITION_PARSER.parse(text):
+        current = token.map if token.type == "definition" else None
+        if (
+            above
+            and current
+            and above[1] == current[0]
+            and not neutralized.isdisjoint(range(*above))
+            and neutralized.isdisjoint(range(*current))
+        ):
+            gaps.add(current[0])
+        above = current
+    return gaps
+
+
+def _blank_above(line: str) -> str:
+    """Dodaj przed `line` pusty wiersz; w cytacie z jego znakami `>`, żeby go nie przerwać."""
+    return line[: len(line) - len(line.lstrip(" >"))].rstrip() + "\n" + line
+
+
 def _unsafe_span_to_text(span: re.Match[str]) -> str:
     code = span[2]
     unsafe = any(not _PLACEHOLDER_RE.match(code, mark) for mark in _unsafe_marks(code))
@@ -703,6 +736,8 @@ def _neutralize_links(text: str) -> str:
     granice kodu wierszowego, więc ochrona od nich nie zależy. Kod wierszowy z niedozwolonym
     adresem jest zapisywany jako zwykły tekst o tej samej treści (jak groźny HTML, #187); zostaje
     w nim tylko nieszkodliwy symbol zastępczy, np. `<host:port>`.
+    Neutralizowana definicja staje się akapitem, który wchłonąłby definicję z następnego wiersza,
+    więc między taką parą dochodzi pusty wiersz.
     LIMIT: w kodzie wciętym i w kodzie wierszowym z kilku wierszy widać zapis encji.
     """
     if next(_unsafe_marks(text), None) is None:
@@ -719,6 +754,7 @@ def _neutralize_links(text: str) -> str:
     spans = _SPAN_RE.finditer(text)
     span = next(spans, None)
     parts: list[str] = []
+    colons: set[int] = set()  # wiersze z zamienionym `]:`, czyli możliwe definicje
     done = row = 0
     for mark in _unsafe_marks(text):
         while ends[row + 1] <= mark:
@@ -732,8 +768,21 @@ def _neutralize_links(text: str) -> str:
                 continue
         parts += text[done:mark], f"&#{ord(text[mark])};"
         done = mark + 1
+        if text[mark] == ":":
+            colons.add(row)
     parts.append(text[done:])
-    return "".join(parts)
+    cleaned = "".join(parts)
+    # Parser definicji tylko wtedy, gdy poza zamienionymi `]:` jest jeszcze jakieś inne.
+    if not colons or text.count("]:") <= len(colons):
+        return cleaned
+    gaps = _definition_gaps(text, colons)
+    if not gaps:
+        return cleaned
+    # Zamiana znaku na encję nie zmienia podziału na wiersze, więc numery wierszy są te same.
+    return "".join(
+        _blank_above(line) if row in gaps else line
+        for row, line in enumerate(_LINE_RE.findall(cleaned))
+    )
 
 
 # ── całość ───────────────────────────────────────────────────────────────────

@@ -254,6 +254,18 @@ def test_grawisy_w_etykiecie_i_tytule_definicji_to_nie_kod(address: str, active:
         assert _render(cleaned, [reader])[0] == [address] * active
 
 
+def test_kolejne_definicje_bez_pustego_wiersza() -> None:
+    # Druga definicja tuż pod niedozwoloną pozostaje definicją, a nie jej dalszym ciągiem.
+    ftp, https = "ftp://example.org/stare", "https://example.org/pomoc"
+    source = f"[Archiwum][a] i [Pomoc][p].\n\n[a]: {ftp}\n[p]: {https}"
+    cleaned = clean_page(source, "text")
+    for reader in _READERS:
+        assert _render(source, [reader])[0] == [ftp, https]
+        targets, visible = _render(cleaned, [reader])
+        assert targets == [https]
+        assert ftp in visible
+
+
 def test_grawis_w_autolinku_email() -> None:
     # Grawis w nazwie skrzynki należy do autolinku, więc nie chroni odnośnika jako kod.
     source = "<1`@example.com> [a](javascript:x) `"

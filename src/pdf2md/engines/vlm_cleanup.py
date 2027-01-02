@@ -20,6 +20,7 @@ może od nich zależeć. LIMIT: kod wierszowy musi się mieścić w jednym wiers
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from html import escape
 from html.parser import HTMLParser
 from itertools import groupby
@@ -96,7 +97,7 @@ def _neutralize(text: str) -> str:
 
 
 # Kod Markdown jest podmieniany na własne znaczniki przed parsowaniem HTML.
-_FENCE_RE = re.compile(r"( {0,3})(`{3,}|~{3,})([^`]*)")
+_FENCE_RE = re.compile(r"( {0,3})(`{3,}+|~{3,}+)([^`]*)")
 _SPAN_RE = re.compile(r"(?<!`)(`+)(?!`)([^\n]{0,2000}?[^`\n])\1(?!`)")
 _COMMENT_RE = re.compile(r"<!--.*?-->")
 # Koniec komentarza w tym samym wierszu, bez nowego komentarza i kodu po drodze.
@@ -418,6 +419,12 @@ class _MarkdownBuilder(HTMLParser):
         if tag in _SKIP_TAGS:
             self._skip_depth = 1
             return
+        # HTMLParser traktuje np. `<javascript:x>` jak nieznany tag. Zachowaj adres
+        # jako tekst, zanim zniknie (znak `<` zabezpieczy potem `_neutralize`).
+        raw = self.get_starttag_text() or ""
+        if self._code is None and " " not in raw and _is_unsafe_target(raw):
+            self.handle_data(raw)
+            return
         if self._code is not None:  # w kodzie `<br>` i granice bloków dzielą wiersze, reszta znika
             if tag == "br":
                 if self._code_sep == "\n" and not self._pre_line_start:
@@ -595,6 +602,189 @@ def html_to_markdown(html: str) -> str:
     return builder.finish()
 
 
+# ── odnośniki Markdown ───────────────────────────────────────────────────────
+
+_SAFE_SCHEMES = frozenset({"http", "https", "mailto"})
+# Miejsca, w których może zacząć się adres: `](`, definicja `]:` i autolink `<…>`. Po `](` i `]:`
+# adres może stać w następnym wierszu, także cytatu (`>`).
+# W autolinku gramatyka wyklucza tylko spację i znaki sterujące, więc np. twarda spacja go nie
+# kończy. Przed `<` też: gdy ten drugi znak stanie się encją, autolink sięgnie dalej.
+_TARGET_RE = re.compile(r"\]([(:])[\s>]*|<(?=[\s\x00-\x20]*[^<>\x00-\x20]*[<>])")
+# Zwykły kod: `<host:port>`, `<std::string>`. Same słowa, więc nawet jako odnośnik są nieszkodliwe.
+_PLACEHOLDER_RE = re.compile(r"<(?!(?:javascript|vbscript|data|file):)[a-z][\w.-]*:[\w:.-]*>", re.I)
+# Koniec najpóźniej przed następnym `]` lub `<`: nie skanuj wielokrotnie reszty strony.
+_HEAD_RE = re.compile(r"<?[^\]<>()]+")
+_ESCAPE_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])")
+_SCHEME_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*):")
+# Przeglądarka pomija znaki sterujące i spacje przed adresem oraz TAB, CR i LF w jego środku.
+_URL_EDGE = "".join(map(chr, range(33))) + "<"
+_URL_IGNORED = {9: None, 10: None, 13: None}
+
+# Wiersze dzielone jak w MarkdownIt, żeby odpowiadały numerom wierszy tokenów.
+_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+")
+
+
+def _block_parser(html: bool) -> MarkdownIt:
+    """Parser blokowy filtra odnośników: te same bloki co `_TABLE_PARSER`, bez treści wierszy."""
+    return MarkdownIt("commonmark", {"html": html}).enable("table").disable("inline")
+
+
+_HTML_PARSER = _block_parser(html=True)
+# Bez HTML (jak czytnik js-default): `<!--` czy `<div>` nie zaczyna bloku, więc ogrodzenie
+# w jego wnętrzu jest rozpoznawane.
+_NO_HTML_PARSER = _block_parser(html=False)
+# Tylko do szukania definicji, nigdy do renderowania: przyjmuje każdy adres, żeby widzieć także
+# definicje z `javascript:` czy `data:`.
+_DEFINITION_PARSER = (
+    MarkdownIt("commonmark", {"inline_definitions": True}).enable("table").disable("inline")
+)
+_DEFINITION_PARSER.validateLink = lambda url: True  # type: ignore[method-assign]
+
+
+def _is_unsafe_target(target: str) -> bool:
+    """Odczytaj schemat po zdjęciu ukośników, encji i pomijanych znaków."""
+    head = (
+        decode_entities(_ESCAPE_RE.sub("", target))
+        .lstrip(_URL_EDGE)
+        .lstrip()
+        .translate(_URL_IGNORED)
+    )
+    scheme = _SCHEME_RE.match(head)
+    return scheme is not None and scheme[1].lower() not in _SAFE_SCHEMES
+
+
+def _fence_rows(text: str) -> set[int]:
+    """Numery wierszy z treścią bloków ogrodzonych (z wierszem zamknięcia, bez otwarcia).
+
+    Granice wyznacza blokowy parser MarkdownIt: ogrodzenie w bloku HTML, także w komentarzu,
+    niczego nie otwiera, a blok kończy się najpóźniej z elementem listy. Czytnik bez HTML widzi
+    granice inaczej, więc przy `<` w tekście liczą się tylko wiersze wspólne dla obu parserów.
+
+    Ogrodzenie tuż pod tabelą lub cytatem (bez pustego wiersza) Qt potrafi uznać za ich dalszy
+    ciąg, a wtedy jego zamknięcie otwiera nowy blok. Od takiego miejsca granice nie są pewne,
+    więc dalsze bloki się nie liczą.
+    """
+    if "```" not in text and "~~~" not in text:
+        return set()
+    lines = _LINE_RE.findall(text)
+    parsers = (_HTML_PARSER, _NO_HTML_PARSER) if "<" in text else (_HTML_PARSER,)
+    found: list[set[int]] = []
+    for parser in parsers:
+        rows: set[int] = set()
+        for token in parser.parse(text):
+            if token.type != "fence" or not token.map:
+                continue
+            above = token.map[0] - 1
+            while above >= 0 and above not in rows and lines[above].strip(" \t\r\n>"):
+                if "|" in lines[above] or ">" in lines[above]:
+                    break
+                above -= 1
+            else:
+                rows.update(range(token.map[0] + 1, token.map[1]))
+                continue
+            break
+        found.append(rows)
+    return set.intersection(*found)
+
+
+def _unsafe_marks(text: str) -> Iterator[int]:
+    """Pozycje znaków składni (`(`, `:`, `<`) tuż przed niedozwolonym adresem."""
+    for hit in _TARGET_RE.finditer(text):
+        head = _HEAD_RE.match(text, hit.end())
+        if head and _is_unsafe_target(head[0]):
+            yield hit.start() + bool(hit[1])  # po `]` stoi `(` albo `:`, autolink zaczyna `<`
+
+
+def _definition_gaps(text: str, neutralized: set[int]) -> set[int]:
+    """Wiersze, w których zaczyna się nietknięta definicja tuż pod neutralizowaną.
+
+    `neutralized` to wiersze z zamienianym `]:`. Liczą się tylko definicje sąsiadujące w tym
+    samym bloku (kolejne tokeny), więc np. osobne elementy listy nie są parą.
+    """
+    gaps: set[int] = set()
+    above: list[int] | None = None
+    for token in _DEFINITION_PARSER.parse(text):
+        current = token.map if token.type == "definition" else None
+        if (
+            above
+            and current
+            and above[1] == current[0]
+            and not neutralized.isdisjoint(range(*above))
+            and neutralized.isdisjoint(range(*current))
+        ):
+            gaps.add(current[0])
+        above = current
+    return gaps
+
+
+def _blank_above(line: str) -> str:
+    """Dodaj przed `line` pusty wiersz; w cytacie z jego znakami `>`, żeby go nie przerwać."""
+    return line[: len(line) - len(line.lstrip(" >"))].rstrip() + "\n" + line
+
+
+def _unsafe_span_to_text(span: re.Match[str]) -> str:
+    code = span[2]
+    unsafe = any(not _PLACEHOLDER_RE.match(code, mark) for mark in _unsafe_marks(code))
+    return _literal(code.strip()) if unsafe else span[0]
+
+
+def _neutralize_links(text: str) -> str:
+    """Zamień odnośniki, obrazy, autolinki i definicje o niedozwolonym schemacie na zwykły tekst.
+
+    Znak składni tuż przed adresem staje się encją, więc czytnik pokaże to samo, ale odnośnika
+    nie zbuduje. Dotyczy to całego tekstu poza blokami ogrodzonymi: czytniki różnie wyznaczają
+    granice kodu wierszowego, więc ochrona od nich nie zależy. Kod wierszowy z niedozwolonym
+    adresem jest zapisywany jako zwykły tekst o tej samej treści (jak groźny HTML, #187); zostaje
+    w nim tylko nieszkodliwy symbol zastępczy, np. `<host:port>`.
+    Neutralizowana definicja staje się akapitem, który wchłonąłby definicję z następnego wiersza,
+    więc między taką parą dochodzi pusty wiersz.
+    LIMIT: w kodzie wciętym i w kodzie wierszowym z kilku wierszy widać zapis encji.
+    """
+    if next(_unsafe_marks(text), None) is None:
+        return text
+    fences = _fence_rows(text)
+    lines = _LINE_RE.findall(text)
+    # Najpierw kod na tekst: bez grawisów adres może się odsłonić, więc ochrona idzie po nim.
+    text = "".join(
+        line if row in fences else _SPAN_RE.sub(_unsafe_span_to_text, line)
+        for row, line in enumerate(lines)
+    )
+    fences = _fence_rows(text)
+    ends = [0, *(line.end() for line in _LINE_RE.finditer(text))]
+    spans = _SPAN_RE.finditer(text)
+    span = next(spans, None)
+    parts: list[str] = []
+    colons: set[int] = set()  # wiersze z zamienionym `]:`, czyli możliwe definicje
+    done = row = 0
+    for mark in _unsafe_marks(text):
+        while ends[row + 1] <= mark:
+            row += 1
+        if row in fences:
+            continue
+        if _PLACEHOLDER_RE.match(text, mark):
+            while span and span.end() <= mark:
+                span = next(spans, None)
+            if span and span.start() < mark:
+                continue
+        parts += text[done:mark], f"&#{ord(text[mark])};"
+        done = mark + 1
+        if text[mark] == ":":
+            colons.add(row)
+    parts.append(text[done:])
+    cleaned = "".join(parts)
+    # Parser definicji tylko wtedy, gdy poza zamienionymi `]:` jest jeszcze jakieś inne.
+    if not colons or text.count("]:") <= len(colons):
+        return cleaned
+    gaps = _definition_gaps(text, colons)
+    if not gaps:
+        return cleaned
+    # Zamiana znaku na encję nie zmienia podziału na wiersze, więc numery wierszy są te same.
+    return "".join(
+        _blank_above(line) if row in gaps else line
+        for row, line in enumerate(_LINE_RE.findall(cleaned))
+    )
+
+
 # ── całość ───────────────────────────────────────────────────────────────────
 
 CLEAN_MODES = ("none", "text", "html")
@@ -606,6 +796,9 @@ def clean_page(raw: str, mode: str) -> str:
     - `none` — bez zmian,
     - `text` — usuń pusty `<think>` i znaczniki ugruntowania,
     - `html` — jak `text`, potem HTML → Markdown.
+
+    W `text` i `html` odnośniki o schemacie innym niż `http`, `https`, `mailto` stają się na
+    końcu zwykłym tekstem (`_neutralize_links`).
     """
     if mode == "none":
         return raw
@@ -617,4 +810,4 @@ def clean_page(raw: str, mode: str) -> str:
     text = _trim_blank_edges(strip_grounding(strip_empty_think(raw)))
     if mode == "html":
         text = html_to_markdown(text)
-    return text
+    return _neutralize_links(text)
